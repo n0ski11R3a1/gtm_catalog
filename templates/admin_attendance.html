@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Sales team attendance{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Sales team attendance</h2>
+        <p class="text-muted mb-0">Daily check-ins submitted by authenticated mobile reps. No GPS location is collected.</p>
+    </div>
+    <a href="{{ url_for('admin') }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Dashboard</a>
+</div>
+
+<form method="get" class="dashboard-card row g-3 align-items-end mb-4">
+    <div class="col-sm-8 col-lg-5"><label class="form-label" for="attendanceDate">Work date</label><input id="attendanceDate" class="form-control" type="date" name="date" value="{{ selected_date }}" required></div>
+    <div class="col-sm-4 col-lg-3"><button class="btn btn-primary w-100" type="submit">View</button></div>
+    <div class="col-lg-4 text-muted"><strong>{{ checked_in }}</strong> of <strong>{{ roster|length }}</strong> active reps checked in</div>
+</form>
+
+<section class="dashboard-card">
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Rep code</th><th>Name</th><th>Status</th><th>Checked in</th></tr></thead>
+        <tbody>
+        {% for rep in roster %}
+            <tr><td class="fw-semibold">{{ rep.code }}</td><td>{{ rep.name }}</td><td>{% if rep.checked_in_at %}<span class="badge bg-success">Checked in</span>{% else %}<span class="badge bg-secondary">No check-in record</span>{% endif %}</td><td>{{ rep.checked_in_at|sqlitedatetime if rep.checked_in_at else '—' }}</td></tr>
+        {% else %}
+            <tr><td colspan="4" class="text-center text-muted py-4">No active sales reps.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% endblock %}

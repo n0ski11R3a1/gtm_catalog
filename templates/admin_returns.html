@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Returns / Damage{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Returns / Damage</h2>
+        <p class="text-muted mb-0">Good returns restore stock; damaged or expired goods are recorded for finance review without changing stock.</p>
+    </div>
+    <a href="{{ url_for('admin') }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Dashboard</a>
+</div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Record a return or damage</h3>
+    <form method="post" class="row g-3">
+        <div class="col-lg-5">
+            <label class="form-label" for="returnProduct">Product</label>
+            <select class="form-select" id="returnProduct" name="product_pk" required>
+                <option value="">Choose product</option>
+                {% for product in products %}
+                <option value="{{ product.id }}">{{ product.product_id }} — {{ product.product_name }} ({{ product.unit }})</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-4 col-lg-2">
+            <label class="form-label" for="returnQuantity">Quantity</label>
+            <input class="form-control" id="returnQuantity" name="quantity" type="number" min="0.000001" step="any" required>
+        </div>
+        <div class="col-sm-8 col-lg-2">
+            <label class="form-label" for="returnKind">Condition</label>
+            <select class="form-select" id="returnKind" name="kind" required>
+                <option value="good">Good — restore stock</option>
+                <option value="damaged">Damaged / expired</option>
+            </select>
+        </div>
+        <div class="col-lg-3">
+            <label class="form-label" for="returnOrder">Related delivered order (optional)</label>
+            <select class="form-select" id="returnOrder" name="order_id">
+                <option value="">No linked order</option>
+                {% for order in orders %}
+                <option value="{{ order.id }}">#{{ order.id }} — {{ order.outlet_name or 'No outlet' }} · {{ order.created_at|sqlitedatetime }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-4 col-lg-3">
+            <label class="form-label" for="returnAmount">Value to reconcile (Ks)</label>
+            <input class="form-control" id="returnAmount" name="amount" type="number" min="0" step="any" value="0" required>
+        </div>
+        <div class="col-lg-9">
+            <label class="form-label" for="returnReason">Reason</label>
+            <input class="form-control" id="returnReason" name="reason" maxlength="500" required placeholder="Damaged, expired, returned by outlet, etc.">
+        </div>
+        <div class="col-12"><button class="btn btn-primary" type="submit"><i class="bi bi-plus-circle"></i> Record return</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-clock-history"></i> Return and damage register</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Recorded</th><th>Product</th><th>Order / outlet</th><th class="text-end">Qty</th><th>Condition / reason</th><th class="text-end">Value (Ks)</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+            {% for item in returns %}
+                <tr>
+                    <td>{{ item.created_at|sqlitedatetime }}<small class="d-block text-muted">{{ item.created_by or '—' }}</small></td>
+                    <td><span class="fw-semibold">{{ item.product_name }}</span><small class="d-block text-muted">{{ item.product_id }}</small></td>
+                    <td>{% if item.order_id %}<a href="{{ url_for('admin_order_detail', order_id=item.order_id) }}">#{{ item.order_id }}</a> · {{ item.outlet_name or '—' }}{% else %}—{% endif %}</td>
+                    <td class="text-end">{{ '%g'|format(item.quantity) }} {{ item.unit }}</td>
+                    <td><span class="badge {% if item.kind == 'good' %}bg-success{% else %}bg-warning text-dark{% endif %}">{{ 'Good return' if item.kind == 'good' else 'Damaged / expired' }}</span><small class="d-block text-muted">{{ item.reason }}</small></td>
+                    <td class="text-end">{{ '{:,.2f}'.format(item.amount) }}</td>
+                    <td>{% if item.status == 'checked' %}<span class="badge bg-success">Finance checked</span><small class="d-block text-muted">{{ item.checked_by or '' }}</small>{% else %}<span class="badge bg-warning text-dark">Finance check pending</span>{% endif %}</td>
+                    <td>{% if item.status == 'recorded' %}<form method="post" action="{{ url_for('admin_return_check', return_id=item.id) }}"><button type="submit" class="btn btn-sm btn-outline-success">Finance check</button></form>{% endif %}</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="8" class="text-center text-muted py-4">No returns or damage have been recorded.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

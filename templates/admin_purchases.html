@@ -16,21 +16,22 @@
     <div class="card-header-custom mb-3"><i class="bi bi-truck"></i> Supplier orders <span class="text-muted">({{ purchase_orders|length }})</span></div>
     <div class="table-responsive">
         <table class="table align-middle product-table mb-0">
-            <thead><tr><th>Order</th><th>Supplier</th><th>Date</th><th>Status</th><th class="text-end">Lines</th><th class="text-end">Received</th><th class="text-end">Order value</th><th></th></tr></thead>
+            <thead><tr><th>Order</th><th>Supplier</th><th>Date</th><th>Status</th><th class="text-end">Lines</th><th class="text-end">Received</th><th class="text-end">Order value</th><th class="text-end">Extra cost</th><th></th></tr></thead>
             <tbody>
             {% for order in purchase_orders %}
                 <tr>
                     <td><a class="fw-semibold" href="{{ url_for('admin_purchase_order_detail', purchase_order_id=order.id) }}">{{ order.order_code }}</a>{% if order.invoice_number %}<small class="d-block text-muted">Invoice {{ order.invoice_number }}</small>{% endif %}</td>
                     <td>{{ order.supplier }}</td>
                     <td>{{ order.order_date }}</td>
-                    <td><span class="badge {% if order.status == 'received' %}text-bg-success{% elif order.status == 'cancelled' %}text-bg-secondary{% elif order.status == 'partial' %}text-bg-warning{% else %}text-bg-primary{% endif %}">{{ order.status|title }}</span></td>
+                    <td><span class="badge {% if order.status == 'received' %}text-bg-success{% elif order.status == 'cancelled' %}text-bg-secondary{% elif order.status == 'partial' %}text-bg-warning{% else %}text-bg-primary{% endif %}">{{ order.status|title }}</span>{% if order.status == 'received' and not order.checked_at %}<small class="d-block text-warning">Finance check pending</small>{% elif order.checked_at %}<small class="d-block text-muted">Checked</small>{% endif %}</td>
                     <td class="text-end">{{ order.line_count }}</td>
                     <td class="text-end">{{ '%g'|format(order.received_quantity) }} / {{ '%g'|format(order.ordered_quantity) }}</td>
                     <td class="text-end">{{ "{:,.0f}".format(order.total_cost) }} Ks</td>
+                    <td class="text-end">{{ "{:,.0f}".format(order.extra_cost or 0) }} Ks</td>
                     <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_purchase_order_detail', purchase_order_id=order.id) }}">Open</a></td>
                 </tr>
             {% else %}
-                <tr><td colspan="8" class="text-center text-muted py-4">No supplier orders yet.</td></tr>
+                <tr><td colspan="9" class="text-center text-muted py-4">No supplier orders yet.</td></tr>
             {% endfor %}
             </tbody>
         </table>

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Team chat{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Team chat</h2>
+        <p class="text-muted mb-0">Group conversations are available only to their selected, mobile-authenticated sales reps.</p>
+    </div>
+    <a href="{{ url_for('admin') }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Dashboard</a>
+</div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Create a private group</h3>
+    {% if reps %}
+    <form method="post" class="row g-3">
+        <div class="col-lg-5"><label class="form-label" for="chatGroupName">Group name</label><input id="chatGroupName" class="form-control" name="name" maxlength="120" required></div>
+        <fieldset class="col-lg-7">
+            <legend class="form-label">Members</legend>
+            <div class="d-flex flex-wrap gap-3">
+                {% for rep in reps %}
+                <label class="form-check"><input class="form-check-input" type="checkbox" name="rep_ids" value="{{ rep.id }}"><span class="form-check-label">{{ rep.code }} — {{ rep.name }}</span></label>
+                {% endfor %}
+            </div>
+        </fieldset>
+        <div class="col-12"><button class="btn btn-primary" type="submit"><i class="bi bi-plus-lg"></i> Create group</button></div>
+    </form>
+    {% else %}
+    <p class="text-muted mb-0">Configure mobile sign-in for at least one active sales rep before creating a group.</p>
+    {% endif %}
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-chat-square-text"></i> Groups</div>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Group</th><th class="text-end">Members</th><th>Latest message</th><th></th></tr></thead>
+        <tbody>
+        {% for group in groups %}
+            <tr><td class="fw-semibold">{{ group.name }}</td><td class="text-end">{{ group.member_count }}</td><td>{{ group.latest_message_at|sqlitedatetime if group.latest_message_at else 'No messages yet' }}</td><td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_chat_group', group_id=group.id) }}">Open chat</a></td></tr>
+        {% else %}
+            <tr><td colspan="4" class="text-center text-muted py-4">No team chat groups yet.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% endblock %}

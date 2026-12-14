@@ -1,3 +1,4 @@
+import math
 import os
 from io import BytesIO
 
@@ -38,6 +39,27 @@ def validate_product_form(data):
 
     if data.get("status", "In Stock") == "In Stock" and not data.get("supplier", "").strip():
         errors.append("Supplier is required for In Stock products.")
+
+    for field, label in (
+        ("base_price", "Base Price"),
+        ("actual_base", "Actual Base"),
+        ("retail", "Retail"),
+        ("wholesale", "Wholesale"),
+        ("b2c", "B2C"),
+        ("risk_pct", "Risk %"),
+    ):
+        value = data.get(field, 0)
+        if value is None and field == "actual_base":
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            errors.append(f"{label} must be a valid number.")
+            continue
+        if not math.isfinite(number):
+            errors.append(f"{label} must be a valid number.")
+        elif number < 0:
+            errors.append(f"{label} cannot be negative.")
 
     return errors
 

@@ -4,7 +4,7 @@
 <div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
     <div>
         <h2 class="fw-bold mb-1">Inventory</h2>
-        <p class="text-muted mb-0">Review current stock and record traceable receipts or issues.</p>
+        <p class="text-muted mb-0">Review current stock and record traceable receipts or issues. Linked packs share stock with their base product.</p>
     </div>
     <div class="d-flex gap-2">
         <a href="{{ url_for('admin_stock_counts') }}" class="btn btn-outline-primary"><i class="bi bi-clipboard-check"></i> Stock counts</a>
@@ -14,7 +14,7 @@
 
 <div class="row g-3 mb-4">
     <div class="col-sm-6 col-xl-4"><div class="dashboard-card"><div class="text-muted small">Products with stock</div><div class="fs-4 fw-bold">{{ stocked_products }}</div></div></div>
-    <div class="col-sm-6 col-xl-4"><div class="dashboard-card"><div class="text-muted small">Total units on hand</div><div class="fs-4 fw-bold">{{ '%g'|format(total_units) }}</div></div></div>
+    <div class="col-sm-6 col-xl-4"><div class="dashboard-card"><div class="text-muted small">Total base units on hand</div><div class="fs-4 fw-bold">{{ '%g'|format(total_units) }}</div></div></div>
     <div class="col-sm-6 col-xl-4"><div class="dashboard-card"><div class="text-muted small">Ledger entries shown</div><div class="fs-4 fw-bold">{{ movements|length }}</div></div></div>
 </div>
 
@@ -62,7 +62,7 @@
             <tbody>
             {% for product in products %}
                 <tr>
-                    <td><span class="fw-semibold">{{ product.product_name }}</span><small class="d-block text-muted">{{ product.product_id }}</small></td>
+                    <td><span class="fw-semibold">{{ product.product_name }}</span><small class="d-block text-muted">{{ product.product_id }}{% if product.pool_id and product.pool_id != product.id %} · Pack of {{ product.base_product_id }} (×{{ '%g'|format(product.pack_factor) }}){% elif product.pack_count %} · Shared base pool for {{ product.pack_count }} pack SKU(s){% endif %}</small></td>
                     <td>{{ product.category }}</td>
                     <td>{{ product.supplier or '—' }}</td>
                     <td class="text-end fw-semibold">{{ '%g'|format(product.quantity) }}</td>

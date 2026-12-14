@@ -65,6 +65,10 @@ def test_admin_delivery_assignment_requires_mobile_rep_and_admin(delivery_client
     assert b"Delivery Outlet" in page.data
     assert b"Delivery Rep" in page.data
     assert client.get(f"/admin/orders/{order_id}").status_code == 200
+    invoice = client.get(f"/admin/orders/{order_id}/invoice")
+    assert invoice.status_code == 200
+    assert b"Sales invoice" in invoice.data
+    assert b"size: A5 portrait" in invoice.data
 
     db.add_rep("T-NOMOBILE", "No Mobile Rep")
     conn = db.get_db_connection()
@@ -164,6 +168,40 @@ def test_delivery_stock_failure_rolls_back_order_and_attempt(delivery_client):
         ).fetchone()["count"] == 0
     finally:
         conn.close()
+
+
+def test_pack_delivery_consumes_shared_base_units(delivery_client):
+    client, base_pk = delivery_client
+    pack_pk = db.add_product({
+        "product_id": "GTM - 9202",
+        "product_name": "Delivery Test Product Case",
+        "unit": "Case",
+        "retail": 500,
+        "wholesale": 400,
+        "category": "Test",
+        "status": "In Stock",
+        "supplier": "Test Supplier",
+    })
+    db.set_product_pack_link(pack_pk, base_pk, 6)
+    _rep_id, order_id = _create_order_and_assign(pack_pk)
+    db.record_stock_movement(base_pk, 18, "receipt", reference="Opening stock")
+
+    client.post(
+        "/api/mobile/deliveries/sync",
+        headers=_login(client),
+        json={"attempts": [{
+            "client_attempt_id": str(uuid.uuid4()),
+            "order_id": order_id,
+            "result": "delivered",
+            "cash_collected": 1000,
+        }]},
+    )
+
+    order, _items = db.get_order(order_id)
+    inventory = {row["id"]: row for row in db.get_inventory_products()}
+    assert order["status"] == "Fulfilled"
+    assert inventory[base_pk]["quantity"] == 6
+    assert inventory[pack_pk]["quantity"] == 1
 
 
 def test_partial_delivery_keeps_only_remaining_quantities_assigned(delivery_client):

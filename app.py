@@ -478,11 +478,15 @@ def notify_activity_since(before_id):
 
 def product_form_to_dict(form):
 
-    def to_float(value):
+    def to_float(value, default=0.0):
+        value = str(value or "").replace(",", "").strip()
+        if not value:
+            return default
         try:
-            return float(value)
+            number = float(value)
         except (TypeError, ValueError):
-            return 0.0
+            return value
+        return number if math.isfinite(number) else value
 
     def to_int(value):
         try:
@@ -497,6 +501,10 @@ def product_form_to_dict(form):
         "unit": form.get("unit", "-").strip() or "-",
         "retail": to_float(form.get("retail", 0)),
         "wholesale": to_float(form.get("wholesale", 0)),
+        "base_price": to_float(form.get("base_price", 0)),
+        "actual_base": to_float(form.get("actual_base"), default=None),
+        "b2c": to_float(form.get("b2c", 0)),
+        "risk_pct": to_float(form.get("risk_pct", 0)),
         "category": form.get("category", "General").strip() or "General",
         "status": form.get("status", "In Stock").strip() or "In Stock",
         "description": form.get("description", "").strip(),
@@ -530,8 +538,8 @@ def product_record_to_db_payload(product, overrides=None):
 @app.route("/")
 def home():
 
-    products = db.get_all_products()
-    categories = db.get_categories()
+    products = db.get_all_products(catalog_only=True)
+    categories = db.get_categories(catalog_only=True)
     reps = db.get_active_reps()
 
     return render_template(
@@ -572,8 +580,8 @@ def gallery_home():
     # no login required - same audience as the catalog itself. Add-to-order
     # is out of scope for Gallery entirely (browsing-only), so this route
     # doesn't need reps/cart data the way home()/product_detail() do.
-    all_products = db.get_all_products()
-    categories = db.get_categories()
+    all_products = db.get_all_products(catalog_only=True)
+    categories = db.get_categories(catalog_only=True)
 
     category_cards = []
     for cat in categories:
@@ -613,7 +621,7 @@ def product_thumbnail(product_id):
 @app.route("/gallery/<category>")
 def gallery_category(category):
 
-    categories = db.get_categories()
+    categories = db.get_categories(catalog_only=True)
 
     if category not in categories:
         flash(f'"{category}" is not a known category.', "warning")
@@ -622,7 +630,7 @@ def gallery_category(category):
     page = request.args.get("page", 1, type=int)
     per_page = app.config.get("GALLERY_PAGE_SIZE", 24)
 
-    all_products = db.get_all_products()
+    all_products = db.get_all_products(catalog_only=True)
     products = [p for p in all_products if p["Category"] == category]
 
     total = len(products)
@@ -652,7 +660,7 @@ def api_prices():
     # Same field names as before ("Product ID", "Product Name", ...),
     # so Excel's "Get Data from Web" / Power Query keeps working unchanged.
     # The only addition is an "id" field used internally by the admin panel.
-    return jsonify(db.get_all_products())
+    return jsonify(db.get_all_products(catalog_only=True))
 
 
 @app.route("/api/product-images")
@@ -663,7 +671,7 @@ def api_product_images():
     # precache.js to know which images actually exist on disk without
     # guessing extensions client-side - only products with a real,
     # resolvable file are listed.
-    products = db.get_all_products()
+    products = db.get_all_products(catalog_only=True)
 
     images = []
     for p in products:
@@ -679,13 +687,9 @@ def api_product_images():
 
 # Fields safe to expose on the PUBLIC, unauthenticated /api/price-history
 # endpoint (no login_required() - see api_price_history below). Excludes
-# old_base_price/new_base_price/old_b2c/new_b2c: those are internal
-# supplier-cost columns on price_history, and this endpoint has no auth
-# check, so leaving them in would hand cost data to anyone who hits the
-# URL. The admin-only Price History tab (behind login_required(), in
-# admin_product_edit) reads db.get_price_history() directly instead of
-# through this endpoint, so it still sees the full row - this filtering
-# only affects what's serialized here.
+# Base Price, Actual Base, and B2C history columns are internal, and this
+# endpoint has no auth check. The admin-only Price History tab reads the
+# full rows directly; this allowlist keeps internal prices out of the API.
 _PUBLIC_PRICE_HISTORY_FIELDS = (
     "id", "product_id", "product_name",
     "old_retail", "new_retail", "old_wholesale", "new_wholesale",
@@ -799,7 +803,7 @@ def api_price_history():
     # Same idea as /api/prices, so it can be pulled into Excel with Power
     # Query too. PUBLIC, unauthenticated - which is exactly why the
     # result is run through _sanitize_price_history_for_public_api()
-    # before being returned: Base Price/B2C history must never appear
+    # before being returned: internal price history must never appear
     # here (see that function's docstring). The full, unsanitized rows
     # are still available in-app on the login-gated Price History tab.
     # Optional ?product_id=GTM - 0001 filters to a single product;
@@ -982,6 +986,76 @@ def api_mobile_catalog():
     if rep is None:
         return jsonify({"error": "Authentication required."}), 401
     return jsonify(db.create_mobile_catalog_snapshot())
+
+
+@app.route("/api/mobile/announcements")
+def api_mobile_announcements():
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    return jsonify({"announcements": db.get_team_announcements()})
+
+
+@app.route("/api/mobile/attendance", methods=["GET", "POST"])
+def api_mobile_attendance():
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    work_date = datetime.now().date().isoformat()
+    if request.method == "GET":
+        return jsonify({
+            "attendance": db.get_rep_attendance_record(rep["id"], work_date),
+            "work_date": work_date,
+        })
+    try:
+        attendance = db.record_rep_attendance(rep["id"], work_date)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"ok": True, "attendance": attendance})
+
+
+@app.route("/api/mobile/chat", methods=["GET"])
+def api_mobile_chat_groups():
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    return jsonify({"groups": db.get_mobile_chat_groups(rep["id"])})
+
+
+@app.route("/api/mobile/chat/<int:group_id>", methods=["GET", "POST"])
+def api_mobile_chat_group(group_id):
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    if request.method == "GET":
+        after_id = request.args.get("after_id", 0, type=int)
+        if after_id < 0:
+            return jsonify({"error": "Message cursor must be zero or greater."}), 400
+        try:
+            messages = db.get_mobile_chat_messages(rep["id"], group_id, after_id)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 403
+        return jsonify({"messages": messages})
+
+    payload = get_json_payload()
+    client_message_id = payload.get("client_message_id")
+    try:
+        parsed_id = uuid.UUID(str(client_message_id))
+        if str(parsed_id) != str(client_message_id).lower():
+            raise ValueError
+    except (ValueError, AttributeError):
+        return jsonify({"error": "Message ID must be a UUID."}), 400
+    try:
+        result = db.add_chat_message(
+            group_id,
+            payload.get("body", ""),
+            rep_id=rep["id"],
+            client_message_id=client_message_id,
+        )
+    except ValueError as exc:
+        status = 403 if "member of this chat group" in str(exc) else 400
+        return jsonify({"error": str(exc)}), status
+    return jsonify({"ok": True, **result})
 
 
 @app.route("/api/mobile/sync", methods=["POST"])
@@ -1690,13 +1764,15 @@ def admin_products():
     if redirect_response is not None:
         return redirect_response
 
-    products = db.get_all_products()
+    products = db.get_all_products(include_internal=True)
     categories = db.get_categories()
+    supplier_states = db.get_supplier_states()
 
     return render_template(
         "admin_products.html",
         products=products,
-        categories=categories
+        categories=categories,
+        supplier_states=supplier_states,
     )
 
 
@@ -1842,13 +1918,14 @@ def admin_product_edit(product_id):
     if redirect_response is not None:
         return redirect_response
 
-    product = db.get_product(product_id)
+    product = db.get_product(product_id, include_internal=True)
 
     if product is None:
         flash("Product not found.", "danger")
         return redirect(url_for("admin_products"))
 
     categories = db.get_categories()
+    pack_info = db.get_product_pack_info(product_id)
 
     if request.method == "POST":
 
@@ -1865,6 +1942,7 @@ def admin_product_edit(product_id):
                 mode="edit",
                 form_data=data,
                 categories=categories,
+                pack_info=pack_info,
                 price_history=db.get_price_history(product["Product ID"])
             )
 
@@ -1878,6 +1956,7 @@ def admin_product_edit(product_id):
                     mode="edit",
                     form_data=data,
                     categories=categories,
+                    pack_info=pack_info,
                     price_history=db.get_price_history(product["Product ID"]),
                     show_replace_warning=True,
                 )
@@ -1897,6 +1976,7 @@ def admin_product_edit(product_id):
                     mode="edit",
                     form_data=data,
                     categories=categories,
+                    pack_info=pack_info,
                     price_history=db.get_price_history(product["Product ID"])
                 )
 
@@ -1921,8 +2001,47 @@ def admin_product_edit(product_id):
         mode="edit",
         form_data=None,
         categories=categories,
-        price_history=price_history
+        price_history=price_history,
+        pack_info=pack_info,
     )
+
+
+@app.route("/admin/products/<int:product_id>/pack-link", methods=["POST"])
+def admin_product_pack_link(product_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        base_product_pk = int(request.form.get("base_product_pk", ""))
+        db.set_product_pack_link(
+            product_id,
+            base_product_pk,
+            request.form.get("pack_factor", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except (TypeError, ValueError) as exc:
+        flash(str(exc) or "Enter a valid pack relationship.", "danger")
+    else:
+        flash("Pack linked. Inventory is now shared in the base product's units.", "success")
+    return redirect(url_for("admin_product_edit", product_id=product_id))
+
+
+@app.route("/admin/products/<int:product_id>/pack-unlink", methods=["POST"])
+def admin_product_pack_unlink(product_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.unlink_product_pack(
+            product_id,
+            request.form.get("packs", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except (TypeError, ValueError) as exc:
+        flash(str(exc) or "Enter a valid whole-pack quantity.", "danger")
+    else:
+        flash("Pack unlinked. The selected full packs are now separate stock.", "success")
+    return redirect(url_for("admin_product_edit", product_id=product_id))
 
 
 @app.route("/admin/products/<int:product_id>/images", methods=["GET", "POST"])
@@ -1966,6 +2085,51 @@ def admin_product_images(product_id):
         flash("No image file was selected.", "warning")
 
     return render_template("product_image_form.html", product=product)
+
+
+@app.route("/admin/products/<int:product_id>/sellable", methods=["POST"])
+def admin_product_sellable(product_id):
+
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+
+    wanted_state = request.form.get("want")
+    if wanted_state not in ("0", "1"):
+        abort(400)
+    if not db.set_product_sellable(product_id, wanted_state == "1"):
+        abort(404)
+
+    flash(
+        "Sales enabled for this product."
+        if wanted_state == "1"
+        else "Sales disabled for this product.",
+        "success",
+    )
+    return redirect(url_for("admin_products"))
+
+
+@app.route("/admin/suppliers/toggle", methods=["POST"])
+def admin_supplier_toggle():
+
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+
+    supplier = request.form.get("supplier", "").strip()
+    wanted_state = request.form.get("want")
+    if not supplier or wanted_state not in ("0", "1"):
+        abort(400)
+    if not db.set_supplier_closed(supplier, wanted_state == "1"):
+        abort(404)
+
+    flash(
+        f"Sales reopened for supplier {supplier}."
+        if wanted_state == "0"
+        else f"Sales closed for supplier {supplier}. Its products are hidden from the public catalog.",
+        "success",
+    )
+    return redirect(url_for("admin_products"))
 
 
 @app.route("/admin/products/<int:product_id>/delete", methods=["POST"])
@@ -2213,6 +2377,51 @@ def admin_delivery_handover_verify(handover_id):
     ))
 
 
+@app.route("/admin/returns", methods=["GET", "POST"])
+def admin_returns():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if request.method == "POST":
+        try:
+            return_id = db.record_product_return(
+                request.form.get("product_pk", ""),
+                request.form.get("quantity", ""),
+                request.form.get("kind", ""),
+                request.form.get("reason", ""),
+                request.form.get("amount", "0"),
+                request.form.get("order_id") or None,
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash(f"Return RET-{return_id} recorded for finance check.", "success")
+        return redirect(url_for("admin_returns"))
+    return render_template(
+        "admin_returns.html",
+        products=db.get_inventory_products(),
+        orders=db.get_return_orders(),
+        returns=db.get_product_returns(),
+    )
+
+
+@app.route("/admin/returns/<int:return_id>/check", methods=["POST"])
+def admin_return_check(return_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.check_product_return(
+            return_id, actor=session.get("admin_username", ADMIN_USERNAME)
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash(f"Return RET-{return_id} checked.", "success")
+    return redirect(url_for("admin_returns"))
+
+
 @app.route("/admin/outlets", methods=["GET", "POST"])
 def admin_outlets():
     redirect_response = require_admin()
@@ -2368,6 +2577,265 @@ def admin_sales_report():
     )
 
 
+@app.route("/admin/finance", methods=["GET", "POST"])
+def admin_finance():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    today = datetime.now().date()
+    first_of_month = today.replace(day=1)
+    if request.method == "POST":
+        try:
+            db.add_operating_expense(
+                request.form.get("spent_on", ""),
+                request.form.get("category", ""),
+                request.form.get("amount", ""),
+                request.form.get("note", ""),
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash("Operating expense recorded.", "success")
+        return redirect(url_for(
+            "admin_finance",
+            **{
+                "from": request.form.get("from", first_of_month.isoformat()),
+                "to": request.form.get("to", today.isoformat()),
+            },
+        ))
+
+    start_date = request.args.get("from", first_of_month.isoformat()).strip()
+    end_date = request.args.get("to", today.isoformat()).strip()
+    try:
+        parsed_start = datetime.strptime(start_date, "%Y-%m-%d").date()
+        parsed_end = datetime.strptime(end_date, "%Y-%m-%d").date()
+    except ValueError:
+        flash("Choose valid start and end dates.", "danger")
+        return redirect(url_for("admin_finance"))
+    if parsed_start > parsed_end:
+        flash("The start date must be on or before the end date.", "danger")
+        return redirect(url_for(
+            "admin_finance", **{"from": start_date, "to": end_date}
+        ))
+    return render_template(
+        "admin_finance.html",
+        start_date=start_date,
+        end_date=end_date,
+        report=db.get_finance_report(start_date, end_date),
+    )
+
+
+@app.route("/admin/announcements", methods=["GET", "POST"])
+def admin_announcements():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if request.method == "POST":
+        try:
+            db.create_team_announcement(
+                request.form.get("title", ""),
+                request.form.get("body", ""),
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash("Announcement published to the sales team.", "success")
+        return redirect(url_for("admin_announcements"))
+    return render_template(
+        "admin_announcements.html",
+        announcements=db.get_team_announcements(),
+    )
+
+
+@app.route("/admin/chat", methods=["GET", "POST"])
+def admin_chat():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if request.method == "POST":
+        try:
+            group_id = db.create_chat_group(
+                request.form.get("name", ""),
+                request.form.getlist("rep_ids"),
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash("Team chat group created.", "success")
+            return redirect(url_for("admin_chat_group", group_id=group_id))
+    return render_template(
+        "admin_chat.html",
+        groups=db.get_chat_groups(),
+        reps=db.get_chat_reps(),
+    )
+
+
+@app.route("/admin/chat/<int:group_id>", methods=["GET", "POST"])
+def admin_chat_group(group_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    group, members, messages = db.get_chat_group(group_id)
+    if group is None:
+        abort(404)
+    if request.method == "POST":
+        try:
+            db.add_chat_message(
+                group_id,
+                request.form.get("body", ""),
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash("Message sent to the team.", "success")
+        return redirect(url_for("admin_chat_group", group_id=group_id))
+    member_ids = {member["id"] for member in members}
+    available_reps = [
+        rep for rep in db.get_chat_reps() if rep["id"] not in member_ids
+    ]
+    return render_template(
+        "admin_chat_group.html",
+        group=group,
+        members=members,
+        messages=messages,
+        available_reps=available_reps,
+    )
+
+
+@app.route("/admin/chat/<int:group_id>/members/add", methods=["POST"])
+def admin_chat_member_add(group_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        rep_id = int(request.form.get("rep_id", ""))
+        db.add_chat_group_member(
+            group_id,
+            rep_id,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except (TypeError, ValueError) as exc:
+        flash(str(exc) or "Choose a valid sales rep.", "danger")
+    else:
+        flash("Sales rep added to chat group.", "success")
+    return redirect(url_for("admin_chat_group", group_id=group_id))
+
+
+@app.route("/admin/chat/<int:group_id>/members/<int:rep_id>/remove", methods=["POST"])
+def admin_chat_member_remove(group_id, rep_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.remove_chat_group_member(group_id, rep_id)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Sales rep removed from chat group.", "success")
+    return redirect(url_for("admin_chat_group", group_id=group_id))
+
+
+@app.route("/admin/announcements/<int:announcement_id>/pin", methods=["POST"])
+def admin_announcement_pin(announcement_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    wanted = request.form.get("want")
+    if wanted not in {"0", "1"}:
+        abort(400)
+    try:
+        db.set_team_announcement_pinned(announcement_id, wanted == "1")
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Announcement pin updated.", "success")
+    return redirect(url_for("admin_announcements"))
+
+
+@app.route("/admin/announcements/<int:announcement_id>/delete", methods=["POST"])
+def admin_announcement_delete(announcement_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.delete_team_announcement(announcement_id)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Announcement deleted.", "success")
+    return redirect(url_for("admin_announcements"))
+
+
+@app.route("/admin/attendance")
+def admin_attendance():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    selected_date = request.args.get(
+        "date", datetime.now().date().isoformat()
+    ).strip()
+    try:
+        datetime.strptime(selected_date, "%Y-%m-%d")
+    except ValueError:
+        flash("Date must use YYYY-MM-DD format.", "danger")
+        return redirect(url_for("admin_attendance"))
+    roster = db.get_rep_attendance_roster(selected_date)
+    return render_template(
+        "admin_attendance.html",
+        selected_date=selected_date,
+        roster=roster,
+        checked_in=sum(bool(rep["checked_in_at"]) for rep in roster),
+    )
+
+
+@app.route("/admin/backup")
+def admin_backup():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not os.path.isfile(db.DATABASE_FILE):
+        flash("Database file is not available for backup.", "danger")
+        return redirect(url_for("admin"))
+
+    temporary = tempfile.NamedTemporaryFile(
+        prefix="gtm-catalog-backup-", suffix=".sqlite3", delete=False
+    )
+    backup_path = temporary.name
+    temporary.close()
+    source = target = None
+    try:
+        source = sqlite3.connect(db.DATABASE_FILE)
+        target = sqlite3.connect(backup_path)
+        source.backup(target)
+    except sqlite3.Error:
+        if os.path.exists(backup_path):
+            os.remove(backup_path)
+        raise
+    finally:
+        if target is not None:
+            target.close()
+        if source is not None:
+            source.close()
+
+    response = send_file(
+        backup_path,
+        mimetype="application/vnd.sqlite3",
+        as_attachment=True,
+        download_name=f"gtm-catalog-backup-{datetime.now():%Y-%m-%d}.sqlite3",
+    )
+
+    def remove_temporary_backup():
+        if os.path.exists(backup_path):
+            os.remove(backup_path)
+
+    response.call_on_close(remove_temporary_backup)
+    return response
+
+
 @app.route("/admin/inventory")
 def admin_inventory():
     redirect_response = require_admin()
@@ -2392,7 +2860,11 @@ def admin_inventory():
         products=products,
         movements=db.get_stock_movements(selected_product_pk),
         selected_product_pk=selected_product_pk,
-        total_units=sum(product["quantity"] for product in products),
+        total_units=sum(
+            product["pool_quantity"] or 0
+            for product in products
+            if not product["pool_id"] or product["pool_id"] == product["id"]
+        ),
         stocked_products=sum(product["quantity"] > 0 for product in products),
     )
 
@@ -2514,6 +2986,9 @@ def admin_stock_count_delete(count_id):
     return redirect(url_for("admin_stock_counts"))
 
 
+PURCHASE_FX_CURRENCIES = ("USD", "THB", "RMB", "INR")
+
+
 def _purchase_order_form_context(form_data=None):
     products = db.get_inventory_products()
     suppliers = sorted({
@@ -2524,14 +2999,64 @@ def _purchase_order_form_context(form_data=None):
     return {
         "products": products,
         "suppliers": suppliers,
+        "fx_currencies": PURCHASE_FX_CURRENCIES,
         "form_data": form_data or {
             "supplier": "",
             "invoice_number": "",
             "order_date": datetime.now().strftime("%Y-%m-%d"),
             "note": "",
+            "extra_cost": "",
+            "extra_note": "",
+            "fx_currency": "",
+            "fx_amount": "",
+            "fx_rate": "",
             "lines": [{}],
         },
     }
+
+
+def purchase_order_costing(items, extra_cost):
+    goods_total = sum(
+        float(item["ordered_quantity"] or 0) * float(item["unit_cost"] or 0)
+        for item in items
+    )
+    lines = []
+    for item in items:
+        goods = float(item["ordered_quantity"] or 0) * float(item["unit_cost"] or 0)
+        allocated_extra = (
+            float(extra_cost or 0) * goods / goods_total
+            if goods_total > 0
+            else 0
+        )
+        risk = goods * float(item["risk_pct"] or 0) / 100
+        decision_cost = goods + allocated_extra + risk
+        lines.append({
+            "item": item,
+            "goods": goods,
+            "extra": allocated_extra,
+            "risk": risk,
+            "decision": decision_cost,
+            "unit": decision_cost / item["ordered_quantity"],
+        })
+    return {
+        "lines": lines,
+        "goods": goods_total,
+        "extra": float(extra_cost or 0),
+        "risk": sum(line["risk"] for line in lines),
+        "decision": sum(line["decision"] for line in lines),
+    }
+
+
+def purchase_fx_memo(purchase_order):
+    currency = purchase_order.get("fx_currency")
+    rate = purchase_order.get("fx_rate")
+    amount = purchase_order.get("fx_amount")
+    if not currency or not rate:
+        return None
+    rate_text = f"{rate:,.4f}".rstrip("0").rstrip(".")
+    if amount is not None:
+        return f"{currency} {amount:,.2f} × {rate_text} Ks ≈ {amount * rate:,.2f} Ks"
+    return f"{currency} · {rate_text} Ks"
 
 
 @app.route("/admin/purchases")
@@ -2582,6 +3107,11 @@ def admin_purchase_order_new():
                 invoice_number=request.form.get("invoice_number", ""),
                 note=request.form.get("note", ""),
                 actor=session.get("admin_username", ADMIN_USERNAME),
+                extra_cost=request.form.get("extra_cost", "0"),
+                extra_note=request.form.get("extra_note", ""),
+                fx_currency=request.form.get("fx_currency", ""),
+                fx_amount=request.form.get("fx_amount") or None,
+                fx_rate=request.form.get("fx_rate") or None,
             )
         except ValueError as exc:
             flash(str(exc), "danger")
@@ -2592,6 +3122,11 @@ def admin_purchase_order_new():
                     "invoice_number": request.form.get("invoice_number", ""),
                     "order_date": request.form.get("order_date", ""),
                     "note": request.form.get("note", ""),
+                    "extra_cost": request.form.get("extra_cost", ""),
+                    "extra_note": request.form.get("extra_note", ""),
+                    "fx_currency": request.form.get("fx_currency", ""),
+                    "fx_amount": request.form.get("fx_amount", ""),
+                    "fx_rate": request.form.get("fx_rate", ""),
                     "lines": form_lines or [{}],
                 }),
             )
@@ -2617,6 +3152,33 @@ def admin_purchase_order_detail(purchase_order_id):
         "admin_purchase_order_detail.html",
         purchase_order=purchase_order,
         items=items,
+        costing=purchase_order_costing(items, purchase_order["extra_cost"]),
+        fx_memo=purchase_fx_memo(purchase_order),
+    )
+
+
+@app.route(
+    "/admin/purchases/<int:purchase_order_id>/costing", methods=["POST"]
+)
+def admin_purchase_order_costing(purchase_order_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.update_purchase_order_costing(
+            purchase_order_id,
+            extra_cost=request.form.get("extra_cost", "0"),
+            extra_note=request.form.get("extra_note", ""),
+            fx_currency=request.form.get("fx_currency", ""),
+            fx_amount=request.form.get("fx_amount") or None,
+            fx_rate=request.form.get("fx_rate") or None,
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Purchase costing notes updated.", "success")
+    return redirect(
+        url_for("admin_purchase_order_detail", purchase_order_id=purchase_order_id)
     )
 
 
@@ -2645,6 +3207,36 @@ def admin_purchase_order_receive(purchase_order_id):
         flash(str(exc), "danger")
     else:
         flash("Received quantities added to inventory and recorded in the ledger.", "success")
+    return redirect(
+        url_for("admin_purchase_order_detail", purchase_order_id=purchase_order_id)
+    )
+
+
+@app.route(
+    "/admin/purchases/<int:purchase_order_id>/check", methods=["POST"]
+)
+def admin_purchase_order_check(purchase_order_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    purchase_order, items = db.get_purchase_order(purchase_order_id)
+    if purchase_order is None:
+        flash("Purchase order not found.", "danger")
+        return redirect(url_for("admin_purchases"))
+    base_prices = {
+        item["id"]: request.form.get(f"base_price_{item['id']}", "")
+        for item in items
+    }
+    try:
+        db.review_purchase_order(
+            purchase_order_id,
+            base_prices,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Purchase checked. Confirmed Base Prices were updated.", "success")
     return redirect(
         url_for("admin_purchase_order_detail", purchase_order_id=purchase_order_id)
     )
@@ -2682,6 +3274,18 @@ def admin_order_detail(order_id):
         return redirect(url_for("admin_orders"))
 
     return render_template("admin_order_detail.html", order=order, items=items)
+
+
+@app.route("/admin/orders/<int:order_id>/invoice")
+def admin_order_invoice(order_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    order, items = db.get_order(order_id)
+    if order is None:
+        flash("Order not found.", "danger")
+        return redirect(url_for("admin_orders"))
+    return render_template("admin_invoice.html", order=order, items=items)
 
 
 @app.route("/admin/orders/<int:order_id>/status", methods=["POST"])
@@ -2973,6 +3577,9 @@ def cleannum(value):
     try:
         as_float = float(value)
     except (TypeError, ValueError):
+        return value
+
+    if not math.isfinite(as_float):
         return value
 
     if as_float == int(as_float):

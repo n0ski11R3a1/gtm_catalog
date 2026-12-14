@@ -10,7 +10,7 @@
 </div>
 
 {% if count.status == 'draft' %}
-<div class="alert alert-info">Enter the actual quantity for every product. Approval records only the difference between the latest book balance and the physical count in the immutable stock ledger.</div>
+<div class="alert alert-info">Enter the actual quantity for every base product. A linked pack family appears once; count the entire family in the base product's smallest unit. Approval records only the difference between the latest book balance and the physical count in the immutable stock ledger.</div>
 {% else %}
 <div class="alert alert-success">Approved by {{ count.approved_by or '—' }}{% if count.approved_at %} on {{ count.approved_at|sqlitedatetime }}{% endif %}. This count is read-only.</div>
 {% endif %}
@@ -23,7 +23,7 @@
             <tbody>
             {% for line in lines %}
                 <tr>
-                    <td><span class="fw-semibold">{{ line.product_name }}</span><small class="d-block text-muted">{{ line.product_id }} · {{ line.unit }}</small></td>
+                    <td><span class="fw-semibold">{{ line.product_name }}</span><small class="d-block text-muted">{{ line.product_id }} · {{ line.unit }}{% if line.pack_count %} · includes {{ line.pack_count }} linked pack SKU(s){% endif %}</small></td>
                     <td class="text-end">{{ '%g'|format(line.book_quantity) }}</td>
                     <td class="text-end">{{ '%g'|format(line.current_quantity) }}</td>
                     <td>{% if count.status == 'draft' %}<input class="form-control form-control-sm" style="max-width:180px" type="number" min="0" step="any" name="count_{{ line.id }}" value="{{ '%g'|format(line.counted_quantity) if line.counted_quantity is not none else '' }}" aria-label="Physical count for {{ line.product_name }}">{% else %}{{ '%g'|format(line.counted_quantity) if line.counted_quantity is not none else '—' }}{% endif %}</td>

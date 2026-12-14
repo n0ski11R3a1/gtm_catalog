@@ -200,6 +200,103 @@ def test_purchase_order_partial_receipt_posts_stock_once(inventory_client):
         db.cancel_purchase_order(purchase_order_id)
 
 
+def test_received_purchase_requires_review_before_base_price_update(inventory_client):
+    _client, product_pk = inventory_client
+    purchase_order_id = db.create_purchase_order(
+        "Test Supplier",
+        [{"product_pk": product_pk, "quantity": 3, "unit_cost": 14}],
+    )
+    _order, lines = db.get_purchase_order(purchase_order_id)
+
+    with pytest.raises(ValueError, match="fully received"):
+        db.review_purchase_order(
+            purchase_order_id, {lines[0]["id"]: "15"}, actor="finance"
+        )
+
+    db.receive_purchase_order(
+        purchase_order_id, {lines[0]["id"]: "3"}, actor="receiver"
+    )
+    _order, lines = db.get_purchase_order(purchase_order_id)
+    db.review_purchase_order(
+        purchase_order_id, {lines[0]["id"]: "15"}, actor="finance"
+    )
+
+    purchase_order, _lines = db.get_purchase_order(purchase_order_id)
+    product = db.get_product(product_pk, include_internal=True)
+    history = db.get_price_history("GTM - 9301")
+    assert purchase_order["checked_by"] == "finance"
+    assert purchase_order["checked_at"]
+    assert product["Base Price"] == 15
+    assert history[0]["source"] == "purchase_check"
+    assert history[0]["new_base_price"] == 15
+    with pytest.raises(ValueError, match="already been reviewed"):
+        db.review_purchase_order(
+            purchase_order_id, {lines[0]["id"]: "16"}, actor="finance"
+        )
+    with pytest.raises(ValueError, match="after cancellation or finance check"):
+        db.update_purchase_order_costing(
+            purchase_order_id, extra_cost=10, extra_note="Late change"
+        )
+    assert db.get_product(product_pk, include_internal=True)["Base Price"] == 15
+
+
+def test_purchase_costing_and_currency_memo_are_saved_separately(inventory_client):
+    client, product_pk = inventory_client
+    db.update_product(product_pk, {
+        "product_id": "GTM - 9301",
+        "product_name": "Inventory Test Product",
+        "upc": 1,
+        "unit": "Box",
+        "retail": 100,
+        "wholesale": 80,
+        "risk_pct": 10,
+        "category": "Test",
+        "status": "In Stock",
+        "supplier": "Test Supplier",
+    })
+    purchase_order_id = db.create_purchase_order(
+        "Test Supplier",
+        [{"product_pk": product_pk, "quantity": 10, "unit_cost": 12}],
+        extra_cost="60",
+        extra_note="Transport",
+        fx_currency="USD",
+        fx_amount="5",
+        fx_rate="2100",
+    )
+    order, _lines = db.get_purchase_order(purchase_order_id)
+    page = client.get(f"/admin/purchases/{purchase_order_id}")
+
+    assert order["extra_cost"] == 60
+    assert order["extra_note"] == "Transport"
+    assert (order["fx_currency"], order["fx_amount"], order["fx_rate"]) == (
+        "USD", 5, 2100
+    )
+    assert b"Indicative product cost" in page.data
+    assert b"192.00 Ks" in page.data
+    assert b"USD" in page.data
+    update = client.post(
+        f"/admin/purchases/{purchase_order_id}/costing",
+        data={
+            "extra_cost": "60",
+            "extra_note": "Transport",
+            "fx_currency": "USD",
+            "fx_amount": "5",
+            "fx_rate": "2100",
+        },
+        follow_redirects=True,
+    )
+    assert update.status_code == 200
+    assert b"Purchase costing notes updated." in update.data
+
+    with pytest.raises(ValueError, match="supported foreign currency"):
+        db.create_purchase_order(
+            "Test Supplier",
+            [{"product_pk": product_pk, "quantity": 1, "unit_cost": 1}],
+            fx_currency="EUR",
+            fx_rate=1,
+        )
+
+
 def test_open_purchase_order_can_be_cancelled_without_stock_changes(inventory_client):
     _client, product_pk = inventory_client
     purchase_order_id = db.create_purchase_order(
@@ -211,6 +308,97 @@ def test_open_purchase_order_can_be_cancelled_without_stock_changes(inventory_cl
     order, _lines = db.get_purchase_order(purchase_order_id)
     assert order["status"] == "cancelled"
     assert db.get_inventory_products()[0]["quantity"] == 0
+
+
+def test_pack_link_pools_stock_and_unlink_splits_full_packs(inventory_client):
+    client, base_pk = inventory_client
+    pack_pk = db.add_product({
+        "product_id": "GTM - 9302",
+        "product_name": "Inventory Test Product Case",
+        "upc": 2,
+        "unit": "Case",
+        "retail": 500,
+        "wholesale": 400,
+        "category": "Test",
+        "status": "In Stock",
+        "supplier": "Test Supplier",
+    })
+    editor = client.get(f"/admin/products/{pack_pk}/edit")
+    assert editor.status_code == 200
+    assert b"Link this product as a pack of" in editor.data
+    db.record_stock_movement(base_pk, 24, "receipt")
+    db.record_stock_movement(pack_pk, 2, "receipt")
+
+    linked = client.post(
+        f"/admin/products/{pack_pk}/pack-link",
+        data={"base_product_pk": str(base_pk), "pack_factor": "6"},
+    )
+    assert linked.status_code == 302
+    inventory = {row["id"]: row for row in db.get_inventory_products()}
+    assert inventory[base_pk]["quantity"] == 36
+    assert inventory[pack_pk]["quantity"] == 6
+    assert inventory[pack_pk]["pool_quantity"] == 36
+
+    purchase_order_id = db.create_purchase_order(
+        "Test Supplier",
+        [{"product_pk": pack_pk, "quantity": 2, "unit_cost": 50}],
+    )
+    _order, purchase_lines = db.get_purchase_order(purchase_order_id)
+    db.receive_purchase_order(
+        purchase_order_id,
+        {purchase_lines[0]["id"]: "2"},
+        actor="receiver",
+    )
+    inventory = {row["id"]: row for row in db.get_inventory_products()}
+    assert inventory[base_pk]["quantity"] == 48
+    assert inventory[pack_pk]["quantity"] == 8
+
+    db.record_stock_movement(pack_pk, 1, "issue")
+    inventory = {row["id"]: row for row in db.get_inventory_products()}
+    assert inventory[base_pk]["quantity"] == 42
+    assert inventory[pack_pk]["quantity"] == 7
+    with pytest.raises(ValueError, match="whole-pack"):
+        db.record_stock_movement(pack_pk, 0.5, "issue")
+    with pytest.raises(ValueError, match="Insufficient stock"):
+        db.record_stock_movement(pack_pk, 8, "issue")
+
+    unlinked = client.post(
+        f"/admin/products/{pack_pk}/pack-unlink",
+        data={"packs": "2"},
+    )
+    assert unlinked.status_code == 302
+    inventory = {row["id"]: row for row in db.get_inventory_products()}
+    assert inventory[base_pk]["quantity"] == 30
+    assert inventory[pack_pk]["quantity"] == 2
+    assert db.get_product_pack_info(pack_pk)["is_pack"] is False
+
+
+def test_stock_count_counts_pack_family_once_in_base_units(inventory_client):
+    _client, base_pk = inventory_client
+    pack_pk = db.add_product({
+        "product_id": "GTM - 9302",
+        "product_name": "Inventory Test Product Case",
+        "unit": "Case",
+        "retail": 500,
+        "wholesale": 400,
+        "category": "Test",
+        "status": "In Stock",
+        "supplier": "Test Supplier",
+    })
+    db.record_stock_movement(base_pk, 24, "receipt")
+    db.set_product_pack_link(pack_pk, base_pk, 6)
+
+    count_id = db.create_stock_count(actor="counter")
+    _count, lines = db.get_stock_count(count_id)
+    assert len(lines) == 1
+    assert lines[0]["product_pk"] == base_pk
+    assert lines[0]["pack_count"] == 1
+
+    db.save_stock_count(count_id, {lines[0]["id"]: "18"})
+    db.approve_stock_count(count_id, actor="approver")
+    inventory = {row["id"]: row for row in db.get_inventory_products()}
+    assert inventory[base_pk]["quantity"] == 18
+    assert inventory[pack_pk]["quantity"] == 3
 
 
 def test_purchase_order_routes_create_and_receive(inventory_client):
@@ -227,6 +415,11 @@ def test_purchase_order_routes_create_and_receive(inventory_client):
             "product_pk": [str(product_pk)],
             "quantity": ["5"],
             "unit_cost": ["2.5"],
+            "extra_cost": "10",
+            "extra_note": "Transport",
+            "fx_currency": "USD",
+            "fx_amount": "5",
+            "fx_rate": "2100",
         },
     )
     assert response.status_code == 302
@@ -234,6 +427,8 @@ def test_purchase_order_routes_create_and_receive(inventory_client):
     detail = client.get("/admin/purchases/1")
     assert detail.status_code == 200
     assert b"INV-UI" in detail.data
+    assert b"Transport" in detail.data
+    assert b"USD" in detail.data
 
     _order, lines = db.get_purchase_order(1)
     receipt = client.post(
@@ -244,6 +439,18 @@ def test_purchase_order_routes_create_and_receive(inventory_client):
     assert receipt.status_code == 200
     assert b"Received quantities added to inventory" in receipt.data
     assert db.get_inventory_products()[0]["quantity"] == 5
+
+    _order, lines = db.get_purchase_order(1)
+    detail = client.get("/admin/purchases/1")
+    assert b"Finance check" in detail.data
+    checked = client.post(
+        "/admin/purchases/1/check",
+        data={f"base_price_{lines[0]['id']}": "3"},
+        follow_redirects=True,
+    )
+    assert checked.status_code == 200
+    assert b"Purchase checked." in checked.data
+    assert db.get_product(product_pk, include_internal=True)["Base Price"] == 3
 
 
 def test_open_purchase_order_prevents_product_reuse_or_deletion(inventory_client):

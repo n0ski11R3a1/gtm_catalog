@@ -51,6 +51,30 @@
         <span id="productResultsCount" class="filter-results-count">0 results</span>
     </div>
 
+    {% if supplier_states %}
+    <section class="mb-4 p-3 border rounded" aria-label="Supplier catalog availability">
+        <h5 class="mb-1">Supplier sales</h5>
+        <p class="text-muted small mb-2">Closing a supplier hides its products from the public catalog; it does not change stock or each product's sellable setting.</p>
+        <div class="d-flex flex-wrap gap-2">
+            {% for supplier in supplier_states %}
+            <div class="border rounded px-2 py-1 d-flex align-items-center gap-2">
+                <span>{{ supplier['name'] }} <small class="text-muted">({{ supplier['product_count'] }} products)</small></span>
+                <span class="badge {% if supplier['closed'] %}bg-secondary{% else %}bg-success{% endif %}">
+                    {{ "Closed" if supplier['closed'] else "Open" }}
+                </span>
+                <form method="POST" action="{{ url_for('admin_supplier_toggle') }}" class="m-0">
+                    <input type="hidden" name="supplier" value="{{ supplier['name'] }}">
+                    <input type="hidden" name="want" value="{{ 0 if supplier['closed'] else 1 }}">
+                    <button type="submit" class="btn btn-sm btn-outline-secondary">
+                        {{ "Reopen" if supplier['closed'] else "Close" }}
+                    </button>
+                </form>
+            </div>
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+
     <div class="table-responsive">
         <table class="table align-middle product-table" id="productTable">
             <thead>
@@ -59,9 +83,14 @@
                     <th>Name</th>
                     <th>Category</th>
                     <th>Supplier</th>
+                    <th class="text-end">Base</th>
+                    <th class="text-end">Actual Base</th>
+                    <th class="text-end">Risk %</th>
                     <th class="text-end">Retail</th>
                     <th class="text-end">Wholesale</th>
+                    <th class="text-end">B2C</th>
                     <th>Status</th>
+                    <th>Sellable</th>
                     <th class="text-end">Actions</th>
                 </tr>
             </thead>
@@ -72,12 +101,24 @@
                     <td class="fw-semibold">{{ p['Product Name'] }}</td>
                     <td>{{ p['Category'] }}</td>
                     <td class="text-muted">{{ p['Supplier'] or '-' }}</td>
+                    <td class="text-end">{{ "{:,.0f}".format(p['Base Price'] or 0) }} Ks</td>
+                    <td class="text-end">{% if p['Actual Base'] is not none %}{{ "{:,.0f}".format(p['Actual Base']) }} Ks{% else %}<span class="text-muted">—</span>{% endif %}</td>
+                    <td class="text-end">{{ '%g'|format(p['Risk %'] or 0) }}%</td>
                     <td class="text-end">{{ "{:,.0f}".format(p['Retail']) }} Ks</td>
                     <td class="text-end">{{ "{:,.0f}".format(p['Wholesale']) }} Ks</td>
+                    <td class="text-end">{{ "{:,.0f}".format(p['B2C'] or 0) }} Ks</td>
                     <td>
                         <span class="badge {% if p['Status']|lower == 'out of stock' %}badge-oos{% else %}badge-instock{% endif %}">
                             {{ p['Status'] }}
                         </span>
+                    </td>
+                    <td>
+                        <form method="POST" action="{{ url_for('admin_product_sellable', product_id=p['id']) }}">
+                            <input type="hidden" name="want" value="{{ 0 if p['Sellable'] else 1 }}">
+                            <button type="submit" class="btn btn-sm {% if p['Sellable'] %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
+                                {{ "Enabled" if p['Sellable'] else "Disabled" }}
+                            </button>
+                        </form>
                     </td>
                     <td class="text-end">
 
@@ -107,7 +148,7 @@
                 </tr>
                 {% else %}
                 <tr>
-                    <td colspan="8" class="text-center text-muted py-4">
+                    <td colspan="13" class="text-center text-muted py-4">
                         No products yet. Upload an Excel catalog or add one manually.
                     </td>
                 </tr>

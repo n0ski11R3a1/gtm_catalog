@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Invoice · Order #{{ order.id }}{% endblock %}
+{% block extra_css %}
+<style>
+    @page { size: A5 portrait; margin: 12mm; }
+    .invoice-sheet { max-width: 720px; margin: 0 auto; padding: 2rem; background: #fff; border: 1px solid #dee2e6; }
+    .invoice-meta { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+    @media print {
+        .admin-sidebar, .admin-mobile-header, .invoice-actions, .alert { display: none !important; }
+        .admin-app-shell, .admin-workspace { display: block !important; }
+        .admin-content { max-width: none !important; padding: 0 !important; }
+        .invoice-sheet { max-width: none; margin: 0; padding: 0; border: 0; }
+        body { background: #fff !important; }
+    }
+    @media screen and (max-width: 575px) {
+        .invoice-sheet { padding: 1rem; }
+        .invoice-meta { grid-template-columns: 1fr; }
+    }
+</style>
+{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center gap-2 mb-3 invoice-actions">
+    <a href="{{ url_for('admin_order_detail', order_id=order.id) }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Order details</a>
+    <button class="btn btn-primary" type="button" onclick="window.print()"><i class="bi bi-printer"></i> Print / Save PDF</button>
+</div>
+<article class="invoice-sheet">
+    <header class="d-flex justify-content-between align-items-start border-bottom pb-3 mb-3">
+        <div><h1 class="h3 fw-bold mb-1">GTM Catalog</h1><p class="text-muted mb-0">Sales invoice</p></div>
+        <div class="text-end"><div class="fw-bold">Invoice #{{ order.id }}</div><div>{{ order.created_at|sqlitedatetime }}</div></div>
+    </header>
+    <section class="invoice-meta mb-4">
+        <div><small class="text-muted d-block">Outlet</small><strong>{{ order.outlet_name or '—' }}</strong></div>
+        <div><small class="text-muted d-block">Sales representative</small><strong>{{ order.rep_name }}</strong></div>
+        <div><small class="text-muted d-block">Order status</small><strong>{{ order.status }}</strong></div>
+        <div><small class="text-muted d-block">Price basis</small><strong>Retail list price</strong></div>
+    </section>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead><tr><th>Product</th><th class="text-end">Qty</th><th class="text-end">Unit price</th><th class="text-end">Line total</th></tr></thead>
+            <tbody>
+            {% for item in items %}
+                <tr><td>{{ item.product_name }}<small class="d-block text-muted">{{ item.product_id }}</small></td><td class="text-end">{{ item.quantity }}</td><td class="text-end">{{ '{:,.2f}'.format(item.unit_retail) }} Ks</td><td class="text-end">{{ '{:,.2f}'.format(item.line_retail) }} Ks</td></tr>
+            {% endfor %}
+            </tbody>
+            <tfoot><tr class="fw-bold"><td colspan="3" class="text-end">Total (retail list)</td><td class="text-end">{{ '{:,.2f}'.format(order.total_retail) }} Ks</td></tr></tfoot>
+        </table>
+    </div>
+    <p class="small text-muted border-top pt-3 mb-0">This invoice reflects the retail list-price snapshot saved with the order. It does not record payment or tax.</p>
+</article>
+{% endblock %}

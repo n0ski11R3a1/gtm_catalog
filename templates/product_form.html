@@ -129,6 +129,50 @@
                                value="{{ (values.get('Wholesale') if values.get('Wholesale') is not none else values.get('wholesale', ''))|cleannum }}">
                     </div>
 
+                    <div class="col-md-4">
+                        <label class="form-label fw-semibold">Base Price (Ks)</label>
+                        <input type="text" inputmode="decimal" name="base_price" class="form-control numeric-input"
+                               placeholder="0" onfocus="this.select()"
+                               value="{{ (values.get('Base Price') if values.get('Base Price') is not none else values.get('base_price', ''))|cleannum }}">
+                        <div class="form-text">Internal reference cost from the catalog master.</div>
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label fw-semibold">Actual Base (Ks)</label>
+                        <input type="text" inputmode="decimal" name="actual_base" class="form-control numeric-input"
+                               placeholder="Not recorded" onfocus="this.select()"
+                               value="{{ (values.get('Actual Base') if values.get('Actual Base') is not none else values.get('actual_base', ''))|cleannum }}">
+                        <div class="form-text">Confidential actual cost; excluded from public APIs.</div>
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label fw-semibold">B2C Price (Ks)</label>
+                        <input type="text" inputmode="decimal" name="b2c" class="form-control numeric-input"
+                               placeholder="0" onfocus="this.select()"
+                               value="{{ (values.get('B2C') if values.get('B2C') is not none else values.get('b2c', ''))|cleannum }}">
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label fw-semibold">Risk %</label>
+                        <input type="text" inputmode="decimal" name="risk_pct" class="form-control numeric-input"
+                               placeholder="0" onfocus="this.select()"
+                               value="{{ (values.get('Risk %') if values.get('Risk %') is not none else values.get('risk_pct', '0'))|cleannum }}">
+                        <div class="form-text">Internal costing assumption used in purchase cost analysis.</div>
+                    </div>
+
+                    {% set actual_cost = values.get('Actual Base') if values.get('Actual Base') is not none else values.get('actual_base') %}
+                    {% set retail_price = values.get('Retail') if values.get('Retail') is not none else values.get('retail') %}
+                    {% set wholesale_price = values.get('Wholesale') if values.get('Wholesale') is not none else values.get('wholesale') %}
+                    {% if actual_cost is not none and actual_cost|float > 0 %}
+                    <div class="col-12">
+                        <div class="form-text">
+                            Margin over Actual Base:
+                            Retail {% if retail_price and retail_price|float > 0 %}{{ '%.1f%%'|format((retail_price|float - actual_cost|float) / retail_price|float * 100) }}{% else %}—{% endif %}
+                            · Wholesale {% if wholesale_price and wholesale_price|float > 0 %}{{ '%.1f%%'|format((wholesale_price|float - actual_cost|float) / wholesale_price|float * 100) }}{% else %}—{% endif %}
+                        </div>
+                    </div>
+                    {% endif %}
+
                     <div class="col-md-6">
                         <label class="form-label fw-semibold">Supplier</label>
                         <input type="text" name="supplier" class="form-control"
@@ -178,6 +222,56 @@
             </form>
 
         </div>
+        {% if mode == 'edit' and pack_info %}
+        <section class="dashboard-card mt-3">
+            <h3 class="h5 fw-bold">Pack-linked inventory</h3>
+            <p class="text-muted small">Linked pack stock is pooled with the base product and counted in the base product's smallest unit.</p>
+
+            {% if pack_info.is_pack %}
+                {% if pack_info.base %}
+                <p>This product is a pack of <strong>{{ pack_info.base['Product ID'] if pack_info.base.get('Product ID') else pack_info.base['product_id'] }} — {{ pack_info.base['product_name'] }}</strong>. One pack uses {{ '%g'|format(pack_info.factor) }} base units. {{ pack_info.available_packs }} full packs can currently be separated.</p>
+                {% endif %}
+                <form method="POST" action="{{ url_for('admin_product_pack_unlink', product_id=product['id']) }}" class="row g-2 align-items-end">
+                    <div class="col-sm-5">
+                        <label class="form-label" for="unlinkPackCount">Full packs to separate</label>
+                        <input class="form-control" id="unlinkPackCount" type="number" name="packs" min="0" max="{{ pack_info.available_packs }}" step="1" value="0" required>
+                    </div>
+                    <div class="col-sm-4">
+                        <button class="btn btn-outline-warning" type="submit">Unlink pack</button>
+                    </div>
+                </form>
+            {% elif pack_info.members %}
+                <p>This product is the base stock pool for:</p>
+                <ul class="mb-0">
+                    {% for member in pack_info.members %}
+                    <li><a href="{{ url_for('admin_product_edit', product_id=member.id) }}">{{ member.product_id }} — {{ member.product_name }}</a> (1 pack = {{ '%g'|format(member.pack_factor) }} {{ product['Unit'] }})</li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <form method="POST" action="{{ url_for('admin_product_pack_link', product_id=product['id']) }}" class="row g-2 align-items-end">
+                    <div class="col-md-6">
+                        <label class="form-label" for="packBaseProduct">Link this product as a pack of</label>
+                        <select class="form-select" id="packBaseProduct" name="base_product_pk" required>
+                            <option value="">Choose base product</option>
+                            {% for candidate in pack_info.candidates %}
+                            <option value="{{ candidate.id }}">{{ candidate.product_id }} — {{ candidate.product_name }} ({{ candidate.unit or 'unit' }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label" for="packFactor">Base units per pack</label>
+                        <input class="form-control" id="packFactor" type="number" name="pack_factor" min="1.000001" step="any" required>
+                    </div>
+                    <div class="col-md-3">
+                        <button class="btn btn-outline-primary" type="submit">Link pack</button>
+                    </div>
+                </form>
+                {% if not pack_info.candidates %}
+                <p class="text-muted small mb-0">No eligible base products are available to link.</p>
+                {% endif %}
+            {% endif %}
+        </section>
+        {% endif %}
         </div>
 
         {% if mode == 'edit' %}
@@ -195,6 +289,9 @@
                                 <th>Changed</th>
                                 <th class="text-end">Retail</th>
                                 <th class="text-end">Wholesale</th>
+                                <th class="text-end">Base</th>
+                                <th class="text-end">Actual Base</th>
+                                <th class="text-end">B2C</th>
                                 <th>Source</th>
                             </tr>
                         </thead>
@@ -213,6 +310,18 @@
                                     <strong class="{% if h['new_wholesale'] > h['old_wholesale'] %}text-danger{% elif h['new_wholesale'] < h['old_wholesale'] %}text-success{% endif %}">
                                         {{ "{:,.0f}".format(h['new_wholesale']) }} Ks
                                     </strong>
+                                </td>
+                                <td class="text-end">
+                                    {% if h['old_base_price'] is not none %}{{ "{:,.0f}".format(h['old_base_price']) }}{% else %}—{% endif %} &rarr;
+                                    {% if h['new_base_price'] is not none %}<strong>{{ "{:,.0f}".format(h['new_base_price']) }} Ks</strong>{% else %}—{% endif %}
+                                </td>
+                                <td class="text-end">
+                                    {% if h['old_actual_base'] is not none %}{{ "{:,.0f}".format(h['old_actual_base']) }}{% else %}—{% endif %} &rarr;
+                                    {% if h['new_actual_base'] is not none %}<strong>{{ "{:,.0f}".format(h['new_actual_base']) }} Ks</strong>{% else %}—{% endif %}
+                                </td>
+                                <td class="text-end">
+                                    {% if h['old_b2c'] is not none %}{{ "{:,.0f}".format(h['old_b2c']) }}{% else %}—{% endif %} &rarr;
+                                    {% if h['new_b2c'] is not none %}<strong>{{ "{:,.0f}".format(h['new_b2c']) }} Ks</strong>{% else %}—{% endif %}
                                 </td>
                                 <td><span class="badge bg-light text-dark border">{{ h['source'] }}</span></td>
                             </tr>

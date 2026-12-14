@@ -10,10 +10,26 @@
 </div>
 
 <div class="row g-3 mb-4">
-    <div class="col-md-4"><div class="dashboard-card"><div class="text-muted small">Supplier reference</div><div class="fw-semibold">{{ purchase_order.invoice_number or '—' }}</div></div></div>
-    <div class="col-md-4"><div class="dashboard-card"><div class="text-muted small">Created by</div><div class="fw-semibold">{{ purchase_order.created_by or '—' }}</div></div></div>
-    <div class="col-md-4"><div class="dashboard-card"><div class="text-muted small">Note</div><div class="fw-semibold">{{ purchase_order.note or '—' }}</div></div></div>
+    <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Supplier reference</div><div class="fw-semibold">{{ purchase_order.invoice_number or '—' }}</div></div></div>
+    <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Created by</div><div class="fw-semibold">{{ purchase_order.created_by or '—' }}</div></div></div>
+    <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Extra cost</div><div class="fw-semibold">{{ "{:,.2f}".format(purchase_order.extra_cost or 0) }} Ks{% if purchase_order.extra_note %}<small class="d-block text-muted">{{ purchase_order.extra_note }}</small>{% endif %}</div></div></div>
+    <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Currency memo</div><div class="fw-semibold">{{ fx_memo or '—' }}</div></div></div>
+    <div class="col-12"><div class="dashboard-card"><div class="text-muted small">Note</div><div class="fw-semibold">{{ purchase_order.note or '—' }}</div></div></div>
 </div>
+
+{% if purchase_order.status != 'cancelled' and not purchase_order.checked_at %}
+<form method="post" action="{{ url_for('admin_purchase_order_costing', purchase_order_id=purchase_order.id) }}" class="dashboard-card mb-4">
+    <h3 class="h6 fw-bold">Costing and currency notes</h3>
+    <div class="row g-2 align-items-end">
+        <div class="col-md-3"><label class="form-label" for="editExtraCost">Extra cost (Ks)</label><input class="form-control" id="editExtraCost" name="extra_cost" type="number" min="0" step="any" value="{{ purchase_order.extra_cost or 0 }}"></div>
+        <div class="col-md-3"><label class="form-label" for="editExtraNote">Extra cost note</label><input class="form-control" id="editExtraNote" name="extra_note" maxlength="500" value="{{ purchase_order.extra_note or '' }}"></div>
+        <div class="col-md-2"><label class="form-label" for="editFxCurrency">Currency</label><select class="form-select" id="editFxCurrency" name="fx_currency"><option value="">None</option>{% for currency in ('USD', 'THB', 'RMB', 'INR') %}<option value="{{ currency }}" {% if purchase_order.fx_currency == currency %}selected{% endif %}>{{ currency }}</option>{% endfor %}</select></div>
+        <div class="col-md-2"><label class="form-label" for="editFxAmount">Foreign amount</label><input class="form-control" id="editFxAmount" name="fx_amount" type="number" min="0" step="any" value="{{ purchase_order.fx_amount or '' }}"></div>
+        <div class="col-md-2"><label class="form-label" for="editFxRate">Rate (Ks)</label><input class="form-control" id="editFxRate" name="fx_rate" type="number" min="0" step="any" value="{{ purchase_order.fx_rate or '' }}"></div>
+    </div>
+    <button class="btn btn-sm btn-outline-primary mt-3" type="submit">Save cost notes</button>
+</form>
+{% endif %}
 
 <section class="dashboard-card">
     <div class="card-header-custom mb-3"><i class="bi bi-box-seam"></i> Order lines</div>
@@ -48,10 +64,60 @@
     </form>
     {% endif %}
 
+    {% if purchase_order.status == 'received' and not purchase_order.checked_at %}
+    <form method="post" action="{{ url_for('admin_purchase_order_check', purchase_order_id=purchase_order.id) }}" class="border-top mt-3 pt-3">
+        <h3 class="h5 fw-bold">Finance check</h3>
+        <p class="text-muted small">Confirm the received supplier costs. Enter a revised Base Price only when it should update the catalog; leave it blank to keep the current value.</p>
+        <div class="table-responsive">
+            <table class="table align-middle product-table mb-0">
+                <thead><tr><th>Product</th><th class="text-end">Supplier unit cost</th><th class="text-end">Current Base Price</th><th>Confirmed Base Price (Ks)</th></tr></thead>
+                <tbody>
+                {% for item in items %}
+                    <tr>
+                        <td>{{ item.product_name }}<small class="d-block text-muted">{{ item.product_id }}</small></td>
+                        <td class="text-end">{{ "{:,.2f}".format(item.unit_cost) }} Ks</td>
+                        <td class="text-end">{{ "{:,.2f}".format(item.current_base_price or 0) }} Ks</td>
+                        <td><input class="form-control form-control-sm" style="max-width:180px" type="number" name="base_price_{{ item.id }}" min="0" step="any" aria-label="Confirmed Base Price for {{ item.product_name }}"></td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <button class="btn btn-success mt-3" type="submit">Confirm purchase check</button>
+    </form>
+    {% elif purchase_order.checked_at %}
+    <div class="border-top mt-3 pt-3 text-success">
+        Purchase checked by {{ purchase_order.checked_by or 'admin' }} at {{ purchase_order.checked_at|sqlitedatetime }}.
+    </div>
+    {% endif %}
+
     {% if purchase_order.status == 'open' %}
     <form method="post" action="{{ url_for('admin_purchase_order_cancel', purchase_order_id=purchase_order.id) }}" class="border-top mt-3 pt-3" onsubmit="return confirm('Cancel this purchase order?')">
         <button class="btn btn-sm btn-outline-danger" type="submit">Cancel unreceived order</button>
     </form>
     {% endif %}
+</section>
+
+<section class="dashboard-card mt-4">
+    <h3 class="h5 fw-bold">Indicative product cost</h3>
+    <p class="text-muted small">This is a pricing-decision view, not the supplier amount payable. Extra cost is allocated by each line's share of goods value; the product's Risk % is then applied.</p>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Product</th><th class="text-end">Goods value</th><th class="text-end">Allocated extra</th><th class="text-end">Risk</th><th class="text-end">Indicative cost</th><th class="text-end">Per unit</th></tr></thead>
+            <tbody>
+            {% for line in costing.lines %}
+                <tr>
+                    <td>{{ line.item.product_name }}<small class="d-block text-muted">{{ line.item.product_id }}</small></td>
+                    <td class="text-end">{{ "{:,.2f}".format(line.goods) }} Ks</td>
+                    <td class="text-end">{{ "{:,.2f}".format(line.extra) }} Ks</td>
+                    <td class="text-end">{{ "{:,.2f}".format(line.risk) }} Ks</td>
+                    <td class="text-end fw-semibold">{{ "{:,.2f}".format(line.decision) }} Ks</td>
+                    <td class="text-end fw-semibold">{{ "{:,.2f}".format(line.unit) }} Ks</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+            <tfoot><tr><th>Total</th><th class="text-end">{{ "{:,.2f}".format(costing.goods) }} Ks</th><th class="text-end">{{ "{:,.2f}".format(costing.extra) }} Ks</th><th class="text-end">{{ "{:,.2f}".format(costing.risk) }} Ks</th><th class="text-end">{{ "{:,.2f}".format(costing.decision) }} Ks</th><th></th></tr></tfoot>
+        </table>
+    </div>
 </section>
 {% endblock %}

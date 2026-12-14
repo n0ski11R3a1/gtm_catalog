@@ -19,6 +19,11 @@
         <div class="col-md-3"><label class="form-label" for="purchaseInvoice">Supplier invoice / reference</label><input class="form-control" id="purchaseInvoice" name="invoice_number" maxlength="120" value="{{ form_data.invoice_number }}"></div>
         <div class="col-md-4"><label class="form-label" for="purchaseDate">Order date</label><input class="form-control" id="purchaseDate" name="order_date" type="date" value="{{ form_data.order_date }}" required></div>
         <div class="col-12"><label class="form-label" for="purchaseNote">Note</label><textarea class="form-control" id="purchaseNote" name="note" rows="2" maxlength="500">{{ form_data.note }}</textarea></div>
+        <div class="col-md-4"><label class="form-label" for="purchaseExtraCost">Extra purchase cost (Ks)</label><input class="form-control" id="purchaseExtraCost" name="extra_cost" type="number" min="0" step="any" value="{{ form_data.extra_cost }}"></div>
+        <div class="col-md-8"><label class="form-label" for="purchaseExtraNote">Extra cost note</label><input class="form-control" id="purchaseExtraNote" name="extra_note" maxlength="500" value="{{ form_data.extra_note }}" placeholder="Transport, handling, etc."></div>
+        <div class="col-md-4"><label class="form-label" for="purchaseFxCurrency">Foreign currency memo</label><select class="form-select" id="purchaseFxCurrency" name="fx_currency"><option value="">None</option>{% for currency in fx_currencies %}<option value="{{ currency }}" {% if form_data.fx_currency == currency %}selected{% endif %}>{{ currency }}</option>{% endfor %}</select></div>
+        <div class="col-md-4"><label class="form-label" for="purchaseFxAmount">Foreign amount (optional)</label><input class="form-control" id="purchaseFxAmount" name="fx_amount" type="number" min="0" step="any" value="{{ form_data.fx_amount }}"></div>
+        <div class="col-md-4"><label class="form-label" for="purchaseFxRate">Exchange rate (Ks per unit)</label><input class="form-control" id="purchaseFxRate" name="fx_rate" type="number" min="0" step="any" value="{{ form_data.fx_rate }}"></div>
     </div>
 
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
@@ -36,6 +41,7 @@
         {% endfor %}
     </div>
     <p class="text-muted small mt-3">Unit cost is stored on the purchase record. It does not change catalog prices. Duplicate product lines are rejected.</p>
+    <p class="text-muted small">Extra cost and foreign currency are decision notes only. Purchase totals and accounting remain in Ks; extra cost is not included in supplier unit costs.</p>
     <div class="d-flex justify-content-end gap-2 mt-4"><a href="{{ url_for('admin_purchases') }}" class="btn btn-outline-secondary">Cancel</a><button class="btn btn-primary" type="submit"><i class="bi bi-check2"></i> Create purchase order</button></div>
 </form>
 

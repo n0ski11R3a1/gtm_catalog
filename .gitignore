@@ -8,3 +8,4 @@ sqlite3.exe
 config.py
 app.log
 backups/
+features/
