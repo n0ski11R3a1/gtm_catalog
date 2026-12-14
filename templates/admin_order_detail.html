@@ -26,6 +26,11 @@
         <i class="bi bi-printer"></i>
         Print invoice
     </a>
+    {% if order['status'] == 'New' and not order.latest_delivery and not order.payments %}
+    <a href="{{ url_for('admin_order_edit', order_id=order['id']) }}" class="btn btn-sm btn-outline-primary">
+        <i class="bi bi-pencil"></i> Edit pricing
+    </a>
+    {% endif %}
 
 </div>
 
@@ -92,11 +97,12 @@
             <thead>
                 <tr>
                     <th>Product</th>
+                    <th>Tier</th>
                     <th class="text-end">Qty</th>
-                    <th class="text-end">Unit Retail</th>
-                    <th class="text-end">Line Retail</th>
-                    <th class="text-end">Unit Wholesale</th>
-                    <th class="text-end">Line Wholesale</th>
+                    <th class="text-end">Unit price</th>
+                    <th class="text-end">Line subtotal</th>
+                    <th class="text-end">Discount</th>
+                    <th class="text-end">Line total</th>
                 </tr>
             </thead>
             <tbody>
@@ -106,25 +112,75 @@
                         <div class="fw-semibold">{{ i['product_name'] }}</div>
                         <div class="text-muted small">{{ i['product_id'] }}</div>
                     </td>
+                    <td>{{ (i['selected_tier'] or 'retail')|title }}</td>
                     <td class="text-end">{{ i['quantity'] }}</td>
-                    <td class="text-end">{{ "{:,.0f}".format(i['unit_retail']) }} Ks</td>
-                    <td class="text-end">{{ "{:,.0f}".format(i['line_retail']) }} Ks</td>
-                    <td class="text-end">{{ "{:,.0f}".format(i['unit_wholesale']) }} Ks</td>
-                    <td class="text-end">{{ "{:,.0f}".format(i['line_wholesale']) }} Ks</td>
+                    <td class="text-end">{{ "{:,.2f}".format(i['unit_price']) }} Ks</td>
+                    <td class="text-end">{{ "{:,.2f}".format(i['unit_price'] * i['quantity']) }} Ks</td>
+                    <td class="text-end">{{ "{:,.2f}".format(i['line_discount'] or 0) }} Ks</td>
+                    <td class="text-end">{{ "{:,.2f}".format((i['unit_price'] * i['quantity']) - (i['line_discount'] or 0)) }} Ks</td>
                 </tr>
                 {% endfor %}
             </tbody>
             <tfoot>
                 <tr class="fw-bold">
-                    <td colspan="3" class="text-end">Total</td>
-                    <td class="text-end">{{ "{:,.0f}".format(order['total_retail']) }} Ks</td>
-                    <td></td>
-                    <td class="text-end">{{ "{:,.0f}".format(order['total_wholesale']) }} Ks</td>
+                    <td colspan="6" class="text-end">Amount due</td>
+                    <td class="text-end">{{ "{:,.2f}".format(order['total_due']) }} Ks</td>
                 </tr>
             </tfoot>
         </table>
     </div>
 
+</div>
+
+<div class="row g-3 mt-1">
+    <div class="col-lg-5">
+        <section class="dashboard-card h-100">
+            <h3 class="h6 fw-bold">Payments</h3>
+            <p class="mb-2">Due: <strong>{{ "{:,.2f}".format(order.balance_due) }} Ks</strong> · Paid: {{ "{:,.2f}".format(order.paid_amount) }} Ks</p>
+            {% if order.payments %}
+            <div class="table-responsive">
+                <table class="table table-sm align-middle">
+                    <thead><tr><th>Date / method</th><th class="text-end">Amount</th><th></th></tr></thead>
+                    <tbody>
+                    {% for payment in order.payments %}
+                    <tr>
+                        <td>{{ payment.paid_on }} · {{ payment.method|title }}{% if payment.reference %}<small class="d-block text-muted">{{ payment.reference }}</small>{% endif %}</td>
+                        <td class="text-end">{{ "{:,.2f}".format(payment.amount) }} Ks</td>
+                        <td class="text-end">
+                            <form method="post" action="{{ url_for('admin_order_payment_delete', order_id=order.id, payment_id=payment.id) }}" onsubmit="return confirm('Remove this payment record?');">
+                                <button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove payment"><i class="bi bi-trash"></i></button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% endif %}
+            {% if order['status'] != 'Cancelled' and order.balance_due > 0 %}
+            <form method="post" action="{{ url_for('admin_order_payment_add', order_id=order.id) }}" class="row g-2">
+                <div class="col-6"><label class="form-label small" for="paymentAmount">Amount</label><input id="paymentAmount" class="form-control" type="number" name="amount" min="0.01" max="{{ order.balance_due }}" step="0.01" required></div>
+                <div class="col-6"><label class="form-label small" for="paymentDate">Date</label><input id="paymentDate" class="form-control" type="date" name="paid_on" value="{{ today }}" required></div>
+                <div class="col-6"><label class="form-label small" for="paymentMethod">Method</label><select id="paymentMethod" class="form-select" name="method"><option value="cash">Cash</option><option value="digital">Digital</option><option value="bank">Bank</option><option value="other">Other</option></select></div>
+                <div class="col-6"><label class="form-label small" for="paymentReference">Reference</label><input id="paymentReference" class="form-control" name="reference" maxlength="120"></div>
+                <div class="col-12"><label class="form-label small" for="paymentNote">Note</label><input id="paymentNote" class="form-control" name="note" maxlength="500"></div>
+                <div class="col-12"><button class="btn btn-sm btn-primary" type="submit">Record payment</button></div>
+            </form>
+            {% endif %}
+        </section>
+    </div>
+    {% if order.edit_history %}
+    <div class="col-lg-7">
+        <section class="dashboard-card h-100">
+            <h3 class="h6 fw-bold">Pricing edit history</h3>
+            <ul class="mb-0">
+                {% for edit in order.edit_history %}
+                <li>{{ edit.created_at|sqlitedatetime }} · {{ edit.actor or 'Staff' }} <small class="text-muted">(before/after details retained)</small></li>
+                {% endfor %}
+            </ul>
+        </section>
+    </div>
+    {% endif %}
 </div>
 
 {% endblock %}

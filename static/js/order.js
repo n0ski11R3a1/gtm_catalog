@@ -7,6 +7,32 @@
 // from here.
 
 const CART_KEY = 'gtm_order_cart_v1';
+const INVOICE_DISCOUNT_KEY = 'gtm_order_invoice_discount_v1';
+
+function formatKs(value) {
+    return (Number(value) || 0).toLocaleString() + ' Ks';
+}
+
+function loadInvoiceDiscount() {
+    try {
+        const raw = Number(localStorage.getItem(INVOICE_DISCOUNT_KEY));
+        return Number.isFinite(raw) && raw > 0 ? raw : 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+function saveInvoiceDiscount(value) {
+    const parsed = Number(value);
+    try {
+        localStorage.setItem(
+            INVOICE_DISCOUNT_KEY,
+            Number.isFinite(parsed) && parsed > 0 ? String(parsed) : '0'
+        );
+    } catch (e) {
+        // The invoice remains usable for this page load if storage is unavailable.
+    }
+}
 
 // Duplicate-submission guard: one token per order-in-progress. Reused
 // across retries of the SAME submission (so the server can recognize a
@@ -76,7 +102,12 @@ function updateCartBadge() {
     const mobileCount = document.getElementById('mobileCartCount');
     const mobileTotal = document.getElementById('mobileCartTotal');
     if (mobileCount && mobileTotal) {
-        const totalRetail = cart.reduce((sum, item) => sum + ((Number(item.retail) || 0) * item.quantity), 0);
+        const totalRetail = cart.reduce((sum, item) => {
+            const price = item.selected_tier === 'wholesale'
+                ? (Number(item.unit_wholesale) || 0)
+                : (Number(item.unit_retail) || 0);
+            return sum + Math.max(price * item.quantity - (Number(item.line_discount) || 0), 0);
+        }, 0);
         mobileCount.textContent = totalQty + (totalQty === 1 ? ' item' : ' items');
         mobileTotal.textContent = formatKs(totalRetail);
     }
@@ -102,7 +133,10 @@ function renderDesktopOrderSummary() {
     }
 
     cart.forEach(item => {
-        totalRetail += (item.unit_retail || 0) * item.quantity;
+        const price = item.selected_tier === 'wholesale'
+            ? (item.unit_wholesale || 0)
+            : (item.unit_retail || 0);
+        totalRetail += Math.max(price * item.quantity - (Number(item.line_discount) || 0), 0);
         totalQty += item.quantity;
 
         const row = document.createElement('div');
@@ -112,13 +146,13 @@ function renderDesktopOrderSummary() {
                 <span class="desktop-order-name">${item.product_name}</span>
                 <span class="desktop-order-meta">Qty ${item.quantity}</span>
             </div>
-            <span class="desktop-order-line-total">${((item.unit_retail || 0) * item.quantity).toLocaleString()} Ks</span>
+            <span class="desktop-order-line-total">${formatKs(Math.max(price * item.quantity - (Number(item.line_discount) || 0), 0))}</span>
         `;
         panel.appendChild(row);
     });
 
     countEl.textContent = totalQty.toString();
-    totalEl.textContent = totalRetail.toLocaleString() + ' Ks';
+    totalEl.textContent = formatKs(Math.max(totalRetail - loadInvoiceDiscount(), 0));
 }
 
 // --------------------------------------
@@ -168,6 +202,8 @@ function addToOrder(btn) {
             product_name: name,
             unit_retail: retail,
             unit_wholesale: wholesale,
+            selected_tier: 'retail',
+            line_discount: 0,
             quantity: qty,
         });
     }
@@ -198,6 +234,8 @@ function renderOrderPanel() {
     const emptyMsg = document.getElementById('orderEmptyMsg');
     const totalRetailEl = document.getElementById('orderTotalRetail');
     const totalWholesaleEl = document.getElementById('orderTotalWholesale');
+    const totalDueEl = document.getElementById('orderTotalDue');
+    const invoiceDiscountInput = document.getElementById('invoiceDiscountInput');
     const submitBtn = document.getElementById('submitOrderBtn');
 
     renderDesktopOrderSummary();
@@ -210,6 +248,10 @@ function renderOrderPanel() {
         emptyMsg.style.display = '';
         totalRetailEl.textContent = '0 Ks';
         totalWholesaleEl.textContent = '0 Ks';
+        if (totalDueEl) totalDueEl.textContent = '0 Ks';
+        if (invoiceDiscountInput) {
+            invoiceDiscountInput.value = String(loadInvoiceDiscount());
+        }
         if (submitBtn) submitBtn.disabled = true;
         return;
     }
@@ -219,19 +261,33 @@ function renderOrderPanel() {
 
     let totalRetail = 0;
     let totalWholesale = 0;
+    let selectedSubtotal = 0;
+    let lineDiscountTotal = 0;
 
     cart.forEach((item, index) => {
+        item.selected_tier = item.selected_tier === 'wholesale' ? 'wholesale' : 'retail';
+        item.line_discount = Number(item.line_discount) || 0;
         const lineRetail = item.unit_retail * item.quantity;
         const lineWholesale = item.unit_wholesale * item.quantity;
+        const unitPrice = item.selected_tier === 'wholesale'
+            ? item.unit_wholesale : item.unit_retail;
+        const lineSubtotal = unitPrice * item.quantity;
         totalRetail += lineRetail;
         totalWholesale += lineWholesale;
+        selectedSubtotal += lineSubtotal;
+        lineDiscountTotal += item.line_discount;
 
         const row = document.createElement('div');
         row.className = 'order-item-row';
         row.innerHTML = `
             <div class="order-item-info">
                 <div class="order-item-name">${item.product_name}</div>
-                <div class="order-item-price">${item.unit_retail.toLocaleString()} Ks each</div>
+                <label class="form-label small mb-1">Price tier
+                    <select class="form-select form-select-sm" data-action="tier" data-index="${index}">
+                        <option value="retail" ${item.selected_tier === 'retail' ? 'selected' : ''}>Retail · ${Number(item.unit_retail).toLocaleString()} Ks</option>
+                        <option value="wholesale" ${item.selected_tier === 'wholesale' ? 'selected' : ''}>Wholesale · ${Number(item.unit_wholesale).toLocaleString()} Ks</option>
+                    </select>
+                </label>
             </div>
             <div class="order-item-controls">
                 <button type="button" class="qty-btn" data-action="dec" data-index="${index}">-</button>
@@ -241,21 +297,61 @@ function renderOrderPanel() {
                     <i class="bi bi-trash"></i>
                 </button>
             </div>
-            <div class="order-item-line-total">${lineRetail.toLocaleString()} Ks</div>
+            <label class="small">Line discount
+                <input class="form-control form-control-sm" type="number" min="0" max="${lineSubtotal}" step="0.01" value="${item.line_discount}" data-action="discount" data-index="${index}">
+            </label>
+            <div class="order-item-line-total">${formatKs(Math.max(lineSubtotal - item.line_discount, 0))}</div>
         `;
         container.appendChild(row);
     });
 
     totalRetailEl.textContent = totalRetail.toLocaleString() + ' Ks';
     totalWholesaleEl.textContent = totalWholesale.toLocaleString() + ' Ks';
+    const invoiceDiscount = loadInvoiceDiscount();
+    if (invoiceDiscountInput) invoiceDiscountInput.value = String(invoiceDiscount);
+    if (totalDueEl) {
+        totalDueEl.textContent = formatKs(Math.max(
+            selectedSubtotal - lineDiscountTotal - invoiceDiscount, 0
+        ));
+    }
 
-    container.querySelectorAll('[data-action]').forEach(el => {
+    container.querySelectorAll('[data-action="inc"], [data-action="dec"], [data-action="remove"]').forEach(el => {
         el.addEventListener('click', function () {
             const action = this.getAttribute('data-action');
             const index = parseInt(this.getAttribute('data-index'), 10);
             handleOrderItemAction(action, index);
         });
     });
+    container.querySelectorAll('[data-action="tier"], [data-action="discount"]').forEach(el => {
+        el.addEventListener('change', function () {
+            const cart = loadCart();
+            const index = parseInt(this.getAttribute('data-index'), 10);
+            if (!cart[index]) return;
+            if (this.getAttribute('data-action') === 'tier') {
+                cart[index].selected_tier = this.value;
+            } else {
+                cart[index].line_discount = Number(this.value) || 0;
+            }
+            saveCart(cart);
+            updateCartBadge();
+            renderOrderPanel();
+        });
+    });
+    if (invoiceDiscountInput) {
+        invoiceDiscountInput.oninput = function () {
+            saveInvoiceDiscount(this.value);
+            const currentCart = loadCart();
+            const base = currentCart.reduce((sum, item) => {
+                const price = item.selected_tier === 'wholesale'
+                    ? (Number(item.unit_wholesale) || 0)
+                    : (Number(item.unit_retail) || 0);
+                return sum + price * item.quantity - (Number(item.line_discount) || 0);
+            }, 0);
+            if (totalDueEl) {
+                totalDueEl.textContent = formatKs(Math.max(base - (Number(this.value) || 0), 0));
+            }
+        };
+    }
 }
 
 function handleOrderItemAction(action, index) {
@@ -318,6 +414,7 @@ function clearOrder() {
     }
 
     saveCart([]);
+    saveInvoiceDiscount(0);
     clearIdempotencyKey();
     updateCartBadge();
     renderOrderPanel();
@@ -387,7 +484,10 @@ async function submitOrder() {
         items: cart.map(item => ({
             product_pk: item.product_pk,
             quantity: item.quantity,
+            tier: item.selected_tier || 'retail',
+            discount: Number(item.line_discount) || 0,
         })),
+        invoice_discount: loadInvoiceDiscount(),
     };
 
     if (submitBtn) {
@@ -407,11 +507,12 @@ async function submitOrder() {
             }
 
             if (successEl) {
-                successEl.textContent = `Order #${data.order_id} submitted - ${data.total_retail.toLocaleString()} Ks total.`;
+                successEl.textContent = `Order #${data.order_id} submitted - ${formatKs(data.total_due)} due.`;
                 successEl.style.display = '';
             }
 
             saveCart([]);
+            saveInvoiceDiscount(0);
             clearIdempotencyKey(); // this order is done - next one starts fresh
             updateCartBadge();
             renderOrderPanel();

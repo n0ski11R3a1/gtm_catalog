@@ -50,8 +50,9 @@
         <input type="hidden" name="from" value="{{ start_date }}"><input type="hidden" name="to" value="{{ end_date }}">
         <div class="col-sm-4 col-lg-2"><label class="form-label" for="expenseDate">Date</label><input id="expenseDate" class="form-control" type="date" name="spent_on" value="{{ end_date }}" required></div>
         <div class="col-sm-4 col-lg-2"><label class="form-label" for="expenseCategory">Category</label><select id="expenseCategory" class="form-select" name="category" required><option>Rent</option><option>Transport</option><option>Payroll</option><option>Utilities</option><option>Other</option></select></div>
+        <div class="col-sm-4 col-lg-2"><label class="form-label" for="expenseMethod">Paid from</label><select id="expenseMethod" class="form-select" name="payment_method"><option value="cash">Cash</option><option value="digital">Digital</option><option value="bank">Bank</option><option value="other">Other</option></select></div>
         <div class="col-sm-4 col-lg-2"><label class="form-label" for="expenseAmount">Amount (Ks)</label><input id="expenseAmount" class="form-control" type="number" name="amount" min="0.01" step="any" required></div>
-        <div class="col-lg-4"><label class="form-label" for="expenseNote">Note</label><input id="expenseNote" class="form-control" name="note" maxlength="500"></div>
+        <div class="col-lg-2"><label class="form-label" for="expenseNote">Note</label><input id="expenseNote" class="form-control" name="note" maxlength="500"></div>
         <div class="col-lg-2 d-flex align-items-end"><button class="btn btn-primary w-100" type="submit">Record expense</button></div>
     </form>
 </section>
@@ -59,12 +60,12 @@
 <section class="dashboard-card">
     <div class="card-header-custom mb-3"><i class="bi bi-clock-history"></i> Expenses for period</div>
     <div class="table-responsive"><table class="table align-middle product-table mb-0">
-        <thead><tr><th>Date</th><th>Category / note</th><th>Recorded by</th><th class="text-end">Amount</th></tr></thead>
+        <thead><tr><th>Date</th><th>Category / note</th><th>Paid from</th><th>Recorded by</th><th class="text-end">Amount</th></tr></thead>
         <tbody>
         {% for expense in report.expenses %}
-            <tr><td>{{ expense.spent_on }}</td><td><strong>{{ expense.category }}</strong>{% if expense.note %}<small class="d-block text-muted">{{ expense.note }}</small>{% endif %}</td><td>{{ expense.created_by or '—' }}</td><td class="text-end">{{ '{:,.2f}'.format(expense.amount) }} Ks</td></tr>
+            <tr><td>{{ expense.spent_on }}</td><td><strong>{{ expense.category }}</strong>{% if expense.note %}<small class="d-block text-muted">{{ expense.note }}</small>{% endif %}</td><td>{{ expense.payment_method|title }}</td><td>{{ expense.created_by or '—' }}</td><td class="text-end">{{ '{:,.2f}'.format(expense.amount) }} Ks</td></tr>
         {% else %}
-            <tr><td colspan="4" class="text-center text-muted py-4">No expenses recorded in this period.</td></tr>
+            <tr><td colspan="5" class="text-center text-muted py-4">No expenses recorded in this period.</td></tr>
         {% endfor %}
         </tbody>
     </table></div>

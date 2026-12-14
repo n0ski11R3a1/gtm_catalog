@@ -159,6 +159,11 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `admin_purchases.html` | Supplier purchase-order list, receipt progress, and estimated order values. |
 | `admin_purchase_order_form.html` | Supplier details and multi-product order creation. |
 | `admin_purchase_order_detail.html` | Ordered/received quantities, partial receipt entry, and unreceived-order cancellation. |
+| `admin_buy_list.html` | Open-order demand grouped by supplier, offset by stock and existing requests. |
+| `admin_purchase_requests.html` | Demand/direct supplier-request list and type filters. |
+| `admin_purchase_request_form.html` | Direct or demand-driven request creation without client-supplied prices. |
+| `admin_purchase_request_detail.html` | Request editing, merging, cancellation/closure, and PO linking/creation. |
+| `admin_buy_flow.html` | Request-to-purchase-order progress, receipt, and finance-check links. |
 | `admin_settlements.html` | Finance-checked purchase orders ready for settlement and settlement history. |
 | `admin_settlement_detail.html` | Actual-cost settlement figures, supplier returns, adjustments, and status transitions. |
 | `admin_settlement_print.html` | A5 supplier settlement print/PDF view. |
@@ -226,6 +231,7 @@ startup. SQLite access is centralized in `db.py`.
 | `stock_movements` | Append-only manual receipts/issues, purchase receipts, and approved-count adjustments. Stores product identity/generation snapshots, signed quantity delta, balance after movement, reference, note, actor, and timestamp. |
 | `stock_counts` / `stock_count_lines` | Draft/approved physical counts with product identity and book-quantity snapshots. A count changes stock only when fully populated and approved; approval and ledger adjustments commit atomically. |
 | `purchase_orders` / `purchase_order_items` | Supplier order header and line snapshots, ordered/received quantities, unit costs, status, invoice/reference, and creator. Partial receipts add stock through the same inventory ledger; cancelled/received order history is preserved. |
+| `purchase_requests` / `purchase_request_lines` | Demand/direct supplier requests and product snapshots. Purchase-order header/line links connect planned quantities to existing receiving and finance-check flows; request quantities never alter stock by themselves. |
 | `delivery_assignments` | Append-only assignment/reassignment history; only one assignment per order is active at a time. Orders are assigned to active reps with configured mobile credentials. |
 | `delivery_attempts` / `delivery_attempt_items` | Idempotent repeated delivered/failed field outcomes with rep, optional consented GPS, note, cash collected, and delivered product/quantity snapshots. Each successful attempt issues only its delivered quantities; the order stays assigned until complete, while a failed attempt cancels the undelivered balance without changing stock. |
 | `delivery_handovers` / `delivery_handover_items` | Rep-declared cash handovers linked to the exact delivered cash collections, then verified with actual cash received, verifier, timestamp, and discrepancy preserved. Each collection can be included in only one handover. |
@@ -273,6 +279,14 @@ startup. SQLite access is centralized in `db.py`.
   cannot be cancelled. Supplier returns, supplier settlements, and
   finance approval are handled separately: only fully received and
   finance-checked orders can enter settlement.
+- The demand buy list uses open customer orders and allocates shared pack
+  stock, existing supplier requests, and unreceived quantities before
+  suggesting purchase quantities. Demand request quantities are revalidated
+  transactionally; direct requests remain separate from stock movements.
+- Requests can be edited, merged when supplier/type match, closed or
+  cancelled under lifecycle constraints, and converted into purchase orders
+  using server-side product costs. Existing matching purchase orders can be
+  linked; their normal partial-receipt workflow updates the request and stock.
 - Supplier settlements progress through draft, sent, confirmed, and paid.
   Figures use received quantity × Actual Base, subtract supplier returns,
   add a signed adjustment, and compare the result with invoice value.
@@ -387,6 +401,9 @@ are:
   `admin_purchase_order_detail()` / `admin_purchase_order_receive()` /
   `admin_purchase_order_cancel()`: create supplier orders, record partial
   receipts, and cancel only unreceived orders.
+- `admin_buy_list()` / `admin_purchase_request_*()` / `admin_buy_flow()`:
+  plan uncovered demand by supplier, manage direct/demand requests, link
+  requests to purchase orders, and follow existing receipt/check progress.
 - `admin_settlements()` and `admin_supplier_settlement_*()`: prepare
   settlements for finance-checked purchases, record supplier returns and
   signed adjustments, snapshot/send figures, confirm, print, and mark paid.
@@ -624,6 +641,15 @@ the module owns schema access and transactions.
   receipts plus line/status changes atomically.
 - `cancel_purchase_order(...)`: cancels only open/partial orders with no
   received quantities.
+- `get_demand_buy_list(...)` / `create_purchase_request(...)`: calculate
+  demand after stock/request coverage and transactionally validate supplier
+  request quantities.
+- `get_purchase_requests(...)` / `get_purchase_request(...)` /
+  `update_purchase_request(...)`: expose request progress and enforce edit,
+  merge, close, and cancellation constraints.
+- `create_purchase_order_from_request(...)` /
+  `link_purchase_order_to_request(...)`: connect request lines to existing
+  purchase-order creation/receiving without accepting client costs.
 
 #### Delivery assignment and cash handovers
 
@@ -752,6 +778,14 @@ their documented bearer-token authentication.
 | GET | `/admin/purchases/<int:purchase_order_id>` | Admin | Purchase-order detail and partial receiving form. |
 | POST | `/admin/purchases/<int:purchase_order_id>/receive` | Admin | Post partial/full received quantities into purchase lines and stock ledger atomically. |
 | POST | `/admin/purchases/<int:purchase_order_id>/cancel` | Admin | Cancel only an open order with no received quantities. |
+| GET | `/admin/buy-list` | Admin | Show open-order demand net of allocated stock and open supplier requests. |
+| GET | `/admin/purchase-requests` | Admin | Browse demand and direct supplier requests. |
+| GET/POST | `/admin/purchase-requests/new` | Admin | Create a direct or validated demand request. |
+| GET/POST | `/admin/purchase-requests/<int:request_id>` and `/update`, `/add-line`, `/remove-line/<int:line_id>` | Admin | View and edit request details and lines. |
+| POST | `/admin/purchase-requests/<int:request_id>/merge`, `/cancel`, `/close` | Admin | Merge compatible requests or close/cancel under lifecycle rules. |
+| POST | `/admin/purchase-requests/<int:request_id>/create-purchase-order`, `/link-purchase-order` | Admin | Create a server-priced PO from remaining request quantities or link a matching existing PO. |
+| GET | `/admin/purchase-requests/<int:request_id>/receive/<int:purchase_order_id>` | Admin | Open the existing PO receipt workflow after validating its request link. |
+| GET | `/admin/buy-flow` | Admin | Track requests through linked PO receipt and finance check. |
 | POST | `/admin/purchases/<int:purchase_order_id>/settlement` | Admin | Prepare one supplier settlement after full receipt and finance check. |
 | GET | `/admin/settlements` | Admin | Show eligible purchases and settlement history. |
 | GET | `/admin/settlements/<int:settlement_id>` | Admin | View Actual Base calculation, invoice comparison, returns, and settlement status. |

@@ -987,6 +987,8 @@ async function submitOfflineCapableOrder(context) {
         const items = cart.map(item => ({
             product_pk: Number(item.product_pk),
             quantity: Number(item.quantity),
+            tier: item.selected_tier || 'retail',
+            discount: Number(item.line_discount) || 0,
         }));
         if (items.some(item => !snapshotProducts.has(item.product_pk))) {
             throw new Error('The order contains a product outside the saved catalog snapshot. Refresh the catalog while connected.');
@@ -1012,6 +1014,7 @@ async function submitOfflineCapableOrder(context) {
                 outlet_name: outletName,
                 collected_at: new Date().toISOString(),
                 items,
+                invoice_discount: Number(loadInvoiceDiscount()) || 0,
                 ...(offlineOutletId ? { outlet_id: offlineOutletId } : {}),
                 ...(visitLocation ? { visit_location: visitLocation } : {}),
                 rep_id: offlineAuth.rep.id,
@@ -1021,6 +1024,7 @@ async function submitOfflineCapableOrder(context) {
         await writeOfflineValue('queue', queue);
 
         saveCart([]);
+        saveInvoiceDiscount(0);
         clearIdempotencyKey();
         updateCartBadge();
         renderOrderPanel();

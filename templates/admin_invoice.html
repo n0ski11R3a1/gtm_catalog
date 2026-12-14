@@ -32,19 +32,31 @@
         <div><small class="text-muted d-block">Outlet</small><strong>{{ order.outlet_name or '—' }}</strong></div>
         <div><small class="text-muted d-block">Sales representative</small><strong>{{ order.rep_name }}</strong></div>
         <div><small class="text-muted d-block">Order status</small><strong>{{ order.status }}</strong></div>
-        <div><small class="text-muted d-block">Price basis</small><strong>Retail list price</strong></div>
+        <div><small class="text-muted d-block">Price basis</small><strong>Retail / wholesale by line</strong></div>
     </section>
     <div class="table-responsive">
         <table class="table table-sm align-middle">
-            <thead><tr><th>Product</th><th class="text-end">Qty</th><th class="text-end">Unit price</th><th class="text-end">Line total</th></tr></thead>
+            <thead><tr><th>Product</th><th>Tier</th><th class="text-end">Qty</th><th class="text-end">Unit price</th><th class="text-end">Line discount</th><th class="text-end">Line total</th></tr></thead>
             <tbody>
             {% for item in items %}
-                <tr><td>{{ item.product_name }}<small class="d-block text-muted">{{ item.product_id }}</small></td><td class="text-end">{{ item.quantity }}</td><td class="text-end">{{ '{:,.2f}'.format(item.unit_retail) }} Ks</td><td class="text-end">{{ '{:,.2f}'.format(item.line_retail) }} Ks</td></tr>
+                <tr>
+                    <td>{{ item.product_name }}<small class="d-block text-muted">{{ item.product_id }}</small></td>
+                    <td>{{ (item.selected_tier or 'retail')|title }}</td>
+                    <td class="text-end">{{ item.quantity }}</td>
+                    <td class="text-end">{{ '{:,.2f}'.format(item.unit_price) }} Ks</td>
+                    <td class="text-end">{{ '{:,.2f}'.format(item.line_discount or 0) }} Ks</td>
+                    <td class="text-end">{{ '{:,.2f}'.format(item.unit_price * item.quantity - (item.line_discount or 0)) }} Ks</td>
+                </tr>
             {% endfor %}
             </tbody>
-            <tfoot><tr class="fw-bold"><td colspan="3" class="text-end">Total (retail list)</td><td class="text-end">{{ '{:,.2f}'.format(order.total_retail) }} Ks</td></tr></tfoot>
+            <tfoot>
+                <tr><td colspan="5" class="text-end">Invoice discount</td><td class="text-end">{{ '{:,.2f}'.format(order.invoice_discount or 0) }} Ks</td></tr>
+                <tr class="fw-bold"><td colspan="5" class="text-end">Amount due</td><td class="text-end">{{ '{:,.2f}'.format(order.total_due) }} Ks</td></tr>
+                <tr><td colspan="5" class="text-end">Paid</td><td class="text-end">{{ '{:,.2f}'.format(order.paid_amount) }} Ks</td></tr>
+                <tr class="fw-bold"><td colspan="5" class="text-end">Balance</td><td class="text-end">{{ '{:,.2f}'.format(order.balance_due) }} Ks</td></tr>
+            </tfoot>
         </table>
     </div>
-    <p class="small text-muted border-top pt-3 mb-0">This invoice reflects the retail list-price snapshot saved with the order. It does not record payment or tax.</p>
+    <p class="small text-muted border-top pt-3 mb-0">Prices and discounts are snapshots saved with the order. Tax is not included.</p>
 </article>
 {% endblock %}

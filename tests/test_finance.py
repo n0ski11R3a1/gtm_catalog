@@ -62,6 +62,8 @@ def test_finance_expenses_are_validated_and_reduce_estimated_margin(
         db.add_operating_expense(today, "Rent", 0)
     with pytest.raises(ValueError, match="category"):
         db.add_operating_expense(today, "Unapproved", 1)
+    with pytest.raises(ValueError, match="payment method"):
+        db.add_operating_expense(today, "Rent", 1, payment_method="cash_app")
     with pytest.raises(ValueError, match="YYYY-MM-DD"):
         db.add_operating_expense("not-a-date", "Rent", 1)
 
@@ -74,6 +76,7 @@ def test_finance_expense_route_records_admin_only(finance_client):
             "spent_on": today,
             "category": "Utilities",
             "amount": "35",
+            "payment_method": "bank",
             "note": "Power",
             "from": today,
             "to": today,
@@ -83,6 +86,15 @@ def test_finance_expense_route_records_admin_only(finance_client):
     assert response.status_code == 200
     assert b"Operating expense recorded." in response.data
     assert b"Power" in response.data
+    assert b"Bank" in response.data
     assert db.get_finance_report(today, today)["expense_total"] == 35
+    conn = db.get_db_connection()
+    try:
+        expense = conn.execute(
+            "SELECT payment_method FROM operating_expenses WHERE note='Power'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert expense["payment_method"] == "bank"
 
     assert app.test_client().get("/admin/finance").status_code == 302

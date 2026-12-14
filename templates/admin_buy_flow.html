@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Buy flow{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Purchase flow</h2>
+        <p class="text-muted mb-0">Follow supplier request quantities into linked purchase orders, stock receipts, and finance checks.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_buy_list') }}"><i class="bi bi-cart-check"></i> Demand buy list</a>
+        <a class="btn btn-primary" href="{{ url_for('admin_purchase_requests') }}"><i class="bi bi-clipboard2-check"></i> Requests</a>
+    </div>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-xl-3"><div class="dashboard-card"><div class="text-muted small">Supplier requests</div><div class="fs-4 fw-bold">{{ requests|length }}</div></div></div>
+    <div class="col-sm-6 col-xl-3"><div class="dashboard-card"><div class="text-muted small">Linked purchase orders</div><div class="fs-4 fw-bold">{{ linked_orders|length }}</div></div></div>
+    <div class="col-sm-6 col-xl-3"><div class="dashboard-card"><div class="text-muted small">Unlinked purchase orders</div><div class="fs-4 fw-bold">{{ standalone_orders|length }}</div></div></div>
+    <div class="col-sm-6 col-xl-3"><div class="dashboard-card"><div class="text-muted small">Existing purchase workflow</div><div class="small fw-semibold">Order → receive → finance check</div></div></div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-signpost-split"></i> Request-to-receipt flow</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Request / Supplier</th><th>Status</th><th>Line progress</th><th>Linked POs</th><th></th></tr></thead>
+            <tbody>
+            {% for item in requests %}
+            <tr>
+                <td><a class="fw-semibold" href="{{ url_for('admin_purchase_request_detail', request_id=item.id) }}">{{ item.request_code }}</a><small class="d-block text-muted">{{ item.supplier }} · {{ item.kind|title }}</small></td>
+                <td><span class="badge {% if item.status == 'done' %}text-bg-success{% elif item.status in ('cancelled', 'closed', 'merged') %}text-bg-secondary{% elif item.status == 'partial' %}text-bg-warning{% else %}text-bg-primary{% endif %}">{{ item.status|title }}</span></td>
+                <td>
+                    <div class="fw-semibold">{{ '%g'|format(item.received_quantity) }} received / {{ '%g'|format(item.requested_quantity) }} requested</div>
+                    <small class="text-muted">{{ '%g'|format(item.ordered_quantity) }} ordered on active POs</small>
+                    <div class="progress mt-1" role="progressbar" aria-label="Received quantity progress" aria-valuenow="{{ (100 * item.received_quantity / item.requested_quantity)|round|int if item.requested_quantity else 0 }}" aria-valuemin="0" aria-valuemax="100">
+                        <div class="progress-bar" style="width: {{ (100 * item.received_quantity / item.requested_quantity)|round|int if item.requested_quantity else 0 }}%"></div>
+                    </div>
+                </td>
+                <td>
+                    {% for order in linked_orders if order.request_id == item.id %}
+                    <a class="badge text-bg-light border text-decoration-none me-1 mb-1" href="{{ url_for('admin_purchase_order_detail', purchase_order_id=order.id) }}">{{ order.order_code }} · {{ order.status|title }}</a>
+                    {% else %}<span class="text-muted">No linked purchase order</span>{% endfor %}
+                </td>
+                <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_purchase_request_detail', request_id=item.id) }}">Open flow</a></td>
+            </tr>
+            {% else %}
+            <tr><td colspan="5" class="text-center text-muted py-5">Create a direct request or use the demand buy list to begin.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-truck"></i> Linked purchase orders</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>PO</th><th>Request</th><th>Supplier</th><th>Status</th><th class="text-end">Received</th><th class="text-end">Ordered</th><th></th></tr></thead>
+            <tbody>
+            {% for order in linked_orders %}
+            {% set item = request_by_id.get(order.request_id) %}
+            <tr>
+                <td><a class="fw-semibold" href="{{ url_for('admin_purchase_order_detail', purchase_order_id=order.id) }}">{{ order.order_code }}</a></td>
+                <td>{% if item %}<a href="{{ url_for('admin_purchase_request_detail', request_id=item.id) }}">{{ item.request_code }}</a>{% else %}Request removed{% endif %}</td>
+                <td>{{ order.supplier }}</td>
+                <td><span class="badge {% if order.status == 'received' %}text-bg-success{% elif order.status == 'cancelled' %}text-bg-secondary{% elif order.status == 'partial' %}text-bg-warning{% else %}text-bg-primary{% endif %}">{{ order.status|title }}</span>{% if order.status == 'received' and not order.checked_at %}<small class="d-block text-warning">Finance check pending</small>{% endif %}</td>
+                <td class="text-end">{{ '%g'|format(order.received_quantity) }}</td>
+                <td class="text-end">{{ '%g'|format(order.ordered_quantity) }}</td>
+                <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_purchase_order_detail', purchase_order_id=order.id) }}">Receive / check</a></td>
+            </tr>
+            {% else %}
+            <tr><td colspan="7" class="text-center text-muted py-4">No request-linked purchase orders yet.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-link-45deg"></i> Existing unlinked purchase orders</div>
+    <p class="text-muted small">Open a request and link a matching PO to connect its product lines and future receipts.</p>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>PO</th><th>Supplier</th><th>Date</th><th>Status</th><th class="text-end">Received / ordered</th><th></th></tr></thead>
+            <tbody>
+            {% for order in standalone_orders %}
+            <tr>
+                <td><a class="fw-semibold" href="{{ url_for('admin_purchase_order_detail', purchase_order_id=order.id) }}">{{ order.order_code }}</a></td>
+                <td>{{ order.supplier }}</td><td>{{ order.order_date }}</td>
+                <td>{{ order.status|title }}</td>
+                <td class="text-end">{{ '%g'|format(order.received_quantity) }} / {{ '%g'|format(order.ordered_quantity) }}</td>
+                <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_purchase_request_new', kind='direct') }}">Find matching request</a></td>
+            </tr>
+            {% else %}
+            <tr><td colspan="6" class="text-center text-muted py-4">No unlinked active purchase orders.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

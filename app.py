@@ -55,6 +55,7 @@ from config import (
 
 import db
 import push
+import cashbook
 from services import (
     build_product_image_filename,
     delete_product_image_files,
@@ -86,6 +87,7 @@ SHOP_TYPE_KEYS = {key for key, _ in SHOP_TYPE_OPTIONS}
 
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
+app.register_blueprint(cashbook.bp)
 app.config.update(
     SESSION_COOKIE_SECURE=IS_PRODUCTION,
     SESSION_COOKIE_HTTPONLY=True,
@@ -240,6 +242,17 @@ _ENDPOINT_PERMISSIONS = {
     "admin_outlet_alias_delete": "outlets.manage",
     "admin_sales_report": "sales_report.view",
     "admin_finance": "finance.manage",
+    "cashbook.money_page": "finance.manage",
+    "cashbook.money_entry_add": "finance.manage",
+    "cashbook.money_entry_delete": "finance.manage",
+    "cashbook.money_opening_set": "finance.manage",
+    "cashbook.cashbox_list": "finance.manage",
+    "cashbook.cashbox_day": "finance.manage",
+    "cashbook.cashbox_opening_set": "finance.manage",
+    "cashbook.cashbox_entry_add": "finance.manage",
+    "cashbook.cashbox_entry_delete": "finance.manage",
+    "cashbook.cashbox_count": "finance.manage",
+    "cashbook.cashbox_verify": "finance.manage",
     "admin_announcements": "communications.manage",
     "admin_announcement_pin": "communications.manage",
     "admin_announcement_delete": "communications.manage",
@@ -264,6 +277,21 @@ _ENDPOINT_PERMISSIONS = {
     "admin_purchase_order_receive": "purchases.manage",
     "admin_purchase_order_check": "purchases.manage",
     "admin_purchase_order_cancel": "purchases.manage",
+    "admin_buy_list": "purchases.manage",
+    "admin_purchase_request_from_demand": "purchases.manage",
+    "admin_purchase_requests": "purchases.manage",
+    "admin_purchase_request_new": "purchases.manage",
+    "admin_purchase_request_detail": "purchases.manage",
+    "admin_purchase_request_update": "purchases.manage",
+    "admin_purchase_request_add_line": "purchases.manage",
+    "admin_purchase_request_remove_line": "purchases.manage",
+    "admin_purchase_request_merge": "purchases.manage",
+    "admin_purchase_request_cancel": "purchases.manage",
+    "admin_purchase_request_close": "purchases.manage",
+    "admin_purchase_request_create_order": "purchases.manage",
+    "admin_purchase_request_link_order": "purchases.manage",
+    "admin_purchase_request_receive": "purchases.manage",
+    "admin_buy_flow": "purchases.manage",
     "admin_settlements": "settlements.manage",
     "admin_supplier_settlement_create": "settlements.manage",
     "admin_supplier_settlement_detail": "settlements.manage",
@@ -276,6 +304,9 @@ _ENDPOINT_PERMISSIONS = {
     "admin_supplier_settlement_print": "settlements.manage",
     "admin_order_detail": "orders.manage",
     "admin_order_invoice": "orders.manage",
+    "admin_order_edit": "orders.manage",
+    "admin_order_payment_add": "orders.manage",
+    "admin_order_payment_delete": "orders.manage",
     "admin_order_status": "orders.manage",
     "admin_order_delete": "orders.manage",
     "export_prices_excel": "catalog_import.manage",
@@ -1415,6 +1446,7 @@ def api_mobile_sync():
                 items=order.get("items"),
                 outlet_id=outlet_id,
                 visit_location=visit_location,
+                invoice_discount=order.get("invoice_discount", 0),
             )
         except ValueError as exc:
             results.append({
@@ -1745,17 +1777,26 @@ def order_submit():
     if rep_name not in valid_labels:
         return jsonify({"error": "Invalid sales rep selected."}), 400
 
-    order_id, total_retail, total_wholesale = db.create_order(
-        rep_name, cart_items, outlet_name=outlet_name, idempotency_key=idempotency_key
-    )
+    try:
+        order_id, total_retail, total_wholesale = db.create_order(
+            rep_name,
+            cart_items,
+            outlet_name=outlet_name,
+            idempotency_key=idempotency_key,
+            invoice_discount=payload.get("invoice_discount", 0),
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
     if order_id is None:
         return jsonify({"error": "No valid items in this order."}), 400
+    order, _items = db.get_order(order_id)
 
     return jsonify({
         "order_id": order_id,
         "total_retail": total_retail,
         "total_wholesale": total_wholesale,
+        "total_due": order["total_due"],
     })
 
 
@@ -3066,6 +3107,7 @@ def admin_finance():
                 request.form.get("amount", ""),
                 request.form.get("note", ""),
                 actor=session.get("admin_username", ADMIN_USERNAME),
+                payment_method=request.form.get("payment_method", "cash"),
             )
         except ValueError as exc:
             flash(str(exc), "danger")
@@ -3625,6 +3667,11 @@ def admin_purchase_order_detail(purchase_order_id):
     return render_template(
         "admin_purchase_order_detail.html",
         purchase_order=purchase_order,
+        purchase_request=(
+            db.get_purchase_request(purchase_order["request_id"])
+            if purchase_order.get("request_id") is not None
+            else None
+        ),
         items=items,
         costing=purchase_order_costing(items, purchase_order["extra_cost"]),
         fx_memo=purchase_fx_memo(purchase_order),
@@ -3732,6 +3779,344 @@ def admin_purchase_order_cancel(purchase_order_id):
         flash("Purchase order cancelled.", "success")
     return redirect(
         url_for("admin_purchase_order_detail", purchase_order_id=purchase_order_id)
+    )
+
+
+@app.route("/admin/buy-list")
+def admin_buy_list():
+    day = (request.args.get("day") or "").strip()
+    if day:
+        try:
+            rows = db.get_demand_buy_list(day)
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return redirect(url_for("admin_buy_list"))
+    else:
+        rows = db.get_demand_buy_list()
+    groups = {}
+    for row in rows:
+        groups.setdefault(row["supplier"], []).append(row)
+    return render_template(
+        "admin_buy_list.html",
+        groups=groups,
+        day=day,
+        today=datetime.now().date().isoformat(),
+    )
+
+
+@app.route("/admin/purchase-requests/from-demand", methods=["POST"])
+def admin_purchase_request_from_demand():
+    day = (request.form.get("day") or "").strip() or None
+    product_pks = request.form.getlist("product_pk")
+    items = [
+        {
+            "product_pk": product_pk,
+            "quantity": request.form.get(f"quantity_{product_pk}", ""),
+        }
+        for product_pk in product_pks
+    ]
+    try:
+        request_id = db.create_purchase_request(
+            request.form.get("supplier", ""),
+            "demand",
+            request.form.get("note", ""),
+            items,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+            demand_day=day,
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("admin_buy_list", day=day) if day else url_for("admin_buy_list"))
+    flash("Demand purchase request created.", "success")
+    return redirect(
+        url_for("admin_purchase_request_detail", request_id=request_id)
+    )
+
+
+@app.route("/admin/purchase-requests")
+def admin_purchase_requests():
+    kind = request.args.get("kind", "all")
+    if kind not in {"all", "demand", "direct"}:
+        kind = "all"
+    return render_template(
+        "admin_purchase_requests.html",
+        requests=db.get_purchase_requests(kind=kind if kind != "all" else None),
+        kind=kind,
+    )
+
+
+@app.route("/admin/purchase-requests/new", methods=["GET", "POST"])
+def admin_purchase_request_new():
+    if request.method == "POST":
+        product_pks = request.form.getlist("product_pk")
+        quantities = request.form.getlist("quantity")
+        items = []
+        if len(product_pks) != len(quantities):
+            flash("Add a product and quantity for each request line.", "danger")
+            return redirect(url_for("admin_purchase_request_new"))
+        for product_pk, quantity in zip(product_pks, quantities):
+            if not product_pk.strip() and not quantity.strip():
+                continue
+            items.append({"product_pk": product_pk, "quantity": quantity})
+        try:
+            request_id = db.create_purchase_request(
+                request.form.get("supplier", ""),
+                request.form.get("kind", ""),
+                request.form.get("note", ""),
+                items,
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return redirect(url_for("admin_purchase_request_new"))
+        flash("Supplier purchase request created.", "success")
+        return redirect(
+            url_for("admin_purchase_request_detail", request_id=request_id)
+        )
+    return render_template(
+        "admin_purchase_request_form.html",
+        products=db.get_inventory_products(),
+        kind=request.args.get("kind", "direct"),
+    )
+
+
+@app.route("/admin/purchase-requests/<int:request_id>")
+def admin_purchase_request_detail(request_id):
+    purchase_request = db.get_purchase_request(request_id)
+    if purchase_request is None:
+        flash("Purchase request not found.", "danger")
+        return redirect(url_for("admin_purchase_requests"))
+    all_purchase_orders = db.get_purchase_orders()
+    purchase_orders = [
+        order
+        for order in all_purchase_orders
+        if order["supplier"].strip().casefold()
+        == purchase_request["supplier"].strip().casefold()
+        and order["status"] != "cancelled"
+        and order.get("request_id") in (None, request_id)
+    ]
+    purchase_order_by_id = {order["id"]: order for order in all_purchase_orders}
+    return render_template(
+        "admin_purchase_request_detail.html",
+        purchase_request=purchase_request,
+        purchase_orders=purchase_orders,
+        purchase_order_by_id=purchase_order_by_id,
+        other_requests=db.get_purchase_requests(kind=purchase_request["kind"]),
+        products=db.get_inventory_products(),
+    )
+
+
+@app.route(
+    "/admin/purchase-requests/<int:request_id>/update", methods=["POST"]
+)
+def admin_purchase_request_update(request_id):
+    purchase_request = db.get_purchase_request(request_id)
+    if purchase_request is None:
+        flash("Purchase request not found.", "danger")
+        return redirect(url_for("admin_purchase_requests"))
+    quantities = {
+        line["id"]: request.form.get(f"quantity_{line['id']}", "")
+        for line in purchase_request["items"]
+    }
+    try:
+        db.update_purchase_request(
+            request_id,
+            request.form.get("supplier", ""),
+            request.form.get("note", ""),
+            quantities,
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Purchase request updated.", "success")
+    return redirect(
+        url_for("admin_purchase_request_detail", request_id=request_id)
+    )
+
+
+@app.route(
+    "/admin/purchase-requests/<int:request_id>/add-line", methods=["POST"]
+)
+def admin_purchase_request_add_line(request_id):
+    try:
+        db.add_purchase_request_line(
+            request_id,
+            request.form.get("product_pk", ""),
+            request.form.get("quantity", ""),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Product added to purchase request.", "success")
+    return redirect(
+        url_for("admin_purchase_request_detail", request_id=request_id)
+    )
+
+
+@app.route(
+    "/admin/purchase-requests/<int:request_id>/remove-line/<int:line_id>",
+    methods=["POST"],
+)
+def admin_purchase_request_remove_line(request_id, line_id):
+    try:
+        db.remove_purchase_request_line(request_id, line_id)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Request line removed.", "success")
+    return redirect(
+        url_for("admin_purchase_request_detail", request_id=request_id)
+    )
+
+
+@app.route(
+    "/admin/purchase-requests/<int:request_id>/merge", methods=["POST"]
+)
+def admin_purchase_request_merge(request_id):
+    raw_target_id = request.form.get("target_id", "")
+    try:
+        target_id = int(raw_target_id)
+        db.merge_purchase_requests(request_id, target_id)
+    except (TypeError, ValueError) as exc:
+        flash(str(exc) or "Choose a valid request to merge into.", "danger")
+        return redirect(
+            url_for("admin_purchase_request_detail", request_id=request_id)
+        )
+    flash("Purchase requests merged.", "success")
+    return redirect(
+        url_for("admin_purchase_request_detail", request_id=target_id)
+    )
+
+
+@app.route(
+    "/admin/purchase-requests/<int:request_id>/cancel", methods=["POST"]
+)
+def admin_purchase_request_cancel(request_id):
+    try:
+        db.cancel_purchase_request(
+            request_id,
+            request.form.get("reason", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Purchase request cancelled.", "success")
+    return redirect(
+        url_for("admin_purchase_request_detail", request_id=request_id)
+    )
+
+
+@app.route(
+    "/admin/purchase-requests/<int:request_id>/close", methods=["POST"]
+)
+def admin_purchase_request_close(request_id):
+    try:
+        db.close_purchase_request(
+            request_id, actor=session.get("admin_username", ADMIN_USERNAME)
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Request closed; existing purchase orders remain receivable.", "success")
+    return redirect(
+        url_for("admin_purchase_request_detail", request_id=request_id)
+    )
+
+
+@app.route(
+    "/admin/purchase-requests/<int:request_id>/create-purchase-order",
+    methods=["POST"],
+)
+def admin_purchase_request_create_order(request_id):
+    try:
+        purchase_order_id = db.create_purchase_order_from_request(
+            request_id,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        return redirect(
+            url_for("admin_purchase_request_detail", request_id=request_id)
+        )
+    flash("Purchase order created and linked to this request.", "success")
+    return redirect(
+        url_for(
+            "admin_purchase_order_detail",
+            purchase_order_id=purchase_order_id,
+        )
+    )
+
+
+@app.route(
+    "/admin/purchase-requests/<int:request_id>/link-purchase-order",
+    methods=["POST"],
+)
+def admin_purchase_request_link_order(request_id):
+    raw_order_id = request.form.get("purchase_order_id", "")
+    try:
+        purchase_order_id = int(raw_order_id)
+        db.link_purchase_order_to_request(request_id, purchase_order_id)
+    except (TypeError, ValueError) as exc:
+        flash(str(exc) or "Choose a valid purchase order.", "danger")
+        return redirect(
+            url_for("admin_purchase_request_detail", request_id=request_id)
+        )
+    flash("Existing purchase order linked to this request.", "success")
+    return redirect(
+        url_for("admin_purchase_request_detail", request_id=request_id)
+    )
+
+
+@app.route(
+    "/admin/purchase-requests/<int:request_id>/receive/<int:purchase_order_id>"
+)
+def admin_purchase_request_receive(request_id, purchase_order_id):
+    purchase_request = db.get_purchase_request(request_id)
+    purchase_order, _items = db.get_purchase_order(purchase_order_id)
+    if (
+        purchase_request is None
+        or purchase_order is None
+        or purchase_order["request_id"] != request_id
+    ):
+        flash("This purchase order is not linked to the request.", "danger")
+        return redirect(
+            url_for("admin_purchase_request_detail", request_id=request_id)
+        )
+    if purchase_order["status"] not in {"open", "partial"}:
+        flash("This purchase order has no remaining quantities to receive.", "info")
+        return redirect(
+            url_for(
+                "admin_purchase_order_detail",
+                purchase_order_id=purchase_order_id,
+            )
+        )
+    return redirect(
+        url_for(
+            "admin_purchase_order_detail",
+            purchase_order_id=purchase_order_id,
+        )
+    )
+
+
+@app.route("/admin/buy-flow")
+def admin_buy_flow():
+    requests = db.get_purchase_requests()
+    purchase_orders = db.get_purchase_orders()
+    linked_orders = [
+        order for order in purchase_orders if order.get("request_id") is not None
+    ]
+    standalone_orders = [
+        order
+        for order in purchase_orders
+        if order.get("request_id") is None and order["status"] != "cancelled"
+    ]
+    return render_template(
+        "admin_buy_flow.html",
+        requests=requests,
+        linked_orders=linked_orders,
+        standalone_orders=standalone_orders,
+        request_by_id={item["id"]: item for item in requests},
     )
 
 
@@ -3936,7 +4321,12 @@ def admin_order_detail(order_id):
         flash("Order not found.", "danger")
         return redirect(url_for("admin_orders"))
 
-    return render_template("admin_order_detail.html", order=order, items=items)
+    return render_template(
+        "admin_order_detail.html",
+        order=order,
+        items=items,
+        today=datetime.now().date().isoformat(),
+    )
 
 
 @app.route("/admin/orders/<int:order_id>/invoice")
@@ -3949,6 +4339,83 @@ def admin_order_invoice(order_id):
         flash("Order not found.", "danger")
         return redirect(url_for("admin_orders"))
     return render_template("admin_invoice.html", order=order, items=items)
+
+
+@app.route("/admin/orders/<int:order_id>/edit", methods=["GET", "POST"])
+def admin_order_edit(order_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    order, items = db.get_order(order_id)
+    if order is None:
+        flash("Order not found.", "danger")
+        return redirect(url_for("admin_orders"))
+    if request.method == "POST":
+        line_updates = []
+        try:
+            for item in items:
+                item_id = item["id"]
+                line_updates.append({
+                    "id": item_id,
+                    "quantity": request.form.get(f"quantity_{item_id}", ""),
+                    "tier": request.form.get(f"tier_{item_id}", ""),
+                    "discount": request.form.get(f"discount_{item_id}", "0"),
+                })
+            db.update_order_pricing(
+                order_id,
+                line_updates,
+                request.form.get("invoice_discount", "0"),
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return redirect(url_for("admin_order_edit", order_id=order_id))
+        flash(f"Order #{order_id} pricing updated.", "success")
+        return redirect(url_for("admin_order_detail", order_id=order_id))
+    return render_template(
+        "admin_order_edit.html",
+        order=order,
+        items=items,
+    )
+
+
+@app.route("/admin/orders/<int:order_id>/payments", methods=["POST"])
+def admin_order_payment_add(order_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.add_order_payment(
+            order_id,
+            request.form.get("amount", ""),
+            request.form.get("paid_on", ""),
+            request.form.get("method", "cash"),
+            request.form.get("reference", ""),
+            request.form.get("note", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Payment recorded.", "success")
+    return redirect(url_for("admin_order_detail", order_id=order_id))
+
+
+@app.route(
+    "/admin/orders/<int:order_id>/payments/<int:payment_id>/delete",
+    methods=["POST"],
+)
+def admin_order_payment_delete(order_id, payment_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.delete_order_payment(order_id, payment_id)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Payment record removed.", "success")
+    return redirect(url_for("admin_order_detail", order_id=order_id))
 
 
 @app.route("/admin/orders/<int:order_id>/status", methods=["POST"])

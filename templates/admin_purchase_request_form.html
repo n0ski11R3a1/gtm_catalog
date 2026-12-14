@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}New supplier request{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">New supplier request</h2>
+        <p class="text-muted mb-0">Plan quantities only. Unit costs and received quantities are handled on purchase orders.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_purchase_requests') }}">Back to requests</a>
+</div>
+<section class="dashboard-card">
+    <form method="post" class="row g-3">
+        <div class="col-md-5">
+            <label class="form-label" for="requestSupplier">Supplier</label>
+            <input class="form-control" id="requestSupplier" name="supplier" maxlength="200" required>
+        </div>
+        <div class="col-md-3">
+            <label class="form-label" for="requestKind">Request type</label>
+            <select class="form-select" id="requestKind" name="kind">
+                <option value="demand" {{ 'selected' if kind == 'demand' }}>Demand-driven</option>
+                <option value="direct" {{ 'selected' if kind != 'demand' }}>Direct / planned</option>
+            </select>
+        </div>
+        <div class="col-md-4">
+            <label class="form-label" for="requestNote">Note</label>
+            <input class="form-control" id="requestNote" name="note" maxlength="500">
+        </div>
+        <div class="col-12">
+            <div class="card-header-custom mb-2"><i class="bi bi-box-seam"></i> Request lines</div>
+            <div class="table-responsive">
+                <table class="table align-middle product-table">
+                    <thead><tr><th>Product</th><th style="width: 220px">Quantity</th></tr></thead>
+                    <tbody>
+                    {% for index in range(5) %}
+                    <tr>
+                        <td><select class="form-select" name="product_pk"><option value="">Choose product</option>{% for product in products %}<option value="{{ product.id }}">{{ product.product_id }} — {{ product.product_name }}</option>{% endfor %}</select></td>
+                        <td><input class="form-control" name="quantity" type="number" min="0.000001" step="any" placeholder="Quantity"></td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div class="col-12 d-flex justify-content-end gap-2">
+            <a class="btn btn-outline-secondary" href="{{ url_for('admin_purchase_requests') }}">Cancel</a>
+            <button class="btn btn-primary" type="submit"><i class="bi bi-clipboard-plus"></i> Create request</button>
+        </div>
+    </form>
+</section>
+{% endblock %}

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Supplier requests{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Supplier purchase requests</h2>
+        <p class="text-muted mb-0">Planning slips do not change stock. Create or link a purchase order, then receive it through the existing purchasing workflow.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_purchase_request_new', kind='direct') }}" class="btn btn-primary"><i class="bi bi-plus-lg"></i> Direct request</a>
+        <a href="{{ url_for('admin_buy_list') }}" class="btn btn-outline-primary"><i class="bi bi-cart-check"></i> Demand buy list</a>
+    </div>
+</div>
+
+<div class="btn-group mb-3" role="group" aria-label="Request type filter">
+    <a class="btn btn-sm {{ 'btn-primary' if kind == 'all' else 'btn-outline-primary' }}" href="{{ url_for('admin_purchase_requests') }}">All</a>
+    <a class="btn btn-sm {{ 'btn-primary' if kind == 'demand' else 'btn-outline-primary' }}" href="{{ url_for('admin_purchase_requests', kind='demand') }}">Demand</a>
+    <a class="btn btn-sm {{ 'btn-primary' if kind == 'direct' else 'btn-outline-primary' }}" href="{{ url_for('admin_purchase_requests', kind='direct') }}">Direct</a>
+</div>
+
+<section class="dashboard-card">
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Request</th><th>Supplier</th><th>Type</th><th>Date</th><th class="text-end">Lines</th><th class="text-end">Requested</th><th class="text-end">Received</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+            {% for item in requests %}
+            <tr>
+                <td><a class="fw-semibold" href="{{ url_for('admin_purchase_request_detail', request_id=item.id) }}">{{ item.request_code }}</a></td>
+                <td>{{ item.supplier }}</td>
+                <td><span class="badge {{ 'text-bg-info' if item.kind == 'demand' else 'text-bg-warning' }}">{{ item.kind|title }}</span></td>
+                <td>{{ item.created_at[:10] if item.created_at else '—' }}</td>
+                <td class="text-end">{{ item.line_count }}</td>
+                <td class="text-end">{{ '%g'|format(item.requested_quantity) }}</td>
+                <td class="text-end">{{ '%g'|format(item.received_quantity) }}</td>
+                <td><span class="badge {% if item.status == 'done' %}text-bg-success{% elif item.status == 'cancelled' or item.status == 'closed' or item.status == 'merged' %}text-bg-secondary{% elif item.status == 'partial' %}text-bg-warning{% else %}text-bg-primary{% endif %}">{{ item.status|title }}</span></td>
+                <td><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_purchase_request_detail', request_id=item.id) }}">Open</a></td>
+            </tr>
+            {% else %}
+            <tr><td colspan="9" class="text-center text-muted py-5">No purchase requests yet.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Cashbox{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div><h2 class="fw-bold mb-1">Daily cashbox</h2><p class="text-muted mb-0">Cash receipts and issues are reconciled by day; closed days are frozen.</p></div>
+    <a class="btn btn-outline-primary" href="{{ url_for('cashbook.money_page') }}"><i class="bi bi-journal-text"></i> Money book</a>
+</div>
+
+<form method="get" class="dashboard-card row g-3 align-items-end mb-4">
+    <div class="col-sm-8 col-lg-4"><label class="form-label" for="cashboxMonth">Month</label><input id="cashboxMonth" class="form-control" type="month" name="m" value="{{ month }}" required></div>
+    <div class="col-sm-4 col-lg-2"><button class="btn btn-primary w-100" type="submit">Apply</button></div>
+</form>
+
+<section class="ops-overview mb-4" aria-label="Monthly cashbox totals">
+    <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-arrow-down-left"></i></div><div><span>Cash in</span><strong>{{ '{:,.2f}'.format(total_in) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-arrow-up-right"></i></div><div><span>Cash out</span><strong>{{ '{:,.2f}'.format(total_out) }} <em>Ks</em></strong></div></article>
+</section>
+
+<section class="dashboard-card">
+    <div class="table-responsive">
+        <table class="table align-middle">
+            <thead><tr><th>Date</th><th>Status</th><th class="text-end">Opening</th><th class="text-end">Book close</th><th class="text-end">Counted</th><th class="text-end">Difference</th><th></th></tr></thead>
+            <tbody>
+            {% for item in summaries %}
+            <tr>
+                <td><a href="{{ url_for('cashbook.cashbox_day', cash_date=item.row.cash_date) }}">{{ item.row.cash_date }}</a></td>
+                <td><span class="badge {% if item.row.status == 'closed' %}bg-success{% elif item.row.status == 'counted' %}bg-warning text-dark{% else %}bg-secondary{% endif %}">{{ item.row.status|title }}</span></td>
+                <td class="text-end">{{ '{:,.2f}'.format(item.figures.opening or 0) }} Ks</td>
+                <td class="text-end">{{ '{:,.2f}'.format(item.figures.book or 0) }} Ks</td>
+                <td class="text-end">{{ '{:,.2f}'.format(item.figures.counted or 0) }} Ks</td>
+                <td class="text-end">{{ '{:,.2f}'.format(item.figures.difference or 0) }} Ks</td>
+                <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('cashbook.cashbox_day', cash_date=item.row.cash_date) }}">Open</a></td>
+            </tr>
+            {% else %}
+            <tr><td colspan="7" class="text-center text-muted py-4">No cashbox days have been opened for this month.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

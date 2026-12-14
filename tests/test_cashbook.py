@@ -1,0 +1,177 @@
+from datetime import date
+
+import db
+import pytest
+from app import app
+
+
+@pytest.fixture
+def cashbook_client(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DATABASE_FILE", str(tmp_path / "cashbook-test.db"))
+    monkeypatch.setattr(db, "EXCEL_FILE", str(tmp_path / "missing-catalog.xlsx"))
+    db.init_db()
+    with app.test_client() as client:
+        with client.session_transaction() as session:
+            session["admin"] = True
+            session["admin_username"] = "counting.staff"
+        yield client
+
+
+def test_money_page_lists_cash_payment_only_once(cashbook_client):
+    day = date.today().isoformat()
+    product_pk = db.add_product({
+        "product_id": "GTM - 9701",
+        "product_name": "Cashbook Test Product",
+        "unit": "Box",
+        "retail": 100,
+        "wholesale": 80,
+        "actual_base": 60,
+        "risk_pct": 0,
+        "category": "Test",
+        "status": "In Stock",
+    })
+    order_id, _retail, _wholesale = db.create_order(
+        "Cashbook Test Rep",
+        [{"product_pk": product_pk, "quantity": 1}],
+        outlet_name="Cashbook Test Outlet",
+    )
+    db.add_order_payment(order_id, 25, day, actor="counting.staff")
+    cashbook_client.post(
+        f"/admin/cashbox/{day}/opening",
+        data={"amount": "100"},
+    )
+    cashbook_client.post(
+        f"/admin/cashbox/{day}/entry",
+        data={"kind": "manual", "direction": "in", "amount": "5"},
+    )
+
+    response = cashbook_client.get(f"/admin/money?d={day}")
+
+    assert response.status_code == 200
+    assert response.data.count(b"Customer payment") == 1
+    assert b"Manual cash entry" in response.data
+
+
+def test_cashbox_requires_reason_and_second_person_and_freezes_closed_day(
+    cashbook_client,
+):
+    day = "2026-03-14"
+    product_pk = db.add_product({
+        "product_id": "GTM - 9702",
+        "product_name": "Cashbox Close Test Product",
+        "unit": "Box",
+        "retail": 100,
+        "wholesale": 80,
+        "actual_base": 60,
+        "risk_pct": 0,
+        "category": "Test",
+        "status": "In Stock",
+    })
+    order_id, _retail, _wholesale = db.create_order(
+        "Cashbox Close Test Rep",
+        [{"product_pk": product_pk, "quantity": 1}],
+        outlet_name="Cashbox Close Test Outlet",
+    )
+    cashbook_client.get(f"/admin/cashbox/{day}")
+    cashbook_client.post(
+        f"/admin/cashbox/{day}/opening",
+        data={"amount": "100"},
+    )
+    cashbook_client.post(
+        f"/admin/cashbox/{day}/entry",
+        data={"kind": "manual", "direction": "in", "amount": "25"},
+    )
+    cashbook_client.post(
+        "/admin/money/entry",
+        data={
+            "entry_date": day,
+            "group_key": "cash",
+            "direction": "in",
+            "amount": "7",
+            "note": "Cash ledger movement",
+        },
+    )
+
+    missing_reason = cashbook_client.post(
+        f"/admin/cashbox/{day}/count",
+        data={"amount": "140"},
+        follow_redirects=True,
+    )
+    assert b"Explain any cash difference" in missing_reason.data
+
+    counted = cashbook_client.post(
+        f"/admin/cashbox/{day}/count",
+        data={"amount": "132"},
+        follow_redirects=True,
+    )
+    assert b"Count saved" in counted.data
+    same_staff = cashbook_client.post(
+        f"/admin/cashbox/{day}/verify",
+        follow_redirects=True,
+    )
+    assert b"verifier must be a different staff member" in same_staff.data
+
+    db.add_order_payment(order_id, 5, day, actor="another.staff")
+    with cashbook_client.session_transaction() as session:
+        session["admin_username"] = "verifying.staff"
+    changed_source = cashbook_client.post(
+        f"/admin/cashbox/{day}/verify",
+        follow_redirects=True,
+    )
+    assert b"Cash movements changed since the count" in changed_source.data
+    recounted = cashbook_client.post(
+        f"/admin/cashbox/{day}/count",
+        data={"amount": "137"},
+        follow_redirects=True,
+    )
+    assert b"Count saved" in recounted.data
+    with cashbook_client.session_transaction() as session:
+        session["admin_username"] = "final.verifier"
+    closed = cashbook_client.post(
+        f"/admin/cashbox/{day}/verify",
+        follow_redirects=True,
+    )
+    assert b"Cashbox day closed." in closed.data
+
+    rejected_change = cashbook_client.post(
+        f"/admin/cashbox/{day}/entry",
+        data={"kind": "manual", "direction": "in", "amount": "10"},
+        follow_redirects=True,
+    )
+    assert b"Cashbox entries can only be changed before counting" in rejected_change.data
+
+    conn = db.get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT status, counted, book_closing FROM cashbox_days WHERE cash_date=?",
+            (day,),
+        ).fetchone()
+        entries = conn.execute(
+            "SELECT COUNT(*) FROM cashbox_entries WHERE entry_date=?", (day,)
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert row["status"] == "closed"
+    assert row["counted"] == 137
+    assert row["book_closing"] == 137
+    assert entries == 1
+
+
+def test_money_entry_rejects_invalid_date_instead_of_using_today(cashbook_client):
+    response = cashbook_client.post(
+        "/admin/money/entry",
+        data={
+            "entry_date": "not-a-date",
+            "group_key": "cash",
+            "direction": "in",
+            "amount": "10",
+        },
+        follow_redirects=True,
+    )
+
+    assert b"Enter a valid date in YYYY-MM-DD format" in response.data
+    conn = db.get_db_connection()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM money_entries").fetchone()[0] == 0
+    finally:
+        conn.close()

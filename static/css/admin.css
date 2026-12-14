@@ -843,6 +843,7 @@ body:has(.admin-shell) {
 .admin-side-nav { display: grid; gap: 5px; }
 .admin-side-nav a, .admin-catalog-link, .admin-logout-link { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 12px; border: 1px solid transparent; border-radius: 12px; color: #b6c1d9; font-size: 13px; font-weight: 700; text-decoration: none; transition: .18s ease; }
 .admin-side-nav a i { width: 18px; text-align: center; font-size: 17px; }
+.admin-side-nav a.admin-side-nav-child { min-height: 38px; padding-left: 26px; font-size: 12px; }
 .admin-side-nav a:hover { color: #fff; background: rgba(255,255,255,.06); }
 .admin-side-nav a.active { border-color: rgba(130, 153, 255, .18); color: #fff; background: linear-gradient(90deg, rgba(95, 122, 255, .28), rgba(95, 122, 255, .08)); box-shadow: inset 3px 0 0 #829aff; }
 .admin-side-nav a.active i { color: #a8b7ff; }

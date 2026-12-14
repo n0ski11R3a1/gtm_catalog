@@ -23,6 +23,7 @@
             : Promise.resolve();
         try {
             localStorage.removeItem('gtm_order_cart_v1');
+            localStorage.removeItem('gtm_order_invoice_discount_v1');
             localStorage.removeItem('gtm_order_idempotency_key_v1');
         } catch (error) {
             // Local storage may be disabled; continue clearing network caches.

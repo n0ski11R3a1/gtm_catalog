@@ -471,9 +471,16 @@ def init_db():
         ("price_mismatch", "INTEGER NOT NULL DEFAULT 0"),
         ("sync_received_at", "TEXT"),
         ("delivery_rep_id", "INTEGER"),
+        ("invoice_discount", "REAL NOT NULL DEFAULT 0"),
+        ("total_due", "REAL NOT NULL DEFAULT 0"),
     ):
         if column not in order_columns:
             conn.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
+    conn.execute("""
+        UPDATE orders
+        SET total_due = total_retail
+        WHERE total_due = 0 AND COALESCE(total_retail, 0) > 0
+    """)
 
     # Backfill structured outlet and order-visit records from historical
     # free-text order names. Ambiguous names remain unlinked rather than
@@ -538,9 +545,18 @@ def init_db():
     for column, definition in (
         ("product_pk", "INTEGER"),
         ("product_generation", "INTEGER"),
+        ("selected_tier", "TEXT NOT NULL DEFAULT 'retail'"),
+        ("unit_price", "REAL NOT NULL DEFAULT 0"),
+        ("line_discount", "REAL NOT NULL DEFAULT 0"),
     ):
         if column not in order_item_columns:
             conn.execute(f"ALTER TABLE order_items ADD COLUMN {column} {definition}")
+            order_item_columns.add(column)
+    conn.execute("""
+        UPDATE order_items
+        SET unit_price = COALESCE(unit_retail, 0)
+        WHERE unit_price = 0 AND COALESCE(unit_retail, 0) != 0
+    """)
     conn.execute("""
         UPDATE order_items
         SET product_pk = (
@@ -555,6 +571,40 @@ def init_db():
               WHERE p.product_id = order_items.product_id
                 AND p.generation = 1
           )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS order_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            amount REAL NOT NULL CHECK (amount > 0),
+            paid_on TEXT NOT NULL,
+            method TEXT NOT NULL DEFAULT 'cash',
+            reference TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (order_id) REFERENCES orders(id)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_order_payments_order_date
+        ON order_payments(order_id, paid_on, id)
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS order_edit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            actor TEXT NOT NULL DEFAULT '',
+            before_json TEXT NOT NULL,
+            after_json TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (order_id) REFERENCES orders(id)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_order_edit_log_order
+        ON order_edit_log(order_id, id DESC)
     """)
 
     conn.execute("""
@@ -785,13 +835,69 @@ def init_db():
             unit_cost REAL NOT NULL DEFAULT 0 CHECK (unit_cost >= 0),
             received_quantity REAL NOT NULL DEFAULT 0
                 CHECK (received_quantity >= 0 AND received_quantity <= ordered_quantity),
+            request_line_id INTEGER,
             UNIQUE (purchase_order_id, product_pk)
         )
     """)
+    purchase_order_item_columns = {
+        row["name"] for row in conn.execute(
+            "PRAGMA table_info(purchase_order_items)"
+        ).fetchall()
+    }
+    if "request_line_id" not in purchase_order_item_columns:
+        conn.execute(
+            "ALTER TABLE purchase_order_items ADD COLUMN request_line_id INTEGER"
+        )
     conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_purchase_order_items_order
         ON purchase_order_items(purchase_order_id, product_id)
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS purchase_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_code TEXT NOT NULL UNIQUE,
+            supplier TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('demand', 'direct')),
+            note TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open', 'partial', 'done', 'closed', 'cancelled', 'merged')),
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            closed_by TEXT,
+            closed_at TEXT,
+            cancel_reason TEXT,
+            cancelled_by TEXT,
+            merged_into_id INTEGER
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS purchase_request_lines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_id INTEGER NOT NULL,
+            product_pk INTEGER NOT NULL,
+            product_generation INTEGER NOT NULL DEFAULT 1,
+            product_id TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            unit TEXT NOT NULL DEFAULT '',
+            quantity REAL NOT NULL CHECK (quantity > 0),
+            UNIQUE (request_id, product_pk)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_purchase_request_lines_request
+        ON purchase_request_lines(request_id, product_id)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_purchase_request_status_supplier
+        ON purchase_requests(status, supplier, kind)
+    """)
+    purchase_order_columns = {
+        row["name"] for row in conn.execute(
+            "PRAGMA table_info(purchase_orders)"
+        ).fetchall()
+    }
+    if "request_id" not in purchase_order_columns:
+        conn.execute("ALTER TABLE purchase_orders ADD COLUMN request_id INTEGER")
 
     conn.execute("""
         CREATE TABLE IF NOT EXISTS supplier_settlements (
@@ -869,11 +975,22 @@ def init_db():
             spent_on TEXT NOT NULL,
             category TEXT NOT NULL,
             amount REAL NOT NULL CHECK (amount > 0),
+            payment_method TEXT NOT NULL DEFAULT 'cash',
             note TEXT NOT NULL DEFAULT '',
             created_by TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    expense_columns = {
+        row["name"] for row in conn.execute(
+            "PRAGMA table_info(operating_expenses)"
+        ).fetchall()
+    }
+    if "payment_method" not in expense_columns:
+        conn.execute(
+            "ALTER TABLE operating_expenses "
+            "ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'cash'"
+        )
     conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_operating_expenses_date
         ON operating_expenses(spent_on, id DESC)
@@ -2119,7 +2236,7 @@ def get_public_outlets():
 
 def create_mobile_order(
     rep_id, rep_name, client_order_id, snapshot_id, outlet_name, collected_at, items,
-    outlet_id=None, visit_location=None,
+    outlet_id=None, visit_location=None, invoice_discount=0,
 ):
     """Create one authenticated mobile order using prices from a stored snapshot.
 
@@ -2131,7 +2248,7 @@ def create_mobile_order(
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
             """
-            SELECT id, total_retail, total_wholesale, price_mismatch
+            SELECT id, total_retail, total_wholesale, total_due, price_mismatch
             FROM orders
             WHERE rep_id = ? AND client_order_id = ?
             """,
@@ -2143,6 +2260,7 @@ def create_mobile_order(
                 "order_id": existing["id"],
                 "total_retail": existing["total_retail"],
                 "total_wholesale": existing["total_wholesale"],
+                "total_due": existing["total_due"],
                 "price_mismatch": bool(existing["price_mismatch"]),
                 "already_synced": True,
             }
@@ -2162,8 +2280,10 @@ def create_mobile_order(
         line_items = []
         total_retail = 0.0
         total_wholesale = 0.0
+        selected_subtotal = 0.0
+        line_discount_total = 0.0
         price_mismatch = False
-        quantities = {}
+        quantities = []
         for item in items:
             if not isinstance(item, dict):
                 raise ValueError("Invalid order item.")
@@ -2180,9 +2300,18 @@ def create_mobile_order(
                 raise ValueError("Order quantities must be between 1 and 999.")
             if pk not in snapshot_by_pk:
                 raise ValueError("An ordered product is not in the selected catalog snapshot.")
-            quantities[pk] = quantities.get(pk, 0) + quantity
+            tier = str(item.get("tier", "retail") or "retail").strip().lower()
+            if tier not in {"retail", "wholesale"}:
+                raise ValueError("Choose a valid price tier.")
+            try:
+                discount = round(float(item.get("discount", 0) or 0), 2)
+            except (TypeError, ValueError):
+                raise ValueError("Line discounts must be valid amounts.") from None
+            if not math.isfinite(discount) or discount < 0:
+                raise ValueError("Line discounts must be non-negative amounts.")
+            quantities.append((pk, tier, discount, quantity))
 
-        for pk, quantity in quantities.items():
+        for pk, tier, discount, quantity in quantities:
             saved_product = snapshot_by_pk[pk]
             current = conn.execute(
                 "SELECT product_id, product_name, retail, wholesale, status, generation FROM products WHERE id = ?",
@@ -2202,6 +2331,10 @@ def create_mobile_order(
             unit_wholesale = float(saved_product["wholesale"] or 0)
             line_retail = unit_retail * quantity
             line_wholesale = unit_wholesale * quantity
+            unit_price = unit_retail if tier == "retail" else unit_wholesale
+            line_subtotal = unit_price * quantity
+            if discount > line_subtotal:
+                raise ValueError("A line discount cannot exceed its line total.")
             line_items.append({
                 "product_pk": pk,
                 "product_generation": saved_product["generation"],
@@ -2212,9 +2345,28 @@ def create_mobile_order(
                 "quantity": quantity,
                 "line_retail": line_retail,
                 "line_wholesale": line_wholesale,
+                "selected_tier": tier,
+                "unit_price": unit_price,
+                "line_discount": discount,
             })
             total_retail += line_retail
             total_wholesale += line_wholesale
+            selected_subtotal += line_subtotal
+            line_discount_total += discount
+
+        try:
+            invoice_discount = round(float(invoice_discount or 0), 2)
+        except (TypeError, ValueError):
+            raise ValueError("Invoice discount must be a valid amount.") from None
+        if (
+            not math.isfinite(invoice_discount)
+            or invoice_discount < 0
+            or invoice_discount > selected_subtotal - line_discount_total
+        ):
+            raise ValueError("Invoice discount must not exceed the remaining order total.")
+        total_due = round(
+            selected_subtotal - line_discount_total - invoice_discount, 2
+        )
 
         if outlet_id is not None:
             selected_outlet = conn.execute(
@@ -2234,13 +2386,15 @@ def create_mobile_order(
             """
             INSERT INTO orders
                 (rep_id, rep_name, outlet_id, outlet_name, total_retail, total_wholesale,
-                 client_order_id, catalog_snapshot_id, price_mismatch, created_at,
+                 invoice_discount, total_due, client_order_id, catalog_snapshot_id,
+                 price_mismatch, created_at,
                  sync_received_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             """,
             (
                 rep_id, rep_name, outlet_id, outlet_name, total_retail, total_wholesale,
-                client_order_id, snapshot_id, int(price_mismatch), collected_at,
+                invoice_discount, total_due, client_order_id, snapshot_id,
+                int(price_mismatch), collected_at,
             ),
         )
         order_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
@@ -2277,14 +2431,16 @@ def create_mobile_order(
                 """
                 INSERT INTO order_items
                     (order_id, product_pk, product_generation, product_id, product_name,
-                     unit_retail, unit_wholesale, quantity, line_retail, line_wholesale)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     unit_retail, unit_wholesale, quantity, line_retail, line_wholesale,
+                     selected_tier, unit_price, line_discount)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     order_id, item["product_pk"], item["product_generation"],
                     item["product_id"], item["product_name"],
                     item["unit_retail"], item["unit_wholesale"], item["quantity"],
                     item["line_retail"], item["line_wholesale"],
+                    item["selected_tier"], item["unit_price"], item["line_discount"],
                 ),
             )
         conn.commit()
@@ -2292,6 +2448,7 @@ def create_mobile_order(
             "order_id": order_id,
             "total_retail": total_retail,
             "total_wholesale": total_wholesale,
+            "total_due": total_due,
             "price_mismatch": price_mismatch,
             "already_synced": False,
         }
@@ -3420,7 +3577,10 @@ def delete_rep(rep_id):
 # Sales rep orders ("cart")
 # ------------------------
 
-def create_order(rep_name, cart_items, outlet_name="", idempotency_key=None):
+def create_order(
+    rep_name, cart_items, outlet_name="", idempotency_key=None,
+    invoice_discount=0,
+):
     """Create an order from a list of {"product_pk": int, "quantity": int}.
 
     SECURITY: unit prices are NEVER taken from the client. For every line,
@@ -3455,6 +3615,8 @@ def create_order(rep_name, cart_items, outlet_name="", idempotency_key=None):
     line_items = []
     total_retail = 0.0
     total_wholesale = 0.0
+    selected_subtotal = 0.0
+    line_discount_total = 0.0
 
     for entry in cart_items:
         try:
@@ -3473,10 +3635,33 @@ def create_order(rep_name, cart_items, outlet_name="", idempotency_key=None):
         if product is None:
             continue
 
+        tier = str(entry.get("tier", "retail") or "retail").strip().lower()
+        if tier not in {"retail", "wholesale"}:
+            conn.rollback()
+            conn.close()
+            raise ValueError("Choose a valid price tier.")
+        try:
+            line_discount = float(entry.get("discount", 0) or 0)
+        except (TypeError, ValueError):
+            conn.rollback()
+            conn.close()
+            raise ValueError("Line discounts must be valid amounts.") from None
+        if not math.isfinite(line_discount) or line_discount < 0:
+            conn.rollback()
+            conn.close()
+            raise ValueError("Line discounts must be non-negative amounts.")
+
         unit_retail = product["retail"]
         unit_wholesale = product["wholesale"]
         line_retail = unit_retail * qty
         line_wholesale = unit_wholesale * qty
+        unit_price = unit_retail if tier == "retail" else unit_wholesale
+        line_subtotal = unit_price * qty
+        line_discount = round(line_discount, 2)
+        if line_discount > line_subtotal:
+            conn.rollback()
+            conn.close()
+            raise ValueError("A line discount cannot exceed its line total.")
 
         line_items.append({
             "product_pk": pk,
@@ -3488,10 +3673,34 @@ def create_order(rep_name, cart_items, outlet_name="", idempotency_key=None):
             "quantity": qty,
             "line_retail": line_retail,
             "line_wholesale": line_wholesale,
+            "selected_tier": tier,
+            "unit_price": unit_price,
+            "line_discount": line_discount,
         })
 
         total_retail += line_retail
         total_wholesale += line_wholesale
+        selected_subtotal += line_subtotal
+        line_discount_total += line_discount
+
+    try:
+        invoice_discount = float(invoice_discount or 0)
+    except (TypeError, ValueError):
+        conn.rollback()
+        conn.close()
+        raise ValueError("Invoice discount must be a valid amount.") from None
+    if (
+        not math.isfinite(invoice_discount)
+        or invoice_discount < 0
+        or invoice_discount > selected_subtotal - line_discount_total
+    ):
+        conn.rollback()
+        conn.close()
+        raise ValueError("Invoice discount must not exceed the remaining order total.")
+    invoice_discount = round(invoice_discount, 2)
+    total_due = round(
+        selected_subtotal - line_discount_total - invoice_discount, 2
+    )
 
     if not line_items:
         conn.rollback()
@@ -3510,10 +3719,15 @@ def create_order(rep_name, cart_items, outlet_name="", idempotency_key=None):
     rep_id = rep["id"] if rep else None
     conn.execute(
         """
-        INSERT INTO orders (rep_name, outlet_id, outlet_name, total_retail, total_wholesale, idempotency_key)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO orders
+            (rep_name, outlet_id, outlet_name, total_retail, total_wholesale,
+             invoice_discount, total_due, idempotency_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (rep_name, outlet_id, outlet_name, total_retail, total_wholesale, idempotency_key),
+        (
+            rep_name, outlet_id, outlet_name, total_retail, total_wholesale,
+            invoice_discount, total_due, idempotency_key,
+        ),
     )
 
     order_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
@@ -3531,8 +3745,9 @@ def create_order(rep_name, cart_items, outlet_name="", idempotency_key=None):
             """
             INSERT INTO order_items
                 (order_id, product_pk, product_generation, product_id, product_name,
-                 unit_retail, unit_wholesale, quantity, line_retail, line_wholesale)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 unit_retail, unit_wholesale, quantity, line_retail, line_wholesale,
+                 selected_tier, unit_price, line_discount)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 order_id,
@@ -3545,6 +3760,9 @@ def create_order(rep_name, cart_items, outlet_name="", idempotency_key=None):
                 item["quantity"],
                 item["line_retail"],
                 item["line_wholesale"],
+                item["selected_tier"],
+                item["unit_price"],
+                item["line_discount"],
             ),
         )
 
@@ -3713,7 +3931,9 @@ def get_sales_report(start_date, end_date, rep_name=None):
     }
 
 
-def add_operating_expense(spent_on, category, amount, note="", *, actor=""):
+def add_operating_expense(
+    spent_on, category, amount, note="", *, actor="", payment_method="cash"
+):
     try:
         parsed_date = date.fromisoformat(str(spent_on))
     except (TypeError, ValueError):
@@ -3723,6 +3943,9 @@ def add_operating_expense(spent_on, category, amount, note="", *, actor=""):
     category = str(category or "").strip()
     if category not in {"Rent", "Transport", "Payroll", "Utilities", "Other"}:
         raise ValueError("Choose a valid expense category.")
+    payment_method = str(payment_method or "cash").strip().lower()
+    if payment_method not in {"cash", "digital", "bank", "other"}:
+        raise ValueError("Choose a valid expense payment method.")
     amount = _validated_stock_number(
         amount, field_name="Expense amount", allow_zero=False
     )
@@ -3735,10 +3958,10 @@ def add_operating_expense(spent_on, category, amount, note="", *, actor=""):
         cursor = conn.execute(
             """
             INSERT INTO operating_expenses
-                (spent_on, category, amount, note, created_by)
-            VALUES (?, ?, ?, ?, ?)
+                (spent_on, category, amount, payment_method, note, created_by)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (spent_on, category, amount, note, actor),
+            (spent_on, category, amount, payment_method, note, actor),
         )
         conn.commit()
         return cursor.lastrowid
@@ -4334,6 +4557,14 @@ def get_order(order_id):
         SELECT COALESCE(SUM(cash_collected), 0) AS total
         FROM delivery_attempts WHERE order_id = ?
     """, (order_id,)).fetchone()["total"]
+    payments = conn.execute("""
+        SELECT id, amount, paid_on, method, reference, note, created_by, created_at
+        FROM order_payments WHERE order_id = ? ORDER BY paid_on, id
+    """, (order_id,)).fetchall()
+    edit_history = conn.execute("""
+        SELECT id, actor, before_json, after_json, created_at
+        FROM order_edit_log WHERE order_id = ? ORDER BY id DESC
+    """, (order_id,)).fetchall()
     latest_delivery_items = conn.execute("""
         SELECT oi.product_name, dai.quantity
         FROM delivery_attempt_items dai
@@ -4344,6 +4575,19 @@ def get_order(order_id):
     conn.close()
 
     order_data = dict(order)
+    order_data["payments"] = [dict(row) for row in payments]
+    order_data["paid_amount"] = round(
+        sum(float(row["amount"] or 0) for row in payments), 2
+    )
+    order_total_due = (
+        order_data["total_due"]
+        if order_data.get("total_due") is not None
+        else order_data.get("total_retail", 0)
+    )
+    order_data["balance_due"] = round(max(
+        float(order_total_due or 0) - order_data["paid_amount"], 0
+    ), 2)
+    order_data["edit_history"] = [dict(row) for row in edit_history]
     order_data["delivery_rep_label"] = (
         f"{delivery_rep['code']} ({delivery_rep['name']})" if delivery_rep else ""
     )
@@ -4358,6 +4602,242 @@ def get_order(order_id):
         total_delivered > 0 and total_delivered < total_ordered - 1e-9
     )
     return order_data, [dict(i) for i in items]
+
+
+def add_order_payment(
+    order_id, amount, paid_on, method="cash", reference="", note="", *, actor=""
+):
+    allowed_methods = {"cash", "digital", "bank", "other"}
+    try:
+        amount = round(float(amount), 2)
+        date.fromisoformat(str(paid_on))
+    except (TypeError, ValueError):
+        raise ValueError("Enter a valid payment date and amount.") from None
+    method = str(method or "cash").strip().lower()
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValueError("Payment amount must be greater than zero.")
+    if method not in allowed_methods:
+        raise ValueError("Choose a valid payment method.")
+    reference = str(reference or "").strip()[:120]
+    note = str(note or "").strip()[:500]
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        order = conn.execute(
+            "SELECT status, total_due, total_retail FROM orders WHERE id = ?",
+            (order_id,),
+        ).fetchone()
+        if order is None:
+            raise ValueError("Order not found.")
+        if order["status"] == "Cancelled":
+            raise ValueError("Payments cannot be added to a cancelled order.")
+        paid = conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) AS total FROM order_payments WHERE order_id = ?",
+            (order_id,),
+        ).fetchone()["total"]
+        due = float(
+            order["total_due"]
+            if order["total_due"] is not None
+            else order["total_retail"] or 0
+        )
+        if amount > max(due - float(paid or 0), 0) + 0.009:
+            raise ValueError("Payment exceeds the outstanding balance.")
+        conn.execute(
+            """
+            INSERT INTO order_payments
+                (order_id, amount, paid_on, method, reference, note, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (order_id, amount, str(paid_on), method, reference, note, actor),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def delete_order_payment(order_id, payment_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        deleted = conn.execute(
+            "DELETE FROM order_payments WHERE id = ? AND order_id = ?",
+            (payment_id, order_id),
+        ).rowcount
+        if not deleted:
+            raise ValueError("Payment record not found.")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def update_order_pricing(order_id, line_updates, invoice_discount=0, *, actor=""):
+    if not isinstance(line_updates, list):
+        raise ValueError("Order lines are invalid.")
+    try:
+        invoice_discount = float(invoice_discount or 0)
+    except (TypeError, ValueError):
+        raise ValueError("Invoice discount must be a valid amount.") from None
+    if not math.isfinite(invoice_discount) or invoice_discount < 0:
+        raise ValueError("Invoice discount must be non-negative.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        order = conn.execute(
+            "SELECT status, invoice_discount FROM orders WHERE id = ?",
+            (order_id,),
+        ).fetchone()
+        if order is None:
+            raise ValueError("Order not found.")
+        if order["status"] != "New":
+            raise ValueError("Only new orders can be edited.")
+        if conn.execute(
+            "SELECT 1 FROM delivery_attempts WHERE order_id = ? LIMIT 1",
+            (order_id,),
+        ).fetchone():
+            raise ValueError("An order with delivery activity cannot be edited.")
+        if conn.execute(
+            "SELECT 1 FROM order_payments WHERE order_id = ? LIMIT 1",
+            (order_id,),
+        ).fetchone():
+            raise ValueError("An order with recorded payments cannot be edited.")
+
+        current = conn.execute(
+            "SELECT * FROM order_items WHERE order_id = ? ORDER BY id",
+            (order_id,),
+        ).fetchall()
+        if len(current) != len(line_updates):
+            raise ValueError("Order lines cannot be added or removed during pricing edits.")
+        by_id = {int(row["id"]): row for row in current}
+        before = {
+            "invoice_discount": float(order["invoice_discount"] or 0),
+            "items": [
+                {
+                    "id": row["id"],
+                    "quantity": row["quantity"],
+                    "tier": row["selected_tier"],
+                    "unit_price": row["unit_price"],
+                    "discount": row["line_discount"],
+                }
+                for row in current
+            ],
+        }
+        selected_subtotal = 0.0
+        line_discount_total = 0.0
+        total_retail = 0.0
+        total_wholesale = 0.0
+        updated = []
+        seen_ids = set()
+        for item in line_updates:
+            try:
+                item_id = int(item.get("id"))
+                quantity = int(item.get("quantity"))
+                discount = round(float(item.get("discount", 0) or 0), 2)
+            except (TypeError, ValueError):
+                raise ValueError("Enter valid order quantities and discounts.") from None
+            if (
+                item_id not in by_id or item_id in seen_ids
+                or quantity < 1 or quantity > 999
+            ):
+                raise ValueError("Order lines or quantities are invalid.")
+            if not math.isfinite(discount) or discount < 0:
+                raise ValueError("Line discounts must be non-negative amounts.")
+            tier = str(item.get("tier", "retail") or "retail").strip().lower()
+            if tier not in {"retail", "wholesale"}:
+                raise ValueError("Choose a valid price tier.")
+            row = by_id[item_id]
+            retail = float(row["unit_retail"] or 0)
+            wholesale = float(row["unit_wholesale"] or 0)
+            unit_price = retail if tier == "retail" else wholesale
+            line_total = unit_price * quantity
+            if discount > line_total:
+                raise ValueError("A line discount cannot exceed its line total.")
+            total_retail += retail * quantity
+            total_wholesale += wholesale * quantity
+            selected_subtotal += line_total
+            line_discount_total += discount
+            updated.append({
+                "id": item_id,
+                "quantity": quantity,
+                "tier": tier,
+                "unit_price": unit_price,
+                "discount": discount,
+                "line_retail": retail * quantity,
+                "line_wholesale": wholesale * quantity,
+            })
+            seen_ids.add(item_id)
+
+        if len(seen_ids) != len(current):
+            raise ValueError("Order lines cannot be added or removed during pricing edits.")
+        if invoice_discount > selected_subtotal - line_discount_total:
+            raise ValueError("Invoice discount exceeds the remaining order total.")
+        invoice_discount = round(invoice_discount, 2)
+        total_due = round(
+            selected_subtotal - line_discount_total - invoice_discount, 2
+        )
+        after = {
+            "invoice_discount": invoice_discount,
+            "items": [
+                {
+                    "id": item["id"],
+                    "quantity": item["quantity"],
+                    "tier": item["tier"],
+                    "unit_price": item["unit_price"],
+                    "discount": item["discount"],
+                }
+                for item in updated
+            ],
+        }
+        for item in updated:
+            conn.execute(
+                """
+                UPDATE order_items
+                SET quantity = ?, selected_tier = ?, unit_price = ?,
+                    line_discount = ?, line_retail = ?, line_wholesale = ?
+                WHERE id = ? AND order_id = ?
+                """,
+                (
+                    item["quantity"], item["tier"], item["unit_price"],
+                    item["discount"], item["line_retail"],
+                    item["line_wholesale"], item["id"], order_id,
+                ),
+            )
+        conn.execute(
+            """
+            UPDATE orders
+            SET total_retail = ?, total_wholesale = ?, invoice_discount = ?,
+                total_due = ?
+            WHERE id = ?
+            """,
+            (
+                total_retail, total_wholesale, invoice_discount,
+                total_due, order_id,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO order_edit_log (order_id, actor, before_json, after_json)
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                order_id, str(actor or ""),
+                json.dumps(before, sort_keys=True),
+                json.dumps(after, sort_keys=True),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def update_order_status(order_id, status):
@@ -4404,9 +4884,15 @@ def delete_order(order_id):
             (order_id,),
         ).fetchone():
             raise ValueError("An order with a delivery record cannot be deleted.")
+        if conn.execute(
+            "SELECT 1 FROM order_payments WHERE order_id = ? LIMIT 1",
+            (order_id,),
+        ).fetchone():
+            raise ValueError("An order with payment records cannot be deleted.")
         conn.execute(
             "DELETE FROM delivery_assignments WHERE order_id = ?", (order_id,)
         )
+        conn.execute("DELETE FROM order_edit_log WHERE order_id = ?", (order_id,))
         conn.execute("DELETE FROM order_items WHERE order_id = ?", (order_id,))
         conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
         conn.commit()
@@ -4608,6 +5094,19 @@ def delete_product(product_pk):
         ).fetchone():
             raise ValueError(
                 "This product is on an open purchase order and cannot be deleted."
+            )
+        if conn.execute(
+            """
+            SELECT 1
+            FROM purchase_request_lines l
+            JOIN purchase_requests r ON r.id = l.request_id
+            WHERE l.product_pk = ? AND r.status IN ('open', 'partial')
+            LIMIT 1
+            """,
+            (product_pk,),
+        ).fetchone():
+            raise ValueError(
+                "This product is on an open supplier request and cannot be deleted."
             )
         conn.execute("DELETE FROM stock_balances WHERE product_pk = ?", (product_pk,))
         conn.execute("DELETE FROM products WHERE id = ?", (product_pk,))
@@ -5799,6 +6298,894 @@ def delete_stock_count(count_id):
         conn.close()
 
 
+def _demand_buy_list_rows(conn, day=None):
+    demand_sql = """
+        SELECT oi.product_pk, SUM(oi.quantity) AS quantity
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        JOIN products p ON p.id = oi.product_pk
+        WHERE o.status = 'New'
+          AND (oi.product_generation IS NULL
+               OR oi.product_generation = p.generation)
+    """
+    demand_params = []
+    if day:
+        demand_sql += " AND substr(o.created_at, 1, 10) = ?"
+        demand_params.append(day)
+    demand_sql += " GROUP BY oi.product_pk"
+    demand_by_product = {
+        row["product_pk"]: float(row["quantity"] or 0)
+        for row in conn.execute(demand_sql, demand_params).fetchall()
+    }
+
+    incoming_by_product = {
+        row["product_pk"]: float(row["quantity"] or 0)
+        for row in conn.execute(
+            """
+            SELECT l.product_pk,
+                   SUM(
+                       MAX(
+                           0,
+                           CASE WHEN r.status = 'closed'
+                                THEN COALESCE(receipts.ordered, 0)
+                                ELSE l.quantity END
+                           - COALESCE(receipts.received, 0)
+                       )
+                   ) AS quantity
+            FROM purchase_request_lines l
+            JOIN purchase_requests r ON r.id = l.request_id
+            LEFT JOIN (
+                SELECT i.request_line_id,
+                       SUM(i.ordered_quantity) AS ordered,
+                       SUM(i.received_quantity) AS received
+                FROM purchase_order_items i
+                JOIN purchase_orders p ON p.id = i.purchase_order_id
+                WHERE p.status != 'cancelled'
+                  AND i.request_line_id IS NOT NULL
+                GROUP BY i.request_line_id
+            ) receipts ON receipts.request_line_id = l.id
+            WHERE r.status IN ('open', 'partial', 'closed')
+            GROUP BY l.product_pk
+            """
+        ).fetchall()
+    }
+    stock_by_pool = {
+        row["product_pk"]: float(row["quantity"] or 0)
+        for row in conn.execute(
+            "SELECT product_pk, quantity FROM stock_balances"
+        ).fetchall()
+    }
+    products = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT id, product_id, product_name, unit, supplier, generation,
+                   pool_id, pack_factor
+            FROM products
+            ORDER BY product_id COLLATE NOCASE, id
+            """
+        ).fetchall()
+    ]
+    families = {}
+    for product in products:
+        product_pk = product["id"]
+        factor = (
+            float(product["pack_factor"] or 1)
+            if product["pool_id"] and product["pool_id"] != product_pk
+            else 1.0
+        )
+        if factor <= 0 or not math.isfinite(factor):
+            factor = 1.0
+        pool_id = product["pool_id"] or product_pk
+        product["factor"] = factor
+        product["pool_id"] = pool_id
+        product["demand"] = demand_by_product.get(product_pk, 0.0)
+        product["on_order"] = incoming_by_product.get(product_pk, 0.0)
+        product["family_need_base"] = max(
+            0.0, product["demand"] - product["on_order"]
+        ) * factor
+        families.setdefault(pool_id, []).append(product)
+
+    results = []
+    for pool_id, family in families.items():
+        stock_left = max(0.0, stock_by_pool.get(pool_id, 0.0))
+        for product in family:
+            cover_base = min(product["family_need_base"], stock_left)
+            stock_left -= cover_base
+            product_pk = product["id"]
+            product["need"] = max(
+                0.0, (product["family_need_base"] - cover_base)
+                / product["factor"]
+            )
+            product["stock"] = cover_base / product["factor"]
+            product["on_hand"] = (
+                stock_by_pool.get(pool_id, 0.0) / product["factor"]
+            )
+            if product["demand"] > 0 or product["on_order"] > 0:
+                results.append(product)
+    return results
+
+
+def get_demand_buy_list(day=None):
+    if day:
+        try:
+            if date.fromisoformat(str(day)).isoformat() != str(day):
+                raise ValueError
+        except ValueError:
+            raise ValueError("Choose a valid demand date.") from None
+    conn = get_db_connection()
+    try:
+        rows = _demand_buy_list_rows(conn, day)
+        return [
+            {
+                **row,
+                "supplier": str(row["supplier"] or "").strip() or "Unknown",
+            }
+            for row in rows
+        ]
+    finally:
+        conn.close()
+
+
+def _purchase_request_lines(conn, request_id):
+    return [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT l.*,
+                   COALESCE(p.base_price, 0) AS current_base_price,
+                   COALESCE(orders.ordered, 0) AS ordered_quantity,
+                   COALESCE(orders.received, 0) AS received_quantity,
+                   COALESCE(orders.purchase_orders, '') AS purchase_orders,
+                   COALESCE(orders.purchase_order_ids, '') AS purchase_order_ids,
+                   MAX(0, l.quantity - COALESCE(orders.ordered, 0))
+                       AS available_to_order,
+                   MAX(0, l.quantity - COALESCE(orders.received, 0))
+                       AS remaining_quantity
+            FROM purchase_request_lines l
+            LEFT JOIN products p
+              ON p.id = l.product_pk AND p.generation = l.product_generation
+            LEFT JOIN (
+                SELECT i.request_line_id,
+                       SUM(i.ordered_quantity) AS ordered,
+                       SUM(i.received_quantity) AS received,
+                       GROUP_CONCAT(DISTINCT p.order_code) AS purchase_orders,
+                       GROUP_CONCAT(DISTINCT p.id) AS purchase_order_ids
+                FROM purchase_order_items i
+                JOIN purchase_orders p ON p.id = i.purchase_order_id
+                WHERE p.status != 'cancelled'
+                  AND i.request_line_id IS NOT NULL
+                GROUP BY i.request_line_id
+            ) orders ON orders.request_line_id = l.id
+            WHERE l.request_id = ?
+            ORDER BY l.product_id COLLATE NOCASE
+            """,
+            (request_id,),
+        ).fetchall()
+    ]
+
+
+def _purchase_request_snapshot(conn, request_id):
+    request = conn.execute(
+        """
+        SELECT r.*, COUNT(l.id) AS line_count,
+               COALESCE(SUM(l.quantity), 0) AS requested_quantity
+        FROM purchase_requests r
+        LEFT JOIN purchase_request_lines l ON l.request_id = r.id
+        WHERE r.id = ?
+        GROUP BY r.id
+        """,
+        (request_id,),
+    ).fetchone()
+    if request is None:
+        return None
+    result = dict(request)
+    result["items"] = _purchase_request_lines(conn, request_id)
+    result["received_quantity"] = sum(
+        float(line["received_quantity"] or 0) for line in result["items"]
+    )
+    result["ordered_quantity"] = sum(
+        float(line["ordered_quantity"] or 0) for line in result["items"]
+    )
+    if result["status"] in {"open", "partial", "closed"}:
+        if result["requested_quantity"] > 0 and (
+            result["received_quantity"] >= result["requested_quantity"] - 1e-9
+        ):
+            result["status"] = "done"
+        elif result["status"] != "closed" and result["received_quantity"] > 1e-9:
+            result["status"] = "partial"
+        elif result["status"] != "closed":
+            result["status"] = "open"
+    return result
+
+
+def get_purchase_request(request_id):
+    conn = get_db_connection()
+    try:
+        return _purchase_request_snapshot(conn, request_id)
+    finally:
+        conn.close()
+
+
+def get_purchase_requests(*, kind=None, status=None):
+    conditions = []
+    params = []
+    if kind in {"direct", "demand"}:
+        conditions.append("kind = ?")
+        params.append(kind)
+    if status in {"open", "partial", "done", "closed", "cancelled", "merged"}:
+        conditions.append("status = ?")
+        params.append(status)
+    where_sql = " WHERE " + " AND ".join(conditions) if conditions else ""
+    conn = get_db_connection()
+    try:
+        request_ids = [
+            row["id"]
+            for row in conn.execute(
+                f"SELECT id FROM purchase_requests{where_sql} ORDER BY id DESC",
+                params,
+            ).fetchall()
+        ]
+        return [
+            _purchase_request_snapshot(conn, request_id)
+            for request_id in request_ids
+        ]
+    finally:
+        conn.close()
+
+
+def create_purchase_request(
+    supplier, kind, note, items, *, actor="", demand_day=None
+):
+    supplier = str(supplier or "").strip()
+    kind = str(kind or "").strip().lower()
+    note = str(note or "").strip()
+    actor = str(actor or "").strip()[:120]
+    if not supplier or len(supplier) > 200:
+        raise ValueError("Supplier is required and must be 200 characters or fewer.")
+    if kind not in {"demand", "direct"}:
+        raise ValueError("Choose a valid purchase request type.")
+    if len(note) > 500:
+        raise ValueError("Request note must be 500 characters or fewer.")
+    if not isinstance(items, list) or not items:
+        raise ValueError("Add at least one product to the request.")
+    if demand_day:
+        try:
+            if date.fromisoformat(str(demand_day)).isoformat() != str(demand_day):
+                raise ValueError
+        except ValueError:
+            raise ValueError("Choose a valid demand date.") from None
+
+    normalized = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid purchase request line.")
+        raw_pk = item.get("product_pk")
+        if isinstance(raw_pk, bool):
+            raise ValueError("Choose a valid product.")
+        try:
+            product_pk = int(raw_pk)
+        except (TypeError, ValueError):
+            raise ValueError("Choose a valid product.") from None
+        if product_pk in seen:
+            raise ValueError("Each product may appear only once in a request.")
+        seen.add(product_pk)
+        quantity = _validated_stock_number(
+            item.get("quantity"),
+            field_name="Requested quantity",
+            allow_zero=False,
+        )
+        normalized.append((product_pk, quantity))
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        demand_rows = (
+            {
+                row["id"]: row
+                for row in _demand_buy_list_rows(conn, demand_day)
+            }
+            if kind == "demand"
+            else {}
+        )
+        product_rows = {}
+        for product_pk, quantity in normalized:
+            product = conn.execute(
+                """
+                SELECT id, product_id, product_name, unit, generation
+                FROM products WHERE id = ?
+                """,
+                (product_pk,),
+            ).fetchone()
+            if product is None:
+                raise ValueError(f"Product {product_pk} was not found.")
+            if kind == "demand":
+                current_need = float(
+                    demand_rows.get(product_pk, {}).get("need", 0) or 0
+                )
+                if quantity > current_need + 1e-9:
+                    raise ValueError(
+                        f"Demand for {product['product_id']} changed; "
+                        f"only {current_need:g} is currently needed."
+                    )
+            product_rows[product_pk] = product
+
+        conn.execute(
+            """
+            INSERT INTO purchase_requests
+                (request_code, supplier, kind, note, created_by)
+            VALUES ('PENDING', ?, ?, ?, ?)
+            """,
+            (supplier, kind, note, actor),
+        )
+        request_id = conn.execute(
+            "SELECT last_insert_rowid() AS id"
+        ).fetchone()["id"]
+        request_code = f"PR-{date.today():%Y%m%d}-{request_id:05d}"
+        conn.execute(
+            "UPDATE purchase_requests SET request_code = ? WHERE id = ?",
+            (request_code, request_id),
+        )
+        conn.executemany(
+            """
+            INSERT INTO purchase_request_lines
+                (request_id, product_pk, product_generation, product_id,
+                 product_name, unit, quantity)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    request_id,
+                    product_pk,
+                    product_rows[product_pk]["generation"] or 1,
+                    product_rows[product_pk]["product_id"],
+                    product_rows[product_pk]["product_name"],
+                    product_rows[product_pk]["unit"] or "",
+                    quantity,
+                )
+                for product_pk, quantity in normalized
+            ],
+        )
+        conn.commit()
+        return request_id
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def update_purchase_request(request_id, supplier, note, quantities):
+    supplier = str(supplier or "").strip()
+    note = str(note or "").strip()
+    if not supplier or len(supplier) > 200:
+        raise ValueError("Supplier is required and must be 200 characters or fewer.")
+    if len(note) > 500:
+        raise ValueError("Request note must be 500 characters or fewer.")
+    if not isinstance(quantities, dict):
+        raise ValueError("Invalid purchase request quantities.")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        request = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id = ?", (request_id,)
+        ).fetchone()
+        if request is None:
+            raise ValueError("Purchase request not found.")
+        if request["status"] not in {"open", "partial"}:
+            raise ValueError("Only open purchase requests can be edited.")
+        linked_order = conn.execute(
+            """
+            SELECT 1 FROM purchase_orders
+            WHERE request_id = ? AND status != 'cancelled' LIMIT 1
+            """,
+            (request_id,),
+        ).fetchone()
+        if (
+            supplier.casefold() != request["supplier"].strip().casefold()
+            and linked_order
+        ):
+            raise ValueError("Cancel linked purchase orders before changing supplier.")
+        lines = conn.execute(
+            "SELECT * FROM purchase_request_lines WHERE request_id = ?",
+            (request_id,),
+        ).fetchall()
+        expected_ids = {str(line["id"]) for line in lines}
+        if set(map(str, quantities)) != expected_ids:
+            raise ValueError("The submitted quantities do not match this request.")
+        for line in lines:
+            raw_value = quantities.get(line["id"], quantities.get(str(line["id"])))
+            quantity = _validated_stock_number(
+                raw_value,
+                field_name="Requested quantity",
+                allow_zero=False,
+            )
+            ordered = conn.execute(
+                """
+                SELECT COALESCE(SUM(i.ordered_quantity), 0) AS quantity
+                FROM purchase_order_items i
+                JOIN purchase_orders p ON p.id = i.purchase_order_id
+                WHERE i.request_line_id = ? AND p.status != 'cancelled'
+                """,
+                (line["id"],),
+            ).fetchone()["quantity"]
+            if quantity + 1e-9 < float(ordered or 0):
+                raise ValueError(
+                    f"{line['product_id']} cannot be reduced below its "
+                    "quantity already ordered."
+                )
+            if request["kind"] == "demand":
+                current_need = {
+                    row["id"]: float(row["need"] or 0)
+                    for row in _demand_buy_list_rows(conn)
+                }.get(line["product_pk"], 0.0)
+                allowed = float(line["quantity"]) + current_need
+                if quantity > allowed + 1e-9:
+                    raise ValueError(
+                        f"Demand for {line['product_id']} changed; "
+                        f"no more than {allowed:g} can remain requested."
+                    )
+            conn.execute(
+                "UPDATE purchase_request_lines SET quantity = ? WHERE id = ?",
+                (quantity, line["id"]),
+            )
+        conn.execute(
+            "UPDATE purchase_requests SET supplier = ?, note = ? WHERE id = ?",
+            (supplier, note, request_id),
+        )
+        _refresh_purchase_request_status(conn, request_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def add_purchase_request_line(request_id, product_pk, quantity):
+    quantity = _validated_stock_number(
+        quantity, field_name="Requested quantity", allow_zero=False
+    )
+    if isinstance(product_pk, bool):
+        raise ValueError("Choose a valid product.")
+    try:
+        product_pk = int(product_pk)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a valid product.") from None
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        request = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id = ?", (request_id,)
+        ).fetchone()
+        if request is None or request["status"] not in {"open", "partial"}:
+            raise ValueError("This purchase request cannot be edited.")
+        product = conn.execute(
+            """
+            SELECT id, product_id, product_name, unit, generation
+            FROM products WHERE id = ?
+            """,
+            (product_pk,),
+        ).fetchone()
+        if product is None:
+            raise ValueError("Choose a valid product.")
+        if request["kind"] == "demand":
+            current_need = next(
+                (
+                    float(row["need"] or 0)
+                    for row in _demand_buy_list_rows(conn)
+                    if row["id"] == product_pk
+                ),
+                0.0,
+            )
+            if quantity > current_need + 1e-9:
+                raise ValueError(
+                    f"Demand for {product['product_id']} changed; "
+                    f"only {current_need:g} more can be requested."
+                )
+        existing = conn.execute(
+            """
+            SELECT * FROM purchase_request_lines
+            WHERE request_id = ? AND product_pk = ?
+            """,
+            (request_id, product_pk),
+        ).fetchone()
+        if existing:
+            next_quantity = float(existing["quantity"]) + quantity
+            ordered = conn.execute(
+                """
+                SELECT COALESCE(SUM(i.ordered_quantity), 0) AS quantity
+                FROM purchase_order_items i
+                JOIN purchase_orders p ON p.id = i.purchase_order_id
+                WHERE i.request_line_id = ? AND p.status != 'cancelled'
+                """,
+                (existing["id"],),
+            ).fetchone()["quantity"]
+            if next_quantity + 1e-9 < float(ordered or 0):
+                raise ValueError("The request line is already ordered.")
+            conn.execute(
+                "UPDATE purchase_request_lines SET quantity = ? WHERE id = ?",
+                (next_quantity, existing["id"]),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO purchase_request_lines
+                    (request_id, product_pk, product_generation, product_id,
+                     product_name, unit, quantity)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    request_id,
+                    product_pk,
+                    product["generation"] or 1,
+                    product["product_id"],
+                    product["product_name"],
+                    product["unit"] or "",
+                    quantity,
+                ),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def remove_purchase_request_line(request_id, line_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        request = conn.execute(
+            "SELECT status FROM purchase_requests WHERE id = ?", (request_id,)
+        ).fetchone()
+        if request is None or request["status"] not in {"open", "partial"}:
+            raise ValueError("This purchase request cannot be edited.")
+        line = conn.execute(
+            """
+            SELECT * FROM purchase_request_lines
+            WHERE id = ? AND request_id = ?
+            """,
+            (line_id, request_id),
+        ).fetchone()
+        if line is None:
+            raise ValueError("Purchase request line not found.")
+        linked = conn.execute(
+            """
+            SELECT 1 FROM purchase_order_items i
+            JOIN purchase_orders p ON p.id = i.purchase_order_id
+            WHERE i.request_line_id = ? AND p.status != 'cancelled' LIMIT 1
+            """,
+            (line_id,),
+        ).fetchone()
+        if linked:
+            raise ValueError("Cancel linked purchase orders before removing this line.")
+        conn.execute("DELETE FROM purchase_request_lines WHERE id = ?", (line_id,))
+        remaining = conn.execute(
+            "SELECT 1 FROM purchase_request_lines WHERE request_id = ? LIMIT 1",
+            (request_id,),
+        ).fetchone()
+        if not remaining:
+            raise ValueError("A purchase request must keep at least one line.")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def merge_purchase_requests(source_id, target_id):
+    if source_id == target_id:
+        raise ValueError("Choose a different request to merge into.")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        source = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id = ?", (source_id,)
+        ).fetchone()
+        target = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id = ?", (target_id,)
+        ).fetchone()
+        if source is None or target is None:
+            raise ValueError("Purchase request not found.")
+        if source["status"] not in {"open", "partial"} or target["status"] not in {
+            "open", "partial"
+        }:
+            raise ValueError("Only open purchase requests can be merged.")
+        if (
+            source["supplier"].strip().casefold()
+            != target["supplier"].strip().casefold()
+            or source["kind"] != target["kind"]
+        ):
+            raise ValueError(
+                "Requests can only be merged when supplier and type match."
+            )
+        linked = conn.execute(
+            """
+            SELECT 1 FROM purchase_orders
+            WHERE request_id IN (?, ?) AND status != 'cancelled' LIMIT 1
+            """,
+            (source_id, target_id),
+        ).fetchone()
+        if linked:
+            raise ValueError("Cancel linked purchase orders before merging requests.")
+        combined_note = target["note"] or ""
+        if source["note"]:
+            suffix = f"\nMerged from {source['request_code']}: {source['note']}"
+            combined_note = f"{combined_note}{suffix}".strip()
+        if len(combined_note) > 500:
+            raise ValueError("Shorten request notes before merging.")
+        for line in conn.execute(
+            "SELECT * FROM purchase_request_lines WHERE request_id = ?",
+            (source_id,),
+        ).fetchall():
+            target_line = conn.execute(
+                """
+                SELECT id FROM purchase_request_lines
+                WHERE request_id = ? AND product_pk = ?
+                """,
+                (target_id, line["product_pk"]),
+            ).fetchone()
+            if target_line:
+                conn.execute(
+                    """
+                    UPDATE purchase_request_lines SET quantity = quantity + ?
+                    WHERE id = ?
+                    """,
+                    (line["quantity"], target_line["id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE purchase_request_lines SET request_id = ? WHERE id = ?",
+                    (target_id, line["id"]),
+                )
+        conn.execute(
+            "UPDATE purchase_requests SET note = ? WHERE id = ?",
+            (combined_note, target_id),
+        )
+        conn.execute(
+            """
+            UPDATE purchase_requests
+            SET status = 'merged', merged_into_id = ?
+            WHERE id = ?
+            """,
+            (target_id, source_id),
+        )
+        _refresh_purchase_request_status(conn, target_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def cancel_purchase_request(request_id, reason, *, actor=""):
+    reason = str(reason or "").strip()
+    if not reason or len(reason) > 500:
+        raise ValueError("Enter a cancellation reason (500 characters or fewer).")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        request = conn.execute(
+            "SELECT status FROM purchase_requests WHERE id = ?", (request_id,)
+        ).fetchone()
+        if request is None or request["status"] not in {"open", "partial"}:
+            raise ValueError("Only open purchase requests can be cancelled.")
+        linked = conn.execute(
+            """
+            SELECT 1 FROM purchase_orders
+            WHERE request_id = ? AND status != 'cancelled' LIMIT 1
+            """,
+            (request_id,),
+        ).fetchone()
+        if linked:
+            raise ValueError(
+                "Cancel linked purchase orders before cancelling this request."
+            )
+        conn.execute(
+            """
+            UPDATE purchase_requests
+            SET status = 'cancelled', cancel_reason = ?, cancelled_by = ?
+            WHERE id = ?
+            """,
+            (reason, str(actor or "").strip()[:120], request_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def close_purchase_request(request_id, *, actor=""):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        request = conn.execute(
+            "SELECT status FROM purchase_requests WHERE id = ?", (request_id,)
+        ).fetchone()
+        if request is None or request["status"] not in {"open", "partial"}:
+            raise ValueError("Only open purchase requests can be closed.")
+        conn.execute(
+            """
+            UPDATE purchase_requests
+            SET status = 'closed', closed_by = ?, closed_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (str(actor or "").strip()[:120], request_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _refresh_purchase_request_status(conn, request_id):
+    request = conn.execute(
+        "SELECT status FROM purchase_requests WHERE id = ?", (request_id,)
+    ).fetchone()
+    if request is None or request["status"] not in {"open", "partial", "closed"}:
+        return
+    totals = conn.execute(
+        """
+        SELECT COALESCE(SUM(l.quantity), 0) AS requested,
+               COALESCE(SUM(COALESCE(receipts.received, 0)), 0) AS received
+        FROM purchase_request_lines l
+        LEFT JOIN (
+            SELECT i.request_line_id,
+                   SUM(i.received_quantity) AS received
+            FROM purchase_order_items i
+            JOIN purchase_orders p ON p.id = i.purchase_order_id
+            WHERE p.status != 'cancelled'
+              AND i.request_line_id IS NOT NULL
+            GROUP BY i.request_line_id
+        ) receipts ON receipts.request_line_id = l.id
+        WHERE l.request_id = ?
+        """,
+        (request_id,),
+    ).fetchone()
+    requested = float(totals["requested"] or 0)
+    received = float(totals["received"] or 0)
+    if request["status"] == "closed":
+        if requested > 0 and received >= requested - 1e-9:
+            conn.execute(
+                "UPDATE purchase_requests SET status = 'done' WHERE id = ?",
+                (request_id,),
+            )
+        return
+    next_status = (
+        "done" if requested > 0 and received >= requested - 1e-9
+        else "partial" if received > 1e-9
+        else "open"
+    )
+    conn.execute(
+        "UPDATE purchase_requests SET status = ? WHERE id = ?",
+        (next_status, request_id),
+    )
+
+
+def create_purchase_order_from_request(request_id, *, actor=""):
+    request = get_purchase_request(request_id)
+    if request is None or request["status"] not in {"open", "partial"}:
+        raise ValueError("This purchase request is no longer available for ordering.")
+    lines = []
+    for line in request["items"]:
+        quantity = float(line["available_to_order"] or 0)
+        if quantity <= 1e-9:
+            continue
+        if line["current_base_price"] is None:
+            raise ValueError(
+                f"{line['product_id']} is no longer available in the catalog."
+            )
+        lines.append(
+            {
+                "product_pk": line["product_pk"],
+                "quantity": quantity,
+                "unit_cost": line["current_base_price"],
+                "request_line_id": line["id"],
+            }
+        )
+    if not lines:
+        raise ValueError("All request quantities are already on a purchase order.")
+    return create_purchase_order(
+        request["supplier"],
+        lines,
+        note=f"Created from {request['request_code']}",
+        actor=actor,
+        request_id=request_id,
+    )
+
+
+def link_purchase_order_to_request(request_id, purchase_order_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        request = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id = ?", (request_id,)
+        ).fetchone()
+        order = conn.execute(
+            "SELECT * FROM purchase_orders WHERE id = ?", (purchase_order_id,)
+        ).fetchone()
+        if request is None or request["status"] not in {"open", "partial"}:
+            raise ValueError("This purchase request is no longer available.")
+        if order is None or order["status"] == "cancelled":
+            raise ValueError("Choose an active purchase order.")
+        if order["request_id"] not in (None, request_id):
+            raise ValueError("This purchase order is already linked to another request.")
+        if (
+            request["supplier"].strip().casefold()
+            != order["supplier"].strip().casefold()
+        ):
+            raise ValueError("The purchase order supplier does not match the request.")
+        order_lines = conn.execute(
+            """
+            SELECT * FROM purchase_order_items
+            WHERE purchase_order_id = ? ORDER BY id
+            """,
+            (purchase_order_id,),
+        ).fetchall()
+        if not order_lines:
+            raise ValueError("This purchase order has no lines to link.")
+        links = []
+        for order_line in order_lines:
+            request_line = conn.execute(
+                """
+                SELECT * FROM purchase_request_lines
+                WHERE request_id = ? AND product_pk = ?
+                """,
+                (request_id, order_line["product_pk"]),
+            ).fetchone()
+            if (
+                request_line is None
+                or request_line["product_generation"] != order_line["generation"]
+            ):
+                raise ValueError(
+                    f"{order_line['product_id']} is not a matching request line."
+                )
+            if order_line["request_line_id"] not in (None, request_line["id"]):
+                raise ValueError("A purchase order line is already linked elsewhere.")
+            ordered = conn.execute(
+                """
+                SELECT COALESCE(SUM(i.ordered_quantity), 0) AS quantity
+                FROM purchase_order_items i
+                JOIN purchase_orders p ON p.id = i.purchase_order_id
+                WHERE i.request_line_id = ? AND p.status != 'cancelled'
+                  AND i.purchase_order_id != ?
+                """,
+                (request_line["id"], purchase_order_id),
+            ).fetchone()["quantity"]
+            available = max(
+                0.0, float(request_line["quantity"]) - float(ordered or 0)
+            )
+            if float(order_line["ordered_quantity"]) > available + 1e-9:
+                raise ValueError(
+                    f"{order_line['product_id']} exceeds the remaining request quantity."
+                )
+            links.append((request_line["id"], order_line["id"]))
+        conn.execute(
+            "UPDATE purchase_orders SET request_id = ? WHERE id = ?",
+            (request_id, purchase_order_id),
+        )
+        conn.executemany(
+            "UPDATE purchase_order_items SET request_line_id = ? WHERE id = ?",
+            links,
+        )
+        _refresh_purchase_request_status(conn, request_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def _purchase_costing_values(extra_cost, extra_note, fx_currency, fx_amount, fx_rate):
     extra_cost = _validated_stock_number(
         extra_cost, field_name="Extra cost", allow_zero=True
@@ -5843,6 +7230,7 @@ def create_purchase_order(
     fx_currency="",
     fx_amount=None,
     fx_rate=None,
+    request_id=None,
 ):
     supplier = str(supplier or "").strip()
     invoice_number = str(invoice_number or "").strip()
@@ -5869,9 +7257,17 @@ def create_purchase_order(
         raise ValueError("Choose a valid purchase date.") from None
     if not isinstance(items, list) or not items:
         raise ValueError("Add at least one product to the purchase order.")
+    if request_id is not None:
+        if isinstance(request_id, bool):
+            raise ValueError("Choose a valid purchase request.")
+        try:
+            request_id = int(request_id)
+        except (TypeError, ValueError):
+            raise ValueError("Choose a valid purchase request.") from None
 
     normalized_items = []
     seen_products = set()
+    seen_request_lines = set()
     for item in items:
         if not isinstance(item, dict):
             raise ValueError("Invalid purchase order line.")
@@ -5891,13 +7287,47 @@ def create_purchase_order(
         unit_cost = _validated_stock_number(
             item.get("unit_cost", 0), field_name="Unit cost", allow_zero=True
         )
-        normalized_items.append((product_pk, quantity, unit_cost))
+        raw_request_line_id = item.get("request_line_id")
+        if raw_request_line_id in (None, ""):
+            request_line_id = None
+        else:
+            if isinstance(raw_request_line_id, bool):
+                raise ValueError("Choose a valid purchase request line.")
+            try:
+                request_line_id = int(raw_request_line_id)
+            except (TypeError, ValueError):
+                raise ValueError("Choose a valid purchase request line.") from None
+            if request_line_id in seen_request_lines:
+                raise ValueError("Each request line may appear only once.")
+            seen_request_lines.add(request_line_id)
+        if request_id is None and request_line_id is not None:
+            raise ValueError("A request line requires its purchase request.")
+        if request_id is not None and request_line_id is None:
+            raise ValueError("Every linked purchase line must come from the request.")
+        normalized_items.append(
+            (product_pk, quantity, unit_cost, request_line_id)
+        )
 
     conn = get_db_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
+        source_request = None
+        if request_id is not None:
+            source_request = conn.execute(
+                "SELECT * FROM purchase_requests WHERE id = ?",
+                (request_id,),
+            ).fetchone()
+            if (
+                source_request is None
+                or source_request["status"] not in {"open", "partial"}
+                or source_request["supplier"].strip().casefold()
+                != supplier.casefold()
+            ):
+                raise ValueError(
+                    "This purchase request is no longer available for ordering."
+                )
         product_rows = {}
-        for product_pk, _quantity, _unit_cost in normalized_items:
+        for product_pk, *_ in normalized_items:
             product = conn.execute(
                 """
                 SELECT id, product_id, product_name, unit, generation
@@ -5908,17 +7338,51 @@ def create_purchase_order(
             if product is None:
                 raise ValueError(f"Product {product_pk} was not found.")
             product_rows[product_pk] = product
+        if request_id is not None:
+            for product_pk, quantity, _, request_line_id in normalized_items:
+                request_line = conn.execute(
+                    """
+                    SELECT * FROM purchase_request_lines
+                    WHERE id = ? AND request_id = ?
+                    """,
+                    (request_line_id, request_id),
+                ).fetchone()
+                if (
+                    request_line is None
+                    or request_line["product_pk"] != product_pk
+                    or request_line["product_generation"]
+                    != product_rows[product_pk]["generation"]
+                ):
+                    raise ValueError("A purchase request line has changed.")
+                already_ordered = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(i.ordered_quantity), 0) AS quantity
+                    FROM purchase_order_items i
+                    JOIN purchase_orders p ON p.id = i.purchase_order_id
+                    WHERE i.request_line_id = ? AND p.status != 'cancelled'
+                    """,
+                    (request_line_id,),
+                ).fetchone()["quantity"]
+                available = max(
+                    0.0, float(request_line["quantity"]) - float(already_ordered)
+                )
+                if quantity > available + 1e-9:
+                    raise ValueError(
+                        f"Requested quantity for {request_line['product_id']} "
+                        f"has changed; {available:g} remains to order."
+                    )
 
         conn.execute(
             """
             INSERT INTO purchase_orders
                 (order_code, supplier, invoice_number, order_date, note,
-                 created_by, extra_cost, extra_note, fx_currency, fx_amount, fx_rate)
-            VALUES ('PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 created_by, extra_cost, extra_note, fx_currency, fx_amount, fx_rate,
+                 request_id)
+            VALUES ('PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 supplier, invoice_number, order_date, note, actor, extra_cost,
-                extra_note, fx_currency or None, fx_amount, fx_rate,
+                extra_note, fx_currency or None, fx_amount, fx_rate, request_id,
             ),
         )
         purchase_order_id = conn.execute(
@@ -5933,8 +7397,8 @@ def create_purchase_order(
             """
             INSERT INTO purchase_order_items
                 (purchase_order_id, product_pk, product_id, product_name, unit,
-                 generation, ordered_quantity, unit_cost)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 generation, ordered_quantity, unit_cost, request_line_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 (
@@ -5946,8 +7410,10 @@ def create_purchase_order(
                     product_rows[product_pk]["generation"] or 1,
                     quantity,
                     unit_cost,
+                    request_line_id,
                 )
-                for product_pk, quantity, unit_cost in normalized_items
+                for product_pk, quantity, unit_cost, request_line_id
+                in normalized_items
             ],
         )
         conn.commit()
@@ -6222,6 +7688,8 @@ def receive_purchase_order(purchase_order_id, quantities, *, actor=""):
             """,
             (next_status, next_status, purchase_order_id),
         )
+        if order["request_id"] is not None:
+            _refresh_purchase_request_status(conn, order["request_id"])
         conn.commit()
         return next_status
     except Exception:
@@ -6259,6 +7727,12 @@ def cancel_purchase_order(purchase_order_id):
             "UPDATE purchase_orders SET status = 'cancelled' WHERE id = ?",
             (purchase_order_id,),
         )
+        linked_request = conn.execute(
+            "SELECT request_id FROM purchase_orders WHERE id = ?",
+            (purchase_order_id,),
+        ).fetchone()
+        if linked_request and linked_request["request_id"] is not None:
+            _refresh_purchase_request_status(conn, linked_request["request_id"])
         conn.commit()
     except Exception:
         conn.rollback()

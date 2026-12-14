@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Money book{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div><h2 class="fw-bold mb-1">Money book</h2><p class="text-muted mb-0">Balances combine recorded payments, supplier settlements, expenses and manual movements.</p></div>
+    <a class="btn btn-outline-primary" href="{{ url_for('cashbook.cashbox_list') }}"><i class="bi bi-safe2"></i> Cashbox</a>
+</div>
+
+<form method="get" class="dashboard-card row g-3 align-items-end mb-4">
+    <div class="col-sm-8 col-lg-4"><label class="form-label" for="moneyDate">As of / activity date</label><input id="moneyDate" class="form-control" type="date" name="d" value="{{ day }}" required></div>
+    <div class="col-sm-4 col-lg-2"><button class="btn btn-primary w-100" type="submit">Apply</button></div>
+</form>
+
+<section class="ops-overview mb-4" aria-label="Account balances">
+    {% for key, label in [('cash','Cash'),('digital','Digital'),('bank','Bank'),('other','Other')] %}
+    <article class="ops-card"><div class="ops-card-icon"><i class="bi bi-wallet2"></i></div><div><span>{{ label }}</span><strong>{{ '{:,.2f}'.format(balances[key]) }} <em>Ks</em></strong><small>Opening {{ '{:,.2f}'.format(openings[key]) }} Ks</small></div></article>
+    {% endfor %}
+</section>
+
+{% if is_owner %}
+<section class="dashboard-card mb-4">
+    <h3 class="h6 fw-bold">Opening balances</h3>
+    <form method="post" action="{{ url_for('cashbook.money_opening_set') }}" class="row g-2 align-items-end">
+        {% for key, label in [('cash','Cash'),('digital','Digital'),('bank','Bank'),('other','Other')] %}
+        <div class="col-6 col-lg-2"><label class="form-label small" for="opening-{{ key }}">{{ label }} (Ks)</label><input id="opening-{{ key }}" class="form-control" type="number" step="0.01" name="opening_{{ key }}" value="{{ openings[key] }}" required></div>
+        {% endfor %}
+        <div class="col-12 col-lg-2"><button class="btn btn-outline-primary w-100" type="submit">Save openings</button></div>
+    </form>
+</section>
+{% endif %}
+
+<section class="dashboard-card mb-4">
+    <h3 class="h6 fw-bold">Record money movement</h3>
+    <form method="post" action="{{ url_for('cashbook.money_entry_add') }}" class="row g-3 align-items-end">
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="entryDate">Date</label><input id="entryDate" class="form-control" type="date" name="entry_date" value="{{ day }}" required></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="entryGroup">Account</label><select id="entryGroup" class="form-select" name="group_key"><option value="cash">Cash</option><option value="digital">Digital</option><option value="bank">Bank</option><option value="other">Other</option></select></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="entryDirection">Direction</label><select id="entryDirection" class="form-select" name="direction"><option value="in">Money in</option><option value="out">Money out</option></select></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="entryAmount">Amount (Ks)</label><input id="entryAmount" class="form-control" type="number" name="amount" min="0.01" step="0.01" required></div>
+        <div class="col-lg-3"><label class="form-label" for="entryNote">Note / category</label><input id="entryNote" class="form-control" name="note" maxlength="500"></div>
+        <div class="col-lg-1"><button class="btn btn-primary w-100" type="submit">Add</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <h3 class="h6 fw-bold mb-0">Movements · {{ day }}</h3>
+        <a href="{{ url_for('cashbook.cashbox_day', cash_date=day) }}">Open daily cashbox</a>
+    </div>
+    <div class="table-responsive">
+        <table class="table align-middle">
+            <thead><tr><th>Date</th><th>Account</th><th>Movement</th><th>Details</th><th>Recorded by</th><th class="text-end">Amount</th><th></th></tr></thead>
+            <tbody>
+            {% for line in lines %}
+            <tr>
+                <td>{{ line.date }}</td><td>{{ line.group|title }}</td>
+                <td>{{ 'In' if line.direction == 'in' else 'Out' }}</td>
+                <td>{{ line.label }}</td><td>{{ line.actor or '—' }}</td>
+                <td class="text-end">{{ '{:,.2f}'.format(line.amount) }} Ks</td>
+                <td class="text-end">
+                    {% if line.source == 'manual' %}
+                    <form method="post" action="{{ url_for('cashbook.money_entry_delete', entry_id=line.source_id) }}" onsubmit="return confirm('Remove this money movement?');">
+                        <button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove entry"><i class="bi bi-trash"></i></button>
+                    </form>
+                    {% endif %}
+                </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="7" class="text-center text-muted py-4">No movements recorded for this date.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

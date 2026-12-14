@@ -85,6 +85,8 @@
             {% endif %}
             {% if staff_can('finance.manage') %}
             <a class="{% if request.endpoint == 'admin_finance' %}active{% endif %}" href="{{ url_for('admin_finance') }}"><i class="bi bi-cash-coin"></i><span>Finance</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('cashbook.money_') %}active{% endif %}" href="{{ url_for('cashbook.money_page') }}"><i class="bi bi-journal-text"></i><span>Money book</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('cashbook.cashbox_') %}active{% endif %}" href="{{ url_for('cashbook.cashbox_list') }}"><i class="bi bi-safe2"></i><span>Daily cashbox</span></a>
             {% endif %}
             {% if staff_can('inventory.manage') %}
             <a class="{% if request.endpoint == 'admin_inventory' %}active{% endif %}" href="{{ url_for('admin_inventory') }}"><i class="bi bi-boxes"></i><span>Inventory</span></a>
@@ -94,6 +96,9 @@
             {% endif %}
             {% if staff_can('purchases.manage') %}
             <a class="{% if request.endpoint in ('admin_purchases', 'admin_purchase_order_new', 'admin_purchase_order_detail', 'admin_purchase_order_receive', 'admin_purchase_order_cancel') %}active{% endif %}" href="{{ url_for('admin_purchases') }}"><i class="bi bi-truck"></i><span>Purchasing</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint in ('admin_buy_list', 'admin_purchase_request_from_demand') %}active{% endif %}" href="{{ url_for('admin_buy_list') }}"><i class="bi bi-cart-check"></i><span>Demand buy list</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('admin_purchase_request') %}active{% endif %}" href="{{ url_for('admin_purchase_requests') }}"><i class="bi bi-clipboard2-check"></i><span>Supplier requests</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint == 'admin_buy_flow' %}active{% endif %}" href="{{ url_for('admin_buy_flow') }}"><i class="bi bi-diagram-3"></i><span>Buy flow</span></a>
             {% endif %}
             {% if staff_can('settlements.manage') %}
             <a class="{% if request.endpoint and request.endpoint.startswith('admin_supplier_settlement') or request.endpoint == 'admin_settlements' %}active{% endif %}" href="{{ url_for('admin_settlements') }}"><i class="bi bi-cash-stack"></i><span>Settlements</span></a>
@@ -203,9 +208,9 @@ src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.j
 
 <script src="{{ url_for('static', filename='js/catalog-state.js') }}"></script>
 <script src="{{ url_for('static', filename='js/catalog-filters.js') }}"></script>
-<script src="{{ url_for('static', filename='js/price-badges.js') }}"></script>
+<script src="{{ url_for('static', filename='js/price-badges.js', v='2') }}"></script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
-<script src="{{ url_for('static', filename='js/offline-orders.js', v='1') }}"></script>
+<script src="{{ url_for('static', filename='js/offline-orders.js', v='2') }}"></script>
 <script src="{{ url_for('static', filename='js/language.js', v='1') }}"></script>
 
 {% block extra_js %}{% endblock %}

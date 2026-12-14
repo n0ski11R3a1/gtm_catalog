@@ -136,6 +136,45 @@ def test_mobile_order_sync_preserves_snapshot_price_and_is_idempotent(mobile_cli
     assert order_count == 1
 
 
+def test_mobile_order_sync_preserves_tier_and_discounts(mobile_client):
+    token = _login(mobile_client)
+    auth = {"Authorization": f"Bearer {token}"}
+    catalog = mobile_client.get("/api/mobile/catalog", headers=auth).get_json()
+    product = catalog["products"][0]
+    client_order_id = str(uuid.uuid4())
+
+    response = mobile_client.post(
+        "/api/mobile/sync",
+        headers=auth,
+        json={
+            "orders": [{
+                "client_order_id": client_order_id,
+                "catalog_snapshot_id": catalog["snapshot_id"],
+                "outlet_name": "Tiered Offline Outlet",
+                "collected_at": datetime.now(timezone.utc).isoformat(),
+                "items": [{
+                    "product_pk": product["id"],
+                    "quantity": 2,
+                    "tier": "wholesale",
+                    "discount": 5,
+                    "unit_price": 1,
+                }],
+                "invoice_discount": 10,
+            }],
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.get_json()["results"][0]
+    assert result["ok"] is True
+    assert result["total_due"] == 145
+    order, items = db.get_order(result["order_id"])
+    assert order["invoice_discount"] == 10
+    assert items[0]["selected_tier"] == "wholesale"
+    assert items[0]["unit_price"] == 80
+    assert items[0]["line_discount"] == 5
+
+
 def test_disabling_rep_revokes_mobile_token(mobile_client):
     token = _login(mobile_client)
     rep = db.get_mobile_rep_by_username("offline.rep")

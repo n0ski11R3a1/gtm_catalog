@@ -7,6 +7,9 @@
         <p class="text-muted mb-0">Track supplier orders and receive stock into the inventory ledger.</p>
     </div>
     <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_buy_list') }}" class="btn btn-outline-primary"><i class="bi bi-cart-check"></i> Buy list</a>
+        <a href="{{ url_for('admin_purchase_requests') }}" class="btn btn-outline-primary"><i class="bi bi-clipboard2-check"></i> Requests</a>
+        <a href="{{ url_for('admin_buy_flow') }}" class="btn btn-outline-primary"><i class="bi bi-diagram-3"></i> Buy flow</a>
         <a href="{{ url_for('admin_inventory') }}" class="btn btn-outline-primary"><i class="bi bi-boxes"></i> Inventory</a>
         <a href="{{ url_for('admin_purchase_order_new') }}" class="btn btn-primary"><i class="bi bi-plus-lg"></i> New purchase order</a>
     </div>

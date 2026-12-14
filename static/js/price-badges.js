@@ -19,7 +19,7 @@ function formatTimeAgo(ts) {
     return weeks + (weeks === 1 ? ' week' : ' weeks') + ' ago';
 }
 
-(function colorPriceChangeMarkers() {
+function colorPriceChangeMarkers() {
     const badges = document.querySelectorAll('.price-change-badge');
     if (!badges.length) return;
 
@@ -62,7 +62,8 @@ function formatTimeAgo(ts) {
             }
         }
     });
-})();
+}
 
 window.formatTimeAgo = formatTimeAgo;
 window.colorPriceChangeMarkers = colorPriceChangeMarkers;
+colorPriceChangeMarkers();

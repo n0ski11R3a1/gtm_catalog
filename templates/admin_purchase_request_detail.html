@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}{{ purchase_request.request_code }}{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-start flex-wrap gap-2 mb-4">
+    <div>
+        <div class="d-flex align-items-center flex-wrap gap-2">
+            <h2 class="fw-bold mb-0">{{ purchase_request.request_code }}</h2>
+            <span class="badge {{ 'text-bg-info' if purchase_request.kind == 'demand' else 'text-bg-warning' }}">{{ purchase_request.kind|title }}</span>
+            <span class="badge {% if purchase_request.status == 'done' %}text-bg-success{% elif purchase_request.status in ('cancelled', 'closed', 'merged') %}text-bg-secondary{% elif purchase_request.status == 'partial' %}text-bg-warning{% else %}text-bg-primary{% endif %}">{{ purchase_request.status|title }}</span>
+        </div>
+        <p class="text-muted mb-0 mt-1">{{ purchase_request.supplier }} · Created {{ purchase_request.created_at[:16] if purchase_request.created_at else '—' }} · {{ purchase_request.created_by or '—' }}</p>
+        {% if purchase_request.note %}<p class="mb-0 mt-2">{{ purchase_request.note }}</p>{% endif %}
+        {% if purchase_request.cancel_reason %}<p class="text-danger mb-0 mt-2">Cancelled: {{ purchase_request.cancel_reason }}</p>{% endif %}
+        {% if purchase_request.status == 'merged' %}<p class="text-muted mb-0 mt-2">Merged into request #{{ purchase_request.merged_into_id }}.</p>{% endif %}
+    </div>
+    <div class="d-flex gap-2">
+        <a class="btn btn-outline-secondary" href="{{ url_for('admin_purchase_requests') }}"><i class="bi bi-arrow-left"></i> Requests</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_buy_flow') }}"><i class="bi bi-diagram-3"></i> Buy flow</a>
+    </div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <div>
+            <h3 class="h5 fw-bold mb-1">Requested items</h3>
+            <p class="text-muted small mb-0">Received quantities are counted from linked purchase orders; inventory changes only when those orders are received.</p>
+        </div>
+        {% if purchase_request.status in ('open', 'partial') and purchase_request['items']|selectattr('available_to_order', 'gt', 0)|list %}
+        <form method="post" action="{{ url_for('admin_purchase_request_create_order', request_id=purchase_request.id) }}">
+            <button class="btn btn-primary" type="submit"><i class="bi bi-file-earmark-plus"></i> Create PO for un-ordered quantities</button>
+        </form>
+        {% endif %}
+    </div>
+    {% if purchase_request.status in ('open', 'partial') %}
+    <form method="post" action="{{ url_for('admin_purchase_request_update', request_id=purchase_request.id) }}">
+    {% endif %}
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Product</th><th class="text-end">Requested</th><th class="text-end">Ordered on POs</th><th class="text-end">Received</th><th class="text-end">Remaining</th><th>Linked purchase orders</th>{% if purchase_request.status in ('open', 'partial') %}<th></th>{% endif %}</tr></thead>
+            <tbody>
+            {% for line in purchase_request['items'] %}
+            <tr>
+                <td><span class="fw-semibold">{{ line.product_name }}</span><small class="d-block text-muted">{{ line.product_id }} · {{ line.unit or 'unit' }}</small></td>
+                <td class="text-end">{% if purchase_request.status in ('open', 'partial') %}<input class="form-control form-control-sm text-end ms-auto" style="max-width: 100px" name="quantity_{{ line.id }}" type="number" min="{{ line.ordered_quantity or 0.000001 }}" step="any" value="{{ '%g'|format(line.quantity) }}">{% else %}{{ '%g'|format(line.quantity) }}{% endif %}</td>
+                <td class="text-end">{{ '%g'|format(line.ordered_quantity) }}</td>
+                <td class="text-end">{{ '%g'|format(line.received_quantity) }}</td>
+                <td class="text-end">{{ '%g'|format(line.remaining_quantity) }}</td>
+                <td>
+                    {% if line.purchase_order_ids %}
+                    {% for raw_id in line.purchase_order_ids.split(',') %}
+                        {% set po = purchase_order_by_id.get(raw_id|int) %}
+                        {% if po %}<a class="badge text-bg-light border text-decoration-none me-1" href="{{ url_for('admin_purchase_order_detail', purchase_order_id=po.id) }}">{{ po.order_code }} · {{ po.status|title }}</a>{% if po.status in ('open', 'partial') %}<a class="btn btn-sm btn-outline-primary me-1" href="{{ url_for('admin_purchase_request_receive', request_id=purchase_request.id, purchase_order_id=po.id) }}">Receive</a>{% endif %}{% endif %}
+                    {% endfor %}
+                    {% else %}<span class="text-muted">Not ordered</span>{% endif %}
+                </td>
+                {% if purchase_request.status in ('open', 'partial') %}
+                <td class="text-end">
+                    {% if line.ordered_quantity <= 0 %}
+                    <button class="btn btn-sm btn-outline-danger" type="submit" form="remove-line-{{ line.id }}" aria-label="Remove {{ line.product_name }}"><i class="bi bi-trash"></i></button>
+                    {% endif %}
+                </td>
+                {% endif %}
+            </tr>
+            {% endfor %}
+            {% if not purchase_request['items'] %}<tr><td colspan="7" class="text-center text-muted py-4">This request has no remaining lines.</td></tr>{% endif %}
+            </tbody>
+        </table>
+    </div>
+    {% if purchase_request.status in ('open', 'partial') %}
+        <div class="row g-2 align-items-end mt-2">
+            <div class="col-md-4"><label class="form-label" for="editSupplier">Supplier</label><input class="form-control" id="editSupplier" name="supplier" value="{{ purchase_request.supplier }}" maxlength="200"></div>
+            <div class="col-md-5"><label class="form-label" for="editNote">Note</label><input class="form-control" id="editNote" name="note" value="{{ purchase_request.note }}" maxlength="500"></div>
+            <div class="col-md-3"><button class="btn btn-outline-primary w-100" type="submit">Save request edits</button></div>
+        </div>
+    </form>
+    {% endif %}
+
+    {% if purchase_request.status in ('open', 'partial') %}
+    {% for line in purchase_request['items'] %}
+    {% if line.ordered_quantity <= 0 %}
+    <form id="remove-line-{{ line.id }}" method="post" action="{{ url_for('admin_purchase_request_remove_line', request_id=purchase_request.id, line_id=line.id) }}"></form>
+    {% endif %}
+    {% endfor %}
+    <hr>
+    <form method="post" action="{{ url_for('admin_purchase_request_add_line', request_id=purchase_request.id) }}" class="row g-2 align-items-end">
+        <div class="col-lg-6"><label class="form-label" for="addProduct">Add product</label><select class="form-select" name="product_pk" id="addProduct" required><option value="">Choose product</option>{% for product in products %}<option value="{{ product.id }}">{{ product.product_id }} — {{ product.product_name }}</option>{% endfor %}</select></div>
+        <div class="col-sm-5 col-lg-3"><label class="form-label" for="addQuantity">Quantity</label><input class="form-control" id="addQuantity" name="quantity" type="number" min="0.000001" step="any" required></div>
+        <div class="col-sm-7 col-lg-3"><button class="btn btn-outline-primary w-100" type="submit">Add line</button></div>
+    </form>
+    {% endif %}
+</section>
+
+{% if purchase_request.status in ('open', 'partial') %}
+<div class="row g-3">
+    <div class="col-xl-6">
+        <section class="dashboard-card h-100">
+            <h3 class="h5 fw-bold">Connect an existing purchase order</h3>
+            <p class="text-muted small">The supplier and product lines must match; linked receipts will update this request.</p>
+            <form method="post" action="{{ url_for('admin_purchase_request_link_order', request_id=purchase_request.id) }}" class="d-flex gap-2">
+                <select class="form-select" name="purchase_order_id" required>
+                    <option value="">Choose matching purchase order</option>
+                    {% for order in purchase_orders if order.request_id is none %}
+                    <option value="{{ order.id }}">{{ order.order_code }} · {{ order.order_date }} · {{ order.status|title }} · {{ order.supplier }}</option>
+                    {% endfor %}
+                </select>
+                <button class="btn btn-outline-primary" type="submit">Link</button>
+            </form>
+        </section>
+    </div>
+    <div class="col-xl-6">
+        <section class="dashboard-card h-100">
+            <h3 class="h5 fw-bold">Merge request</h3>
+            <p class="text-muted small">Only same-supplier, same-type requests with no active purchase orders can be merged.</p>
+            <form method="post" action="{{ url_for('admin_purchase_request_merge', request_id=purchase_request.id) }}" class="d-flex gap-2">
+                <select class="form-select" name="target_id" required>
+                    <option value="">Merge into request</option>
+                    {% for other in other_requests if other.id != purchase_request.id and other.status in ('open', 'partial') and other.supplier|lower == purchase_request.supplier|lower %}
+                    <option value="{{ other.id }}">{{ other.request_code }} · {{ other.supplier }} · {{ other.status|title }}</option>
+                    {% endfor %}
+                </select>
+                <button class="btn btn-outline-primary" type="submit">Merge</button>
+            </form>
+        </section>
+    </div>
+</div>
+
+<div class="d-flex flex-wrap gap-3 mt-3">
+    <form method="post" action="{{ url_for('admin_purchase_request_close', request_id=purchase_request.id) }}" onsubmit="return confirm('Close this request? Existing purchase orders remain receivable.');">
+        <button class="btn btn-outline-secondary" type="submit"><i class="bi bi-check2-circle"></i> Close request</button>
+    </form>
+    <form method="post" action="{{ url_for('admin_purchase_request_cancel', request_id=purchase_request.id) }}" class="d-flex gap-2" onsubmit="return confirm('Cancel this request?');">
+        <input class="form-control" name="reason" maxlength="500" required placeholder="Cancellation reason">
+        <button class="btn btn-outline-danger text-nowrap" type="submit"><i class="bi bi-x-circle"></i> Cancel request</button>
+    </form>
+</div>
+{% endif %}
+{% endblock %}

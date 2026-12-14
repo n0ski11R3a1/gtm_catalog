@@ -219,6 +219,15 @@ reference data, not the live catalog DB.
   same transaction as purchase-line/status changes. Over-receipt and
   product-generation mismatch are rejected. An order with received
   quantities cannot be cancelled.
+- Demand buy planning now subtracts allocated stock and open supplier
+  requests from outstanding new customer-order demand, with shared pack
+  stock allocated once. Demand quantities are checked again within a write
+  transaction; direct requests remain distinct from demand-driven requests.
+- Supplier requests can be created, edited, merged when supplier/type match,
+  closed, or cancelled under lifecycle checks. They can create a purchase
+  order using server-side product costs or link a matching existing order;
+  receipt continues through the purchase-order workflow and updates linked
+  request progress atomically.
 - A supplier settlement can be prepared only after a purchase order is
   fully received and finance-checked. Its payable uses received quantity
   × Actual Base, less supplier-return value, plus a signed adjustment;
@@ -412,6 +421,11 @@ per-item results; a batch can contain successful and failed records.
 | GET/POST | `/admin/purchases/new` | Create supplier PO. |
 | GET | `/admin/purchases/<int:purchase_order_id>` | Purchase details/receiving. |
 | POST | `/admin/purchases/<int:purchase_order_id>/receive`, `/cancel` | Receive quantities or cancel eligible PO. |
+| GET | `/admin/buy-list` | Show open-order demand net of allocated stock and open supplier requests. |
+| GET/POST | `/admin/purchase-requests`, `/admin/purchase-requests/new` | Browse and create demand/direct supplier requests. |
+| GET/POST | `/admin/purchase-requests/<int:request_id>` and request update/line/merge/close/cancel actions | Manage request lifecycle and connect lines to purchase orders. |
+| GET | `/admin/purchase-requests/<int:request_id>/receive/<int:purchase_order_id>` | Open the existing PO receipt form after checking the request link. |
+| GET | `/admin/buy-flow` | Follow linked request quantities through existing PO receiving and finance checks. |
 | POST | `/admin/purchases/<int:purchase_order_id>/settlement` | Prepare a settlement for a fully received and checked purchase. |
 | GET | `/admin/settlements` | Eligible purchases and settlement history. |
 | GET | `/admin/settlements/<int:settlement_id>` | Settlement detail and figures. |

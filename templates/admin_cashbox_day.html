@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Cashbox · {{ day }}{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div><h2 class="fw-bold mb-1">Cashbox · {{ day }}</h2><p class="text-muted mb-0">Cash movements lock when counted; closure requires a second staff member.</p></div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('cashbook.cashbox_list', m=day[:7]) }}"><i class="bi bi-arrow-left"></i> Cashbox month</a>
+</div>
+
+{% if figures.changed_after_close %}
+<div class="alert alert-warning">The source ledgers changed after this day was closed. The saved close is unchanged; review the new source records and post any correction on an open day.</div>
+{% endif %}
+
+<section class="ops-overview mb-4" aria-label="Cashbox totals">
+    <article class="ops-card"><div class="ops-card-icon"><i class="bi bi-box-arrow-in-down"></i></div><div><span>Opening</span><strong>{% if figures.opening is not none %}{{ '{:,.2f}'.format(figures.opening) }} <em>Ks</em>{% else %}Not set{% endif %}</strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-arrow-down-left"></i></div><div><span>Cash in</span><strong>{{ '{:,.2f}'.format(figures.incoming) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-arrow-up-right"></i></div><div><span>Cash out</span><strong>{{ '{:,.2f}'.format(figures.outgoing) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-calculator"></i></div><div><span>Book closing</span><strong>{% if figures.book is not none %}{{ '{:,.2f}'.format(figures.book) }} <em>Ks</em>{% else %}Opening needed{% endif %}</strong></div></article>
+</section>
+
+<section class="dashboard-card mb-4">
+    <div class="d-flex justify-content-between flex-wrap gap-2">
+        <div><strong>Status:</strong> {{ row.status|title }}{% if row.counted_by %}<div class="text-muted small">Counted by {{ row.counted_by }}{% if row.verified_by %} · verified by {{ row.verified_by }}{% endif %}</div>{% endif %}</div>
+        {% if row.counted is not none %}<div><strong>Counted:</strong> {{ '{:,.2f}'.format(row.counted) }} Ks · <strong>Difference:</strong> {{ '{:,.2f}'.format(row.difference or 0) }} Ks</div>{% endif %}
+    </div>
+</section>
+
+{% if figures.opening is none and row.status == 'open' %}
+<section class="dashboard-card mb-4">
+    <h3 class="h6 fw-bold">Set first opening cash</h3>
+    <p class="small text-muted">The first cashbox day needs an opening amount. Later days carry forward the previous counted closing.</p>
+    <form method="post" action="{{ url_for('cashbook.cashbox_opening_set', cash_date=day) }}" class="row g-2 align-items-end">
+        <div class="col-sm-4 col-lg-3"><label class="form-label" for="openingAmount">Opening cash (Ks)</label><input id="openingAmount" class="form-control" type="number" name="amount" min="0" step="0.01"></div>
+        <div class="col-12"><details><summary>Count by denomination (optional)</summary><div class="row g-2 mt-1">
+            {% for value in denominations %}<div class="col-4 col-sm-2"><label class="form-label small" for="opening-{{ value }}">{{ value }} Ks</label><input id="opening-{{ value }}" class="form-control" type="number" name="denom_{{ value }}" min="0" step="1"></div>{% endfor %}
+        </div></details></div>
+        <div class="col-12"><button class="btn btn-primary" type="submit">Save opening</button></div>
+    </form>
+</section>
+{% elif previous %}
+<p class="text-muted small mb-3">Opening cash carried forward from {{ previous.cash_date }}’s verified closing.</p>
+{% endif %}
+
+<section class="dashboard-card mb-4">
+    <h3 class="h6 fw-bold">Recorded cash movements</h3>
+    <p class="small text-muted">Cash payments, expenses, supplier settlements and cash ledger movements are included in the running total.</p>
+    <div class="table-responsive"><table class="table table-sm align-middle">
+        <thead><tr><th>Movement</th><th>Source</th><th>Recorded by</th><th class="text-end">Amount</th><th></th></tr></thead>
+        <tbody>
+        {% for line in auto_lines %}
+        <tr>
+            <td>{{ 'In' if line.direction == 'in' else 'Out' }}</td><td>{{ line.label }}</td><td>{{ line.actor or '—' }}</td>
+            <td class="text-end">{{ '{:,.2f}'.format(line.amount) }} Ks</td>
+            <td class="text-end">{% if row.status == 'open' and line.source == 'manual' %}<form method="post" action="{{ url_for('cashbook.money_entry_delete', entry_id=line.source_id) }}" onsubmit="return confirm('Remove this cash movement?');"><button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove cash movement"><i class="bi bi-trash"></i></button></form>{% endif %}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="text-center text-muted py-3">No cash movements for this day.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h6 fw-bold">Manual cashbox entries</h3>
+    <div class="table-responsive"><table class="table table-sm align-middle">
+        <thead><tr><th>Type</th><th>Direction</th><th>Destination</th><th>Note</th><th class="text-end">Amount</th><th></th></tr></thead>
+        <tbody>
+        {% for entry in entries %}
+        <tr>
+            <td>{{ entry.kind|title }}</td><td>{{ 'In' if entry.direction == 'in' else 'Out' }}</td>
+            <td>{{ entry.destination or '—' }}</td><td>{{ entry.note or '—' }}</td>
+            <td class="text-end">{{ '{:,.2f}'.format(entry.amount) }} Ks</td>
+            <td class="text-end">{% if row.status == 'open' %}<form method="post" action="{{ url_for('cashbook.cashbox_entry_delete', entry_id=entry.id) }}" onsubmit="return confirm('Remove this entry?');"><button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove cashbox entry"><i class="bi bi-trash"></i></button></form>{% endif %}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted py-3">No manual entries.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% if row.status == 'open' %}
+    <form method="post" action="{{ url_for('cashbook.cashbox_entry_add', cash_date=day) }}" class="row g-2 align-items-end border-top pt-3">
+        <div class="col-sm-4 col-lg-2"><label class="form-label" for="entryKind">Entry type</label><select class="form-select" name="kind" id="entryKind"><option value="manual">Manual in/out</option><option value="topup">Transfer cash to digital/bank</option><option value="adjust">Adjustment</option></select></div>
+        <div class="col-sm-4 col-lg-2"><label class="form-label" for="entryDirection">Direction</label><select class="form-select" name="direction" id="entryDirection"><option value="in">Cash in</option><option value="out">Cash out</option></select></div>
+        <div class="col-sm-4 col-lg-2"><label class="form-label" for="entryDestination">Transfer destination</label><select class="form-select" name="destination" id="entryDestination"><option value="digital">Digital</option><option value="bank">Bank</option></select></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="entryAmount">Amount (Ks)</label><input id="entryAmount" class="form-control" type="number" name="amount" min="0.01" step="0.01" required></div>
+        <div class="col-sm-6 col-lg-3"><label class="form-label" for="entryNote">Note</label><input id="entryNote" class="form-control" name="note" maxlength="500"></div>
+        <div class="col-12"><details><summary>Count denominations (optional)</summary><div class="row g-2 mt-1">
+            {% for value in denominations %}<div class="col-4 col-sm-2"><label class="form-label small" for="entry-{{ value }}">{{ value }} Ks</label><input id="entry-{{ value }}" class="form-control" type="number" name="entry_denom_{{ value }}" min="0" step="1"></div>{% endfor %}
+        </div></details></div>
+        <div class="col-12"><button class="btn btn-primary" type="submit">Add cash movement</button></div>
+    </form>
+    {% endif %}
+</section>
+
+{% if row.status != 'closed' and figures.book is not none %}
+<section class="dashboard-card mb-4">
+    <h3 class="h6 fw-bold">Count cash</h3>
+    <form method="post" action="{{ url_for('cashbook.cashbox_count', cash_date=day) }}" class="row g-2 align-items-end">
+        <div class="col-sm-5 col-lg-3"><label class="form-label" for="countAmount">Counted cash (Ks)</label><input id="countAmount" class="form-control" type="number" name="amount" min="0" step="0.01"></div>
+        <div class="col-sm-7 col-lg-5"><label class="form-label" for="differenceReason">Difference reason (required if variance &gt; 0.50 Ks)</label><input id="differenceReason" class="form-control" name="difference_reason" maxlength="500"></div>
+        <div class="col-12"><details><summary>Count by denomination (optional)</summary><div class="row g-2 mt-1">
+            {% for value in denominations %}<div class="col-4 col-sm-2"><label class="form-label small" for="count-{{ value }}">{{ value }} Ks</label><input id="count-{{ value }}" class="form-control" type="number" name="count_denom_{{ value }}" min="0" step="1"></div>{% endfor %}
+        </div></details></div>
+        <div class="col-12"><button class="btn btn-outline-primary" type="submit">Save cash count</button></div>
+    </form>
+</section>
+{% endif %}
+
+{% if row.status == 'counted' and can_verify %}
+<section class="dashboard-card border-warning">
+    <h3 class="h6 fw-bold">Verify and close</h3>
+    <p class="text-muted">The verifier must be a different staff member from {{ row.counted_by }}.</p>
+    <form method="post" action="{{ url_for('cashbook.cashbox_verify', cash_date=day) }}" onsubmit="return confirm('Close this cashbox day? Its closing figures will be frozen.');"><button class="btn btn-success" type="submit">Verify and close day</button></form>
+</section>
+{% endif %}
+{% endblock %}

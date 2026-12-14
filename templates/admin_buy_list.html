@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Demand buy list{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Demand buy list</h2>
+        <p class="text-muted mb-0">Open customer orders minus allocated stock and open supplier requests. Suggested quantities are recalculated when submitted.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_purchase_requests') }}" class="btn btn-outline-primary"><i class="bi bi-clipboard2-check"></i> Requests</a>
+        <a href="{{ url_for('admin_buy_flow') }}" class="btn btn-outline-primary"><i class="bi bi-diagram-3"></i> Buy flow</a>
+    </div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <form method="get" class="row g-2 align-items-end">
+        <div class="col-sm-5 col-lg-3">
+            <label class="form-label" for="demandDay">Order date</label>
+            <input class="form-control" id="demandDay" type="date" name="day" value="{{ day }}">
+        </div>
+        <div class="col-auto"><button class="btn btn-outline-primary" type="submit">Filter</button></div>
+        {% if day %}<div class="col-auto"><a class="btn btn-link" href="{{ url_for('admin_buy_list') }}">All open orders</a></div>{% endif %}
+    </form>
+</section>
+
+{% for supplier, rows in groups.items() %}
+<form method="post" action="{{ url_for('admin_purchase_request_from_demand') }}" class="dashboard-card mb-4">
+    <input type="hidden" name="day" value="{{ day }}">
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+        <div>
+            <h3 class="h5 fw-bold mb-1"><i class="bi bi-truck"></i> {{ supplier }}</h3>
+            <p class="text-muted small mb-0">Demand request lines use the suggested units below; submitted demand is checked against current stock and requests.</p>
+        </div>
+        <div class="d-flex gap-2 align-items-center">
+            <input class="form-control form-control-sm" name="supplier" value="{{ '' if supplier == 'Unknown' else supplier }}" placeholder="Supplier name" maxlength="200" required>
+            <input class="form-control form-control-sm" name="note" placeholder="Optional note" maxlength="500">
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th></th><th>Product</th><th class="text-end">Open demand</th><th class="text-end">Stock allocated</th><th class="text-end">Requested / inbound</th><th class="text-end">Suggested to buy</th></tr></thead>
+            <tbody>
+            {% for row in rows %}
+            <tr>
+                <td>{% if row.need > 0 %}<input class="form-check-input" type="checkbox" name="product_pk" value="{{ row.id }}" checked aria-label="Select {{ row.product_name }}">{% endif %}</td>
+                <td><span class="fw-semibold">{{ row.product_name }}</span><small class="d-block text-muted">{{ row.product_id }} · {{ row.unit or 'unit' }}</small></td>
+                <td class="text-end">{{ '%g'|format(row.demand) }}</td>
+                <td class="text-end">{{ '%g'|format(row.stock) }}</td>
+                <td class="text-end">{{ '%g'|format(row.on_order) }}</td>
+                <td class="text-end">
+                    {% if row.need > 0 %}
+                    <input class="form-control form-control-sm text-end ms-auto" style="max-width: 120px" name="quantity_{{ row.id }}" type="number" min="0.000001" step="any" value="{{ '%g'|format(row.need) }}" aria-label="Quantity for {{ row.product_name }}">
+                    {% else %}<span class="text-success"><i class="bi bi-check-circle"></i> Covered</span>{% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if rows|selectattr('need', 'gt', 0)|list %}
+    <div class="d-flex justify-content-end mt-3"><button class="btn btn-primary" type="submit"><i class="bi bi-clipboard-plus"></i> Create demand request</button></div>
+    {% else %}
+    <p class="text-muted mb-0 mt-3">No uncovered demand for this supplier.</p>
+    {% endif %}
+</form>
+{% else %}
+<section class="dashboard-card text-center text-muted py-5">
+    <i class="bi bi-check2-circle fs-2 d-block mb-2"></i>
+    No open customer demand is waiting for stock.
+</section>
+{% endfor %}
+{% endblock %}

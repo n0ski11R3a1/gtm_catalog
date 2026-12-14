@@ -9,6 +9,13 @@
     <a href="{{ url_for('admin_purchases') }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Purchasing</a>
 </div>
 
+{% if purchase_request %}
+<div class="alert alert-primary d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <span><i class="bi bi-link-45deg"></i> Linked to supplier request <strong>{{ purchase_request.request_code }}</strong> · {{ '%g'|format(purchase_request.received_quantity) }} / {{ '%g'|format(purchase_request.requested_quantity) }} received.</span>
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_purchase_request_detail', request_id=purchase_request.id) }}">Open request flow</a>
+</div>
+{% endif %}
+
 {% if settlement_id %}
 <div class="alert alert-info d-flex justify-content-between align-items-center flex-wrap gap-2">
     <span>A supplier settlement has been prepared for this purchase order.</span>
