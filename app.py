@@ -21,6 +21,8 @@ from flask import (
     send_from_directory,
     send_file,
     has_request_context,
+    abort,
+    g,
 )
 
 import os
@@ -184,10 +186,274 @@ def validate_excel(path):
 
 
 def login_required():
-    """Return True only when an active request has an authenticated admin session."""
+    """Return True for the configured owner or an active staff account."""
     if not has_request_context():
         return False
-    return session.get("admin") is True
+    return current_staff_user() is not None
+
+
+_STAFF_PERMISSION_KEYS = frozenset(db.STAFF_PERMISSION_KEYS)
+
+_ENDPOINT_PERMISSIONS = {
+    "admin": "dashboard.view",
+    "home": "catalog.view",
+    "product_detail": "catalog.view",
+    "gallery_home": "catalog.view",
+    "product_thumbnail": "catalog.view",
+    "product_images": "catalog.view",
+    "gallery_category": "catalog.view",
+    "api_prices": "catalog.view",
+    "api_product_images": "catalog.view",
+    "api_price_history": "catalog.view",
+    "api_activity": "catalog.view",
+    "api_activity_summary": "catalog.view",
+    "api_push_public_key": "catalog.view",
+    "api_push_subscribe": "catalog.view",
+    "api_push_unsubscribe": "catalog.view",
+    "order_submit": "orders.manage",
+    "admin_upload_images": "products.manage",
+    "admin_clear_thumbnail_cache": "products.manage",
+    "admin_products": "products.manage",
+    "admin_images": "products.manage",
+    "admin_product_add": "products.manage",
+    "admin_product_edit": "products.manage",
+    "admin_product_pack_link": "products.manage",
+    "admin_product_pack_unlink": "products.manage",
+    "admin_product_images": "products.manage",
+    "admin_product_sellable": "products.manage",
+    "admin_supplier_toggle": "products.manage",
+    "admin_product_delete": "products.manage",
+    "admin_reps": "team.manage",
+    "admin_rep_add": "team.manage",
+    "admin_rep_edit": "team.manage",
+    "admin_rep_delete": "team.manage",
+    "admin_orders": "orders.manage",
+    "admin_deliveries": "deliveries.manage",
+    "admin_delivery_assign": "deliveries.manage",
+    "admin_delivery_handover_verify": "deliveries.manage",
+    "admin_returns": "returns.manage",
+    "admin_return_check": "returns.manage",
+    "admin_outlets": "outlets.manage",
+    "admin_outlet_detail": "outlets.manage",
+    "admin_outlet_edit": "outlets.manage",
+    "admin_outlet_alias_add": "outlets.manage",
+    "admin_outlet_alias_delete": "outlets.manage",
+    "admin_sales_report": "sales_report.view",
+    "admin_finance": "finance.manage",
+    "admin_announcements": "communications.manage",
+    "admin_announcement_pin": "communications.manage",
+    "admin_announcement_delete": "communications.manage",
+    "admin_chat": "communications.manage",
+    "admin_chat_group": "communications.manage",
+    "admin_chat_member_add": "communications.manage",
+    "admin_chat_member_remove": "communications.manage",
+    "admin_attendance": "attendance.view",
+    "admin_backup": "backup.manage",
+    "admin_inventory": "inventory.manage",
+    "admin_inventory_movement": "inventory.manage",
+    "admin_stock_counts": "stock_counts.manage",
+    "admin_stock_count_create": "stock_counts.manage",
+    "admin_stock_count_detail": "stock_counts.manage",
+    "admin_stock_count_save": "stock_counts.manage",
+    "admin_stock_count_approve": "stock_counts.manage",
+    "admin_stock_count_delete": "stock_counts.manage",
+    "admin_purchases": "purchases.manage",
+    "admin_purchase_order_new": "purchases.manage",
+    "admin_purchase_order_detail": "purchases.manage",
+    "admin_purchase_order_costing": "purchases.manage",
+    "admin_purchase_order_receive": "purchases.manage",
+    "admin_purchase_order_check": "purchases.manage",
+    "admin_purchase_order_cancel": "purchases.manage",
+    "admin_settlements": "settlements.manage",
+    "admin_supplier_settlement_create": "settlements.manage",
+    "admin_supplier_settlement_detail": "settlements.manage",
+    "admin_supplier_settlement_return_add": "settlements.manage",
+    "admin_supplier_settlement_return_delete": "settlements.manage",
+    "admin_supplier_settlement_adjust": "settlements.manage",
+    "admin_supplier_settlement_send": "settlements.manage",
+    "admin_supplier_settlement_confirm": "settlements.manage",
+    "admin_supplier_settlement_pay": "settlements.manage",
+    "admin_supplier_settlement_print": "settlements.manage",
+    "admin_order_detail": "orders.manage",
+    "admin_order_invoice": "orders.manage",
+    "admin_order_status": "orders.manage",
+    "admin_order_delete": "orders.manage",
+    "export_prices_excel": "catalog_import.manage",
+    "export_price_history_excel": "catalog_import.manage",
+    "admin_catalog_audit": "catalog_import.manage",
+    "upload": "catalog_import.manage",
+    "upload_page": "catalog_import.manage",
+    "admin_users": "user_management.manage",
+    "admin_user_add": "user_management.manage",
+    "admin_user_edit": "user_management.manage",
+    "admin_roles": "role_management.manage",
+    "admin_role_add": "role_management.manage",
+    "admin_role_edit": "role_management.manage",
+    "admin_role_delete": "role_management.manage",
+    "access_denied": None,
+}
+
+
+def current_staff_user():
+    if not has_request_context() or session.get("admin") is not True:
+        return None
+
+    staff_user_id = session.get("staff_user_id")
+    if not staff_user_id:
+        return {
+            "id": None,
+            "username": session.get("admin_username", ADMIN_USERNAME),
+            "display_name": session.get("admin_username", ADMIN_USERNAME),
+            "role_name": "owner",
+            "role_label": "Owner",
+            "active": True,
+            "is_legacy_admin": True,
+            "permissions": _STAFF_PERMISSION_KEYS,
+        }
+
+    memo = getattr(g, "_current_staff_user", None)
+    if memo and memo.get("id") == staff_user_id:
+        return memo
+
+    user = db.get_staff_user(staff_user_id)
+    if user is None or not user["active"]:
+        session.clear()
+        return None
+    user.pop("password_hash", None)
+    user["is_legacy_admin"] = False
+    user["permissions"] = db.get_staff_user_permissions(staff_user_id)
+    g._current_staff_user = user
+    return user
+
+
+def has_staff_permission(permission):
+    user = current_staff_user()
+    return bool(user and permission in user["permissions"])
+
+
+def _can_manage_owner_accounts(user):
+    return bool(
+        user
+        and (user["is_legacy_admin"] or user["role_name"] == "owner")
+    )
+
+
+def _owner_role_id():
+    return next(
+        (role["id"] for role in db.get_staff_roles() if role["name"] == "owner"),
+        None,
+    )
+
+
+def _safe_local_next(destination):
+    try:
+        parsed = urlsplit(destination or "")
+    except ValueError:
+        return ""
+    if (
+        not parsed.path.startswith("/")
+        or parsed.path.startswith("//")
+        or parsed.scheme
+        or parsed.netloc
+        or "\\" in parsed.path
+        or any(ord(char) < 32 for char in destination or "")
+    ):
+        return ""
+    safe_destination = parsed.path
+    if parsed.query:
+        safe_destination += f"?{parsed.query}"
+    if parsed.fragment:
+        safe_destination += f"#{parsed.fragment}"
+    return safe_destination
+
+
+def _default_staff_destination(user):
+    permission_destinations = (
+        ("dashboard.view", "admin"),
+        ("products.manage", "admin_products"),
+        ("orders.manage", "admin_orders"),
+        ("deliveries.manage", "admin_deliveries"),
+        ("returns.manage", "admin_returns"),
+        ("outlets.manage", "admin_outlets"),
+        ("sales_report.view", "admin_sales_report"),
+        ("finance.manage", "admin_finance"),
+        ("inventory.manage", "admin_inventory"),
+        ("stock_counts.manage", "admin_stock_counts"),
+        ("purchases.manage", "admin_purchases"),
+        ("settlements.manage", "admin_settlements"),
+        ("team.manage", "admin_reps"),
+        ("attendance.view", "admin_attendance"),
+        ("communications.manage", "admin_announcements"),
+        ("backup.manage", "admin_backup"),
+        ("user_management.manage", "admin_users"),
+        ("role_management.manage", "admin_roles"),
+        ("catalog_import.manage", "admin_catalog_audit"),
+        ("catalog.view", "home"),
+    )
+    for permission, endpoint in permission_destinations:
+        if permission in user["permissions"]:
+            return url_for(endpoint)
+    return url_for("access_denied")
+
+
+@app.context_processor
+def inject_staff_user():
+    user = current_staff_user()
+    return {
+        "current_staff": user,
+        "staff_can": has_staff_permission,
+        "staff_landing_url": (
+            _default_staff_destination(user) if user else url_for("login")
+        ),
+    }
+
+
+@app.before_request
+def enforce_staff_login_and_permissions():
+    endpoint = request.endpoint
+    if endpoint == "static":
+        if not request.path.startswith("/static/product-images/"):
+            return None
+        user = current_staff_user()
+        if user is None:
+            return jsonify({"error": "Authentication required."}), 401
+        if "catalog.view" not in user["permissions"]:
+            abort(403)
+        g.private_staff_response = True
+        return None
+
+    if (
+        endpoint in {
+            "static",
+            "login",
+            "logout",
+            "set_language",
+            "sw",
+            "api_mobile_login",
+        }
+        or request.path.startswith("/api/mobile/")
+    ):
+        return None
+
+    user = current_staff_user()
+    if user is None:
+        if request.is_json or request.path.startswith("/api/"):
+            return jsonify({"error": "Authentication required."}), 401
+        return redirect(url_for("login", next=request.full_path.rstrip("?")))
+
+    permission = _ENDPOINT_PERMISSIONS.get(endpoint, "admin.access")
+    if permission and permission not in user["permissions"]:
+        abort(403)
+    g.private_staff_response = True
+    return None
+
+
+@app.after_request
+def prevent_private_response_http_caching(response):
+    if getattr(g, "private_staff_response", False):
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Vary"] = "Cookie"
+    return response
 
 
 def require_admin():
@@ -553,7 +819,7 @@ def home():
 @app.route("/product/<product_id_slug>")
 def product_detail(product_id_slug):
 
-    # Public, no login required - same audience as the catalog itself.
+    # Catalog access is protected by the staff permission gate.
     product = db.get_product_by_business_id(product_id_slug)
 
     if product is None:
@@ -576,9 +842,9 @@ def product_detail(product_id_slug):
 @app.route("/gallery")
 def gallery_home():
 
-    # Level 1: category cards with a 4-photo collage cover each. Public,
-    # no login required - same audience as the catalog itself. Add-to-order
-    # is out of scope for Gallery entirely (browsing-only), so this route
+    # Level 1: category cards with a 4-photo collage cover each. Catalog
+    # permission is enforced by the staff gate. Add-to-order is out of scope
+    # for Gallery entirely (browsing-only), so this route
     # doesn't need reps/cart data the way home()/product_detail() do.
     all_products = db.get_all_products(catalog_only=True)
     categories = db.get_categories(catalog_only=True)
@@ -657,9 +923,8 @@ def gallery_category(category):
 @app.route("/api/prices")
 def api_prices():
 
-    # Same field names as before ("Product ID", "Product Name", ...),
-    # so Excel's "Get Data from Web" / Power Query keeps working unchanged.
-    # The only addition is an "id" field used internally by the admin panel.
+    # The staff-gated feed preserves its existing field names for authorized
+    # Excel Power Query consumers. "id" is used internally by the admin panel.
     return jsonify(db.get_all_products(catalog_only=True))
 
 
@@ -685,21 +950,18 @@ def api_product_images():
     return jsonify(images)
 
 
-# Fields safe to expose on the PUBLIC, unauthenticated /api/price-history
-# endpoint (no login_required() - see api_price_history below). Excludes
-# Base Price, Actual Base, and B2C history columns are internal, and this
-# endpoint has no auth check. The admin-only Price History tab reads the
-# full rows directly; this allowlist keeps internal prices out of the API.
-_PUBLIC_PRICE_HISTORY_FIELDS = (
+# Keep internal Base Price, Actual Base, and B2C history columns out of
+# the staff-gated catalog API. The admin Price History tab reads full rows.
+_CATALOG_PRICE_HISTORY_FIELDS = (
     "id", "product_id", "product_name",
     "old_retail", "new_retail", "old_wholesale", "new_wholesale",
     "source", "changed_at",
 )
 
 
-def _sanitize_price_history_for_public_api(rows):
+def _sanitize_price_history_for_catalog_api(rows):
     return [
-        {field: row[field] for field in _PUBLIC_PRICE_HISTORY_FIELDS if field in row}
+        {field: row[field] for field in _CATALOG_PRICE_HISTORY_FIELDS if field in row}
         for row in rows
     ]
 
@@ -801,11 +1063,8 @@ def _format_relative_time(sqlite_string):
 def api_price_history():
 
     # Same idea as /api/prices, so it can be pulled into Excel with Power
-    # Query too. PUBLIC, unauthenticated - which is exactly why the
-    # result is run through _sanitize_price_history_for_public_api()
-    # before being returned: internal price history must never appear
-    # here (see that function's docstring). The full, unsanitized rows
-    # are still available in-app on the login-gated Price History tab.
+    # Query too. The response is allowlisted to keep internal price
+    # history fields out of this catalog-facing API.
     # Optional ?product_id=GTM - 0001 filters to a single product;
     # otherwise returns the most recent changes across all products.
     product_id = request.args.get("product_id")
@@ -815,7 +1074,7 @@ def api_price_history():
     else:
         rows = db.get_recent_price_changes(limit=1000)
 
-    return jsonify(_sanitize_price_history_for_public_api(rows))
+    return jsonify(_sanitize_price_history_for_catalog_api(rows))
 
 
 @app.route("/api/activity")
@@ -911,17 +1170,13 @@ def api_activity_summary():
 
 @app.route("/api/push/public-key")
 def api_push_public_key():
-    # Public, no login - the frontend needs this to call
-    # PushManager.subscribe() with the right applicationServerKey.
-    # It's a public key by definition; there's nothing to protect here.
+    # The catalog frontend needs this public key to call PushManager.subscribe().
     return jsonify({"publicKey": VAPID_PUBLIC_KEY})
 
 
 @app.route("/api/push/subscribe", methods=["POST"])
 def api_push_subscribe():
-    # Public, no login - same audience as the catalog itself. Any device
-    # that opts in (via the browser's own permission prompt) can
-    # register, no rep account or admin gate involved.
+    # Browser push subscriptions are available to signed-in catalog users.
     payload = get_json_payload()
     endpoint = payload.get("endpoint")
     keys = payload.get("keys") or {}
@@ -1464,8 +1719,8 @@ def api_mobile_handovers_sync():
 @app.route("/order/submit", methods=["POST"])
 def order_submit():
 
-    # Deliberately public for the browser cart; mobile orders use the
-    # authenticated endpoints above.
+    # Staff sessions are required for browser orders; mobile orders use the
+    # separate bearer-authenticated endpoints above.
     payload = get_json_payload()
 
     rep_name = (payload.get("rep_name") or "").strip()
@@ -1525,38 +1780,47 @@ def sw():
 @app.route("/login", methods=["GET", "POST"])
 def login():
 
-    if session.get("admin"):
-        return redirect(url_for("admin"))
+    if current_staff_user():
+        user = current_staff_user()
+        return redirect(
+            _safe_local_next(request.args.get("next"))
+            or _default_staff_destination(user)
+        )
 
     if request.method == "POST":
-
         username = request.form.get("username", "").strip()
-
         password = request.form.get("password", "")
-
-        if username != ADMIN_USERNAME:
-
-            flash("Invalid username.", "danger")
-
-            return redirect(url_for("login"))
-
-        if not check_password_hash(
-            ADMIN_PASSWORD_HASH,
-            password
+        staff_user = None
+        is_legacy_admin = (
+            username == ADMIN_USERNAME
+            and check_password_hash(ADMIN_PASSWORD_HASH, password)
+        )
+        if (
+            not is_legacy_admin
+            and username.casefold() != ADMIN_USERNAME.casefold()
         ):
-
-            flash("Invalid password.", "danger")
-
+            candidate = db.get_staff_user_by_username(username)
+            if candidate and check_password_hash(candidate["password_hash"], password):
+                staff_user = candidate
+        if not is_legacy_admin and staff_user is None:
+            flash("Invalid username or password.", "danger")
             return redirect(url_for("login"))
 
+        session.clear()
         session["admin"] = True
-        session["admin_username"] = username
-
+        session["admin_username"] = (
+            staff_user["username"] if staff_user else ADMIN_USERNAME
+        )
+        if staff_user:
+            session["staff_user_id"] = staff_user["id"]
+        session.permanent = True
         flash("Welcome back!", "success")
 
-        return redirect(url_for("admin"))
+        user = current_staff_user()
+        next_url = _safe_local_next(request.form.get("next", ""))
+        return redirect(next_url or _default_staff_destination(user))
 
-    return render_template("login.html")
+    return render_template("login.html", next_url=request.args.get("next", ""))
 
 
 @app.route("/logout")
@@ -1566,7 +1830,15 @@ def logout():
 
     flash("Logged out.", "success")
 
-    return redirect(url_for("login"))
+    response = app.make_response(render_template("logout.html"))
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Clear-Site-Data"] = '"cache"'
+    return response
+
+
+@app.route("/access-denied")
+def access_denied():
+    return render_template("access_denied.html"), 403
 
 
 @app.route("/language/<code>")
@@ -1604,6 +1876,197 @@ def set_language(code):
     return response
 
 
+STAFF_PERMISSION_OPTIONS = (
+    ("dashboard.view", "Dashboard"),
+    ("catalog.view", "Private catalog and prices"),
+    ("products.manage", "Products and product images"),
+    ("orders.manage", "Sales orders and invoices"),
+    ("deliveries.manage", "Delivery assignments and cash handovers"),
+    ("returns.manage", "Customer returns and damage"),
+    ("outlets.manage", "Outlets"),
+    ("sales_report.view", "Sales reports"),
+    ("finance.manage", "Finance and expenses"),
+    ("communications.manage", "Announcements and team chat"),
+    ("attendance.view", "Attendance"),
+    ("backup.manage", "Database backup"),
+    ("inventory.manage", "Inventory ledger"),
+    ("stock_counts.manage", "Stock counts"),
+    ("purchases.manage", "Supplier purchases and receiving"),
+    ("settlements.manage", "Supplier settlements"),
+    ("catalog_import.manage", "Catalog upload and audit"),
+    ("team.manage", "Sales representative management"),
+    ("user_management.manage", "Staff accounts"),
+    ("role_management.manage", "Roles and permissions"),
+)
+
+
+@app.route("/admin/users")
+def admin_users():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    return render_template(
+        "admin_users.html",
+        staff_users=db.get_staff_users(),
+        roles=db.get_staff_roles(),
+    )
+
+
+@app.route("/admin/users/add", methods=["POST"])
+def admin_user_add():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    username = request.form.get("username", "").strip()
+    if username.casefold() == ADMIN_USERNAME.casefold():
+        flash("That username is reserved for the configured owner account.", "danger")
+        return redirect(url_for("admin_users"))
+    current_user = current_staff_user()
+    if (
+        str(request.form.get("role_id", "")) == str(_owner_role_id())
+        and not _can_manage_owner_accounts(current_user)
+    ):
+        flash("Only an owner can create another owner account.", "danger")
+        return redirect(url_for("admin_users"))
+    password = request.form.get("password", "")
+    if len(password) < 8:
+        flash("Staff passwords must contain at least 8 characters.", "danger")
+        return redirect(url_for("admin_users"))
+    try:
+        db.create_staff_user(
+            username,
+            request.form.get("display_name", ""),
+            generate_password_hash(password),
+            request.form.get("role_id", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Staff account created.", "success")
+    return redirect(url_for("admin_users"))
+
+
+@app.route("/admin/users/<int:staff_user_id>/edit", methods=["POST"])
+def admin_user_edit(staff_user_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    active_value = request.form.get("active")
+    if active_value not in {"0", "1"}:
+        flash("Choose a valid account status.", "danger")
+        return redirect(url_for("admin_users"))
+    active = active_value == "1"
+    role_id = request.form.get("role_id", "")
+    current_user = current_staff_user()
+    if (
+        str(role_id) == str(_owner_role_id())
+        and not _can_manage_owner_accounts(current_user)
+    ):
+        flash("Only an owner can assign the Owner role.", "danger")
+        return redirect(url_for("admin_users"))
+    if session.get("staff_user_id") == staff_user_id:
+        current_user = db.get_staff_user(staff_user_id)
+        if (
+            not active
+            or not current_user
+            or str(current_user["role_id"]) != str(role_id)
+        ):
+            flash("You cannot deactivate or change the role of your own account.", "danger")
+            return redirect(url_for("admin_users"))
+    else:
+        target_user = db.get_staff_user(staff_user_id)
+        if (
+            target_user
+            and target_user["role_name"] == "owner"
+            and current_user["role_name"] != "owner"
+            and not current_user["is_legacy_admin"]
+        ):
+            flash("Only an owner can change an owner account.", "danger")
+            return redirect(url_for("admin_users"))
+
+    password = request.form.get("password", "")
+    if password and len(password) < 8:
+        flash("Staff passwords must contain at least 8 characters.", "danger")
+        return redirect(url_for("admin_users"))
+    password_hash = generate_password_hash(password) if password else None
+    try:
+        db.update_staff_user(
+            staff_user_id,
+            request.form.get("display_name", ""),
+            role_id,
+            active,
+            password_hash=password_hash,
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Staff account updated.", "success")
+    return redirect(url_for("admin_users"))
+
+
+@app.route("/admin/roles")
+def admin_roles():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    return render_template(
+        "admin_roles.html",
+        roles=db.get_staff_roles(),
+        permission_options=STAFF_PERMISSION_OPTIONS,
+    )
+
+
+@app.route("/admin/roles/add", methods=["POST"])
+def admin_role_add():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.create_staff_role(
+            request.form.get("name", ""),
+            request.form.get("label", ""),
+            request.form.getlist("permissions"),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Role created.", "success")
+    return redirect(url_for("admin_roles"))
+
+
+@app.route("/admin/roles/<int:role_id>/edit", methods=["POST"])
+def admin_role_edit(role_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.update_staff_role(
+            role_id,
+            request.form.get("label", ""),
+            request.form.getlist("permissions"),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Role permissions updated.", "success")
+    return redirect(url_for("admin_roles"))
+
+
+@app.route("/admin/roles/<int:role_id>/delete", methods=["POST"])
+def admin_role_delete(role_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.delete_staff_role(role_id)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Role deleted.", "success")
+    return redirect(url_for("admin_roles"))
+
+
 # ------------------------
 # Admin Dashboard
 # ------------------------
@@ -1615,10 +2078,21 @@ def admin():
     if redirect_response is not None:
         return redirect_response
 
-    stats = db.get_stats()
+    can_manage_products = has_staff_permission("products.manage")
+    can_view_orders = has_staff_permission("orders.manage")
+    stats = db.get_stats() if can_manage_products else {
+        "products": 0,
+        "categories": 0,
+        "instock": 0,
+        "outofstock": 0,
+    }
     today = datetime.now().date().isoformat()
-    today_orders = db.get_order_summary(today)
-    recent_orders = db.get_all_orders()[:5]
+    today_orders = (
+        db.get_order_summary(today)
+        if can_view_orders
+        else {"order_count": 0, "total_retail": 0, "outlet_count": 0}
+    )
+    recent_orders = db.get_all_orders()[:5] if can_view_orders else []
 
     last_updated = None
 
@@ -3154,6 +3628,7 @@ def admin_purchase_order_detail(purchase_order_id):
         items=items,
         costing=purchase_order_costing(items, purchase_order["extra_cost"]),
         fx_memo=purchase_fx_memo(purchase_order),
+        settlement_id=db.get_supplier_settlement_for_purchase(purchase_order_id),
     )
 
 
@@ -3258,6 +3733,194 @@ def admin_purchase_order_cancel(purchase_order_id):
     return redirect(
         url_for("admin_purchase_order_detail", purchase_order_id=purchase_order_id)
     )
+
+
+@app.route("/admin/settlements")
+def admin_settlements():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    return render_template(
+        "admin_settlements.html",
+        settlements=db.get_supplier_settlements(),
+        candidates=db.get_supplier_settlement_candidates(),
+    )
+
+
+@app.route("/admin/purchases/<int:purchase_order_id>/settlement", methods=["POST"])
+def admin_supplier_settlement_create(purchase_order_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        settlement_id = db.create_supplier_settlement(
+            purchase_order_id,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        return redirect(
+            url_for("admin_purchase_order_detail", purchase_order_id=purchase_order_id)
+        )
+    return redirect(url_for("admin_supplier_settlement_detail", settlement_id=settlement_id))
+
+
+@app.route("/admin/settlements/<int:settlement_id>")
+def admin_supplier_settlement_detail(settlement_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    settlement = db.get_supplier_settlement(settlement_id)
+    if settlement is None:
+        flash("Supplier settlement not found.", "danger")
+        return redirect(url_for("admin_settlements"))
+    return render_template(
+        "admin_settlement_detail.html",
+        settlement=settlement,
+        payment_date=datetime.now().date().isoformat(),
+    )
+
+
+@app.route(
+    "/admin/settlements/<int:settlement_id>/returns", methods=["POST"]
+)
+def admin_supplier_settlement_return_add(settlement_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.add_supplier_return(
+            settlement_id,
+            request.form.get("product_pk", ""),
+            request.form.get("quantity", ""),
+            request.form.get("reason", ""),
+            cost=request.form.get("cost"),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Supplier return recorded and stock reduced.", "success")
+    return redirect(
+        url_for("admin_supplier_settlement_detail", settlement_id=settlement_id)
+    )
+
+
+@app.route(
+    "/admin/settlements/<int:settlement_id>/returns/<int:return_id>/delete",
+    methods=["POST"],
+)
+def admin_supplier_settlement_return_delete(settlement_id, return_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.delete_supplier_return(
+            settlement_id,
+            return_id,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Supplier return removed and stock restored.", "success")
+    return redirect(
+        url_for("admin_supplier_settlement_detail", settlement_id=settlement_id)
+    )
+
+
+@app.route(
+    "/admin/settlements/<int:settlement_id>/adjust", methods=["POST"]
+)
+def admin_supplier_settlement_adjust(settlement_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.update_supplier_settlement_adjustment(
+            settlement_id,
+            request.form.get("adjustment", "0"),
+            request.form.get("adjustment_note", ""),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Settlement adjustment saved.", "success")
+    return redirect(
+        url_for("admin_supplier_settlement_detail", settlement_id=settlement_id)
+    )
+
+
+@app.route(
+    "/admin/settlements/<int:settlement_id>/send", methods=["POST"]
+)
+def admin_supplier_settlement_send(settlement_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.send_supplier_settlement(settlement_id)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Settlement figures locked and marked as sent to supplier.", "success")
+    return redirect(
+        url_for("admin_supplier_settlement_detail", settlement_id=settlement_id)
+    )
+
+
+@app.route(
+    "/admin/settlements/<int:settlement_id>/confirm", methods=["POST"]
+)
+def admin_supplier_settlement_confirm(settlement_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.confirm_supplier_settlement(settlement_id)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Supplier confirmation recorded.", "success")
+    return redirect(
+        url_for("admin_supplier_settlement_detail", settlement_id=settlement_id)
+    )
+
+
+@app.route(
+    "/admin/settlements/<int:settlement_id>/pay", methods=["POST"]
+)
+def admin_supplier_settlement_pay(settlement_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.pay_supplier_settlement(
+            settlement_id,
+            request.form.get("paid_at", ""),
+            request.form.get("pay_method", ""),
+            request.form.get("pay_ref", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Supplier payment recorded.", "success")
+    return redirect(
+        url_for("admin_supplier_settlement_detail", settlement_id=settlement_id)
+    )
+
+
+@app.route("/admin/settlements/<int:settlement_id>/print")
+def admin_supplier_settlement_print(settlement_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    settlement = db.get_supplier_settlement(settlement_id)
+    if settlement is None:
+        flash("Supplier settlement not found.", "danger")
+        return redirect(url_for("admin_settlements"))
+    return render_template("admin_settlement_print.html", settlement=settlement)
 
 
 @app.route("/admin/orders/<int:order_id>")

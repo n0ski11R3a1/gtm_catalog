@@ -3,37 +3,86 @@
 {% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">{% endblock %}
 {% block content %}
 <section class="command-hero">
-    <div><div class="admin-page-kicker"><span></span> Live workspace</div><h1>Good to see you.</h1><p>Keep your catalog accurate, your team moving, and today’s orders under control.</p></div>
-    <div class="command-hero-actions"><a href="{{ url_for('admin_product_add') }}" class="btn btn-primary"><i class="bi bi-plus-lg"></i> Add product</a><a href="{{ url_for('home') }}" class="btn btn-hero-quiet"><i class="bi bi-shop-window"></i> View catalog</a></div>
+    <div><div class="admin-page-kicker"><span></span> Live workspace</div><h1>Good to see you.</h1><p>Open the workspace areas assigned to your staff role.</p></div>
+    <div class="command-hero-actions">
+        {% if staff_can('products.manage') %}<a href="{{ url_for('admin_product_add') }}" class="btn btn-primary"><i class="bi bi-plus-lg"></i> Add product</a>{% endif %}
+        {% if staff_can('catalog.view') %}<a href="{{ url_for('home') }}" class="btn btn-hero-quiet"><i class="bi bi-shop-window"></i> View catalog</a>{% endif %}
+    </div>
 </section>
 
 <section class="ops-overview" aria-label="Today at a glance">
+    {% if staff_can('orders.manage') %}
     <article class="ops-card ops-card-primary"><div class="ops-card-icon"><i class="bi bi-receipt-cutoff"></i></div><div><span>Orders today</span><strong>{{ today_orders.order_count }}</strong><small>{{ today }}</small></div><a href="{{ url_for('admin_orders', date=today) }}" aria-label="View today's orders"><i class="bi bi-arrow-up-right"></i></a></article>
     <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-cash-stack"></i></div><div><span>Retail value today</span><strong>{{ "{:,.0f}".format(today_orders.total_retail) }} <em>Ks</em></strong><small>{{ today_orders.outlet_count }} outlet{{ '' if today_orders.outlet_count == 1 else 's' }}</small></div></article>
-    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-boxes"></i></div><div><span>Active products</span><strong>{{ stats.instock }} <em>/ {{ stats.products }}</em></strong><small>{{ stats.outofstock }} need stock attention</small></div><a href="{{ url_for('admin_products') }}" aria-label="Manage products"><i class="bi bi-arrow-up-right"></i></a></article>
+    {% endif %}
+    {% if staff_can('products.manage') %}
+    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-boxes"></i></div><div><span>Active products</span><strong>{{ stats.instock }} <em>/ {{ stats.products }}</em></strong><small>{{ stats.outofstock }} need stock attention</small></div>{% if staff_can('products.manage') %}<a href="{{ url_for('admin_products') }}" aria-label="Manage products"><i class="bi bi-arrow-up-right"></i></a>{% endif %}</article>
+    {% endif %}
 </section>
 
 <div class="dashboard-grid">
     <section class="dashboard-panel dashboard-actions-panel"><div class="panel-heading"><div><span>Start here</span><h2>Quick actions</h2></div></div><div class="quick-action-grid">
+        {% if staff_can('products.manage') %}
         <a href="{{ url_for('admin_product_add') }}" class="quick-action"><span class="quick-action-icon blue"><i class="bi bi-plus-circle"></i></span><span><strong>Add product</strong><small>Create an item manually</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('catalog_import.manage') %}
         <a href="{{ url_for('upload') }}" class="quick-action"><span class="quick-action-icon violet"><i class="bi bi-file-earmark-arrow-up"></i></span><span><strong>Import catalog</strong><small>Upload an Excel refresh</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('products.manage') %}
         <a href="{{ url_for('admin_images') }}" class="quick-action"><span class="quick-action-icon amber"><i class="bi bi-images"></i></span><span><strong>Manage media</strong><small>Review product imagery</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('orders.manage') %}
         <a href="{{ url_for('admin_orders') }}" class="quick-action"><span class="quick-action-icon mint"><i class="bi bi-receipt"></i></span><span><strong>Review orders</strong><small>Track rep submissions</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('deliveries.manage') %}
         <a href="{{ url_for('admin_deliveries') }}" class="quick-action"><span class="quick-action-icon blue"><i class="bi bi-truck"></i></span><span><strong>Delivery operations</strong><small>Assign orders and verify cash handovers</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('returns.manage') %}
         <a href="{{ url_for('admin_returns') }}" class="quick-action"><span class="quick-action-icon amber"><i class="bi bi-arrow-return-left"></i></span><span><strong>Returns / damage</strong><small>Record stock returns and finance checks</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('sales_report.view') %}
         <a href="{{ url_for('admin_sales_report') }}" class="quick-action"><span class="quick-action-icon mint"><i class="bi bi-graph-up-arrow"></i></span><span><strong>Sales report</strong><small>Compare reps, products, and dates</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('finance.manage') %}
         <a href="{{ url_for('admin_finance') }}" class="quick-action"><span class="quick-action-icon violet"><i class="bi bi-cash-coin"></i></span><span><strong>Finance</strong><small>Review estimated margin and operating expenses</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('communications.manage') %}
         <a href="{{ url_for('admin_announcements') }}" class="quick-action"><span class="quick-action-icon blue"><i class="bi bi-megaphone"></i></span><span><strong>Announcements</strong><small>Publish updates for signed-in sales reps</small></span><i class="bi bi-chevron-right"></i></a>
         <a href="{{ url_for('admin_chat') }}" class="quick-action"><span class="quick-action-icon mint"><i class="bi bi-chat-dots"></i></span><span><strong>Team chat</strong><small>Coordinate with reps in private groups</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('attendance.view') %}
         <a href="{{ url_for('admin_attendance') }}" class="quick-action"><span class="quick-action-icon amber"><i class="bi bi-clock-history"></i></span><span><strong>Attendance</strong><small>Review daily rep check-ins</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('inventory.manage') %}
         <a href="{{ url_for('admin_inventory') }}" class="quick-action"><span class="quick-action-icon amber"><i class="bi bi-boxes"></i></span><span><strong>Inventory</strong><small>Review stock and record movements</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
+        {% if staff_can('purchases.manage') %}
         <a href="{{ url_for('admin_purchases') }}" class="quick-action"><span class="quick-action-icon violet"><i class="bi bi-truck"></i></span><span><strong>Purchasing</strong><small>Order from suppliers and receive goods</small></span><i class="bi bi-chevron-right"></i></a>
+        {% endif %}
     </div></section>
 
-    <aside class="dashboard-panel catalog-health-panel"><div class="panel-heading"><div><span>Catalog health</span><h2>Ready to sell</h2></div><i class="bi bi-shield-check"></i></div><div class="health-ring" style="--health: {{ ((stats.instock / stats.products * 100) if stats.products else 0)|round }}%;"><strong>{{ ((stats.instock / stats.products * 100) if stats.products else 0)|round|int }}%</strong><span>in stock</span></div><div class="health-legend"><div><span class="dot in-stock"></span><span>Available</span><strong>{{ stats.instock }}</strong></div><div><span class="dot out-stock"></span><span>Out of stock</span><strong>{{ stats.outofstock }}</strong></div><div><span class="dot category-dot"></span><span>Categories</span><strong>{{ stats.categories }}</strong></div></div><a href="{{ url_for('admin_products') }}" class="panel-link">Open product manager <i class="bi bi-arrow-right"></i></a></aside>
+    {% if staff_can('products.manage') %}
+    <aside class="dashboard-panel catalog-health-panel"><div class="panel-heading"><div><span>Catalog health</span><h2>Ready to sell</h2></div><i class="bi bi-shield-check"></i></div><div class="health-ring" style="--health: {{ ((stats.instock / stats.products * 100) if stats.products else 0)|round }}%;"><strong>{{ ((stats.instock / stats.products * 100) if stats.products else 0)|round|int }}%</strong><span>in stock</span></div><div class="health-legend"><div><span class="dot in-stock"></span><span>Available</span><strong>{{ stats.instock }}</strong></div><div><span class="dot out-stock"></span><span>Out of stock</span><strong>{{ stats.outofstock }}</strong></div><div><span class="dot category-dot"></span><span>Categories</span><strong>{{ stats.categories }}</strong></div></div>{% if staff_can('products.manage') %}<a href="{{ url_for('admin_products') }}" class="panel-link">Open product manager <i class="bi bi-arrow-right"></i></a>{% endif %}</aside>
+    {% endif %}
 
+    {% if staff_can('orders.manage') %}
     <section class="dashboard-panel recent-orders-panel"><div class="panel-heading"><div><span>Latest activity</span><h2>Recent orders</h2></div><a href="{{ url_for('admin_orders') }}" class="panel-link">View all <i class="bi bi-arrow-right"></i></a></div>{% if recent_orders %}<div class="recent-order-list">{% for order in recent_orders %}    <a class="recent-order" href="{{ url_for('admin_order_detail', order_id=order.id) }}"><span class="order-avatar" translate="no">{{ order.rep_name[:1]|upper }}</span><span class="recent-order-main"><strong translate="no">{{ order.outlet_name }}</strong><small translate="no">{{ order.rep_name }} · {{ order.item_count }} item{{ '' if order.item_count == 1 else 's' }}</small></span><span class="recent-order-total">{{ "{:,.0f}".format(order.total_retail) }} <small>Ks</small></span><i class="bi bi-chevron-right"></i></a>{% endfor %}</div>{% else %}<div class="dashboard-empty"><span><i class="bi bi-receipt"></i></span><strong>No orders yet</strong><p>Orders submitted by your sales team will appear here.</p></div>{% endif %}</section>
+    {% endif %}
 
-    <section class="dashboard-panel catalog-status-panel"><div class="panel-heading"><div><span>Source of truth</span><h2>Catalog status</h2></div><span class="live-status"><i></i> Active</span></div><div class="catalog-file"><span><i class="bi bi-file-earmark-spreadsheet"></i></span><div><strong>{{ filename }}</strong><small>{% if last_updated %}Updated {{ last_updated | datetimeformat }}{% else %}No import timestamp available{% endif %}</small></div></div><div class="catalog-tools"><a href="{{ url_for('export_prices_excel') }}"><i class="bi bi-download"></i> Export prices</a><a href="{{ url_for('export_price_history_excel') }}"><i class="bi bi-clock-history"></i> Price history</a><a href="{{ url_for('admin_catalog_audit') }}"><i class="bi bi-shield-exclamation"></i> Audit catalog</a><a href="{{ url_for('admin_upload_images') }}"><i class="bi bi-file-zip"></i> Bulk images</a><a href="{{ url_for('admin_backup') }}"><i class="bi bi-database-down"></i> Download database backup</a></div><form method="POST" action="{{ url_for('admin_clear_thumbnail_cache') }}" onsubmit="return confirm('Clear all cached thumbnails? They will regenerate automatically on next view.');"><button type="submit" class="cache-control"><i class="bi bi-arrow-clockwise"></i> Clear generated thumbnail cache</button></form></section>
+    {% if staff_can('catalog_import.manage') or staff_can('backup.manage') %}
+    <section class="dashboard-panel catalog-status-panel"><div class="panel-heading"><div><span>Source of truth</span><h2>Catalog status</h2></div><span class="live-status"><i></i> Active</span></div>
+        {% if staff_can('catalog_import.manage') %}
+        <div class="catalog-file"><span><i class="bi bi-file-earmark-spreadsheet"></i></span><div><strong>{{ filename }}</strong><small>{% if last_updated %}Updated {{ last_updated | datetimeformat }}{% else %}No import timestamp available{% endif %}</small></div></div>
+        {% endif %}
+        <div class="catalog-tools">
+            {% if staff_can('catalog_import.manage') %}
+            <a href="{{ url_for('export_prices_excel') }}"><i class="bi bi-download"></i> Export prices</a><a href="{{ url_for('export_price_history_excel') }}"><i class="bi bi-clock-history"></i> Price history</a><a href="{{ url_for('admin_catalog_audit') }}"><i class="bi bi-shield-exclamation"></i> Audit catalog</a>
+            {% endif %}
+            {% if staff_can('products.manage') %}<a href="{{ url_for('admin_upload_images') }}"><i class="bi bi-file-zip"></i> Bulk images</a>{% endif %}
+            {% if staff_can('backup.manage') %}<a href="{{ url_for('admin_backup') }}"><i class="bi bi-database-down"></i> Download database backup</a>{% endif %}
+        </div>
+        {% if staff_can('products.manage') %}<form method="POST" action="{{ url_for('admin_clear_thumbnail_cache') }}" onsubmit="return confirm('Clear all cached thumbnails? They will regenerate automatically on next view.');"><button type="submit" class="cache-control"><i class="bi bi-arrow-clockwise"></i> Clear generated thumbnail cache</button></form>{% endif %}
+    </section>
+    {% endif %}
 </div>
 {% endblock %}

@@ -26,16 +26,18 @@ Browser / installed PWA
 
 ### Main user-facing areas
 
-- **Catalog (`/`)**: searchable/filterable product list, price/status
+- **Staff sign-in (`/login`)**: shared entry point for the configured
+  owner login and staff accounts. Anonymous requests for `/` redirect here.
+- **Private catalog (`/`)**: searchable/filterable product list, price/status
   information, copy-price action, and order-cart controls.
-- **Product detail (`/product/<slug>`)**: public product image,
+- **Product detail (`/product/<slug>`)**: permission-gated product image,
   description, prices, and the same copy/order controls.
-- **Gallery (`/gallery`, `/gallery/<category>`)**: public visual browser
+- **Gallery (`/gallery`, `/gallery/<category>`)**: permission-gated visual browser
   with category collages, image tiles, a full-screen swipe viewer, and
   offline page/image support. It is browsing-only; the List and detail
   pages are the order-entry surfaces.
-- **Order submission (`/order/submit`)**: public endpoint used by sales
-  reps using the browser/PWA cart; server validates the rep and obtains
+- **Order submission (`/order/submit`)**: staff-gated endpoint used by
+  signed-in sales reps using the browser/PWA cart; server validates the rep and obtains
   current prices from SQLite.
 - **Offline field sales (`/api/mobile/*`)**: reps can sign in to the
   catalog PWA, download a price snapshot, save encrypted orders and
@@ -47,9 +49,9 @@ Browser / installed PWA
   a name maps to multiple outlets.
 - **Sales report (`/admin/sales-report`)**: date- and rep-filtered order
   totals, status counts, per-product quantities, and daily activity.
-- **Admin (`/admin/...`)**: login-protected catalog, image, order, sales
-  rep, export, catalog-audit, and bulk-import management.
-- **Updates & Status**: public catalog modal showing the activity feed,
+- **Admin (`/admin/...`)**: permission-gated catalog, inventory, order,
+  finance, staff-account, and role/permission management.
+- **Updates & Status**: private catalog modal showing the activity feed,
   service-worker version, last offline sync, push subscription toggle,
   and a force-refresh action.
 
@@ -83,16 +85,19 @@ Browser / installed PWA
    `static/product-images/<NORMALIZED-ID>.webp`; generated gallery
    thumbnails live under `static/product-images/thumbnails/`. The DB
    `has_image` field is metadata; routes also resolve the file on disk.
-9. **Rep authentication is separate from admin authentication.** Admin
-   pages check `session["admin"] is True` through `require_admin()`. The
-   legacy online browser cart remains public and validates the selected
-   active rep. The offline-ready PWA requires the rep's configured mobile
-   username/password and uses the authenticated `/api/mobile/*` APIs.
-10. **The service worker must not cache authenticated data.** Product,
-    gallery, and public catalog pages have offline support; login/admin
-    navigations are sent to the network. Authenticated mobile API requests
-    bypass Cache Storage. Static asset changes require coordinating the
-    service-worker cache version and its precache list.
+9. **Staff authentication and rep authentication are separate.** Staff
+   sessions use `staff_users` and `roles`/`role_permissions`; the existing
+   configured owner credentials remain a full-access compatibility login.
+   The online browser cart requires staff access and validates the selected
+   active rep. The offline-ready PWA's `/api/mobile/*` APIs continue to use
+   rep bearer tokens.
+10. **Catalog data is private.** `/`, product/gallery pages, `/api/prices`,
+    product image files, and browser order submission require an active
+    staff session with the relevant permission. The service worker keeps
+    offline catalog caches and the browser cart during logout.
+    Authenticated mobile API requests bypass Cache Storage. Static asset
+    changes require coordinating the service-worker cache version and
+    precache list.
 
 ## 3. Repository map
 
@@ -100,7 +105,7 @@ Browser / installed PWA
 
 | File | Responsibility |
 |---|---|
-| `app.py` | Flask initialization, request validation, image route helpers, all page/API/admin routes, Excel upload/export, and Jinja filters. Calls `db.py` for SQLite access, `services.py` for reusable image operations, and `push.py` for notifications. |
+| `app.py` | Flask initialization, staff authentication/permission enforcement, request validation, image route helpers, all page/API/admin routes, Excel upload/export, and Jinja filters. Calls `db.py` for SQLite access, `services.py` for reusable image operations, and `push.py` for notifications. |
 | `db.py` | SQLite schema creation/migrations and every database read/write. Returns product dictionaries in the legacy title-case format expected by templates and `/api/prices`. |
 | `services.py` | Shared product-form validation and reusable image validation, WebP conversion, persistence, deletion, and thumbnail generation. |
 | `push.py` | Sends Web Push payloads to stored browser subscriptions; prunes malformed/expired subscriptions and batches multiple changes into one notification. |
@@ -120,7 +125,7 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 
 | Template | Used for |
 |---|---|
-| `base.html` | Shared document shell, PWA metadata, Bootstrap/font/CSS includes, flash messages, admin sidebar layout, shared catalog JavaScript, and service-worker registration. Hides the admin workspace shell on the public catalog endpoint. |
+| `base.html` | Shared document shell, PWA metadata, Bootstrap/font/CSS includes, flash messages, permission-filtered admin sidebar, shared catalog JavaScript, and service-worker registration. |
 | `index.html` | Public List/catalog view: category rail, search/sort/status filters, product cards, prices, price-change badges, copy action, per-card quantities, desktop order summary, tab bar, order modal, and Updates & Status modal. Loads order, precache, and status scripts. |
 | `product_detail.html` | Public product detail card, optional image/placeholder, description, price/status, copy/order controls, shared tab bar and order modal. |
 | `product_not_found.html` | Friendly 404 page for a product URL that no longer resolves. |
@@ -128,7 +133,11 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `gallery_category.html` | Gallery Level 2: paginated category image grid, search/status filters, full-screen swipe viewer markup, shared tab bar/modal. |
 | `_glass_tabbar.html` | Shared public List/Gallery/Cart/Admin navigation. List and Gallery selection also drive the stored preferred landing mode. |
 | `_order_modal.html` | Shared cart/order dialog, rep dropdown, outlet entry, totals, item controls, and status/error messages. |
-| `login.html` | Admin sign-in form and password visibility toggle. |
+| `login.html` | Staff sign-in form for configured-owner and staff accounts, with password visibility toggle. |
+| `logout.html` | Clears private PWA caches before redirecting to sign-in. |
+| `admin_users.html` | Create, edit, disable, and reset passwords for staff accounts. |
+| `admin_roles.html` | Create roles and edit permission assignments. |
+| `access_denied.html` | Signed-in state for accounts with no enabled workspace permission. |
 | `admin.html` | Admin overview: today's order stats, catalog health, quick links, recent orders, source-file status, exports/audit/bulk-image actions, and thumbnail-cache clearing. |
 | `admin_products.html` | Product table with client-side search/status filtering and Edit/Image/Delete actions. |
 | `admin_images.html` | Image library table, image summary cards, search and has/missing-image filters. |
@@ -150,6 +159,9 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `admin_purchases.html` | Supplier purchase-order list, receipt progress, and estimated order values. |
 | `admin_purchase_order_form.html` | Supplier details and multi-product order creation. |
 | `admin_purchase_order_detail.html` | Ordered/received quantities, partial receipt entry, and unreceived-order cancellation. |
+| `admin_settlements.html` | Finance-checked purchase orders ready for settlement and settlement history. |
+| `admin_settlement_detail.html` | Actual-cost settlement figures, supplier returns, adjustments, and status transitions. |
+| `admin_settlement_print.html` | A5 supplier settlement print/PDF view. |
 
 ### Browser assets
 
@@ -166,7 +178,7 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `static/js/gallery.js` | Stored List/Gallery preference and root redirect; category filtering; category-page search/status filtering and shared catalog-state persistence; viewer slide building, navigation, history/back-button close, and swipe gesture. |
 | `static/js/precache.js` | After catalog load, fetches `/api/prices` and `/api/product-images`, then pre-caches missing product pages, image files, `/gallery`, and category pages into dedicated buckets with concurrency capped at five. Displays progress and records the last successful sync in localStorage. |
 | `static/js/status.js` | Service-worker version request over `MessageChannel`; unread bell dot and last-seen marker; activity list/summary rendering and cursor pagination; push subscribe/unsubscribe UI; last-sync display; cache-clearing force refresh. |
-| `static/sw.js` | PWA service worker, current static cache version `gtm-catalog-v41`, separate persistent product-page/image/gallery cache buckets, request routing/offline strategies, authenticated mobile API cache bypass, version messaging, and push notification display/deep links. |
+| `static/sw.js` | PWA service worker, current static cache version `gtm-catalog-v42`, private catalog/API and separate product-page/image/gallery cache buckets, request routing/offline strategies, authenticated mobile API cache bypass, version messaging, and push notification display/deep links. |
 | `static/manifest.json` | Installable PWA name, start URL/scope, display mode, theme/background, orientation, and icon references. |
 | `static/css/style.css` | Legacy/general styles for the earlier catalog design and shared components. |
 | `static/css/admin.css` | Legacy admin component/layout styles. |
@@ -259,7 +271,13 @@ startup. SQLite access is centralized in `db.py`.
   partial receipts. Each receipt updates the purchase line and stock ledger
   atomically; over-receipt is rejected. Orders with any received stock
   cannot be cancelled. Supplier returns, supplier settlements, and
-  finance approval are not yet implemented.
+  finance approval are handled separately: only fully received and
+  finance-checked orders can enter settlement.
+- Supplier settlements progress through draft, sent, confirmed, and paid.
+  Figures use received quantity × Actual Base, subtract supplier returns,
+  add a signed adjustment, and compare the result with invoice value.
+  Sending snapshots the figures; supplier returns reduce stock immediately
+  and can be removed only while the settlement is a draft.
 - The configured Excel required headers include Base Price, B2C, and
   Supplier. `validate_pricing_rows()` contains additional cost/price
   validations, but the current `/upload` route does not call that helper.
@@ -369,6 +387,9 @@ are:
   `admin_purchase_order_detail()` / `admin_purchase_order_receive()` /
   `admin_purchase_order_cancel()`: create supplier orders, record partial
   receipts, and cancel only unreceived orders.
+- `admin_settlements()` and `admin_supplier_settlement_*()`: prepare
+  settlements for finance-checked purchases, record supplier returns and
+  signed adjustments, snapshot/send figures, confirm, print, and mark paid.
 - `sw()`: serves `static/sw.js` at `/sw.js` with service-worker scope
   allowed at `/`.
 - `login()` / `logout()`: verify configured username/password hash,
@@ -664,25 +685,24 @@ assuming every image helper is defined only in `services.py`.
 
 ## 6. HTTP route reference
 
-“Public” means no admin login is required by the route. It does not mean
-the endpoint has per-rep identity or access control.
+Staff routes require an active session and the listed permission. The
+legacy configured owner login has full access. `/api/mobile/*` routes use
+their documented bearer-token authentication.
 
 | Method | Path | Access | Behavior |
 |---|---|---|---|
-| GET | `/` | Public | List catalog. |
-| GET | `/product/<product_id_slug>` | Public | Detail page; normalized business ID; custom 404 on miss. |
-| GET | `/gallery` | Public | Category collage browser. |
-| GET | `/gallery/<category>` | Public | Category image grid; `?page=` pagination. |
-| GET | `/thumbnails/<product_id>.webp` | Public | Serve or generate gallery thumbnail. |
-| GET | `/api/prices` | Public | Product JSON for app and Power Query; currently includes Supplier in returned product dictionaries. |
-| GET | `/api/product-images` | Public | Existing image paths for precache client. |
-| GET | `/api/price-history` | Public | Public-safe price history; optional `?product_id=`. |
-| GET | `/api/activity` | Public | Activity feed; `limit` capped at 100, optional `before_id` cursor; returns latest raw ID and `has_more`. |
-| GET | `/api/activity/summary` | Public | Activity grouped by event type; `limit` capped at 500, optional `before_id`. |
-| GET | `/api/push/public-key` | Public | Returns VAPID public key. |
-| POST | `/api/push/subscribe` | Public | Validates/stores endpoint and browser keys. |
-| POST | `/api/push/unsubscribe` | Public | Removes endpoint if supplied. |
-| POST | `/order/submit` | Public | Validates rep/outlet/cart then creates or returns idempotent order. |
+| GET | `/` | `catalog.view` | List catalog; anonymous users are redirected to `/login`. |
+| GET | `/product/<product_id_slug>` | `catalog.view` | Detail page; normalized business ID; custom 404 on miss. |
+| GET | `/gallery`, `/gallery/<category>` | `catalog.view` | Category collage and image grid; `?page=` pagination. |
+| GET | `/thumbnails/<product_id>.webp` | `catalog.view` | Serve or generate gallery thumbnail. |
+| GET | `/api/prices` | `catalog.view` | Product JSON feed for staff clients/Power Query; includes Supplier. |
+| GET | `/api/product-images` | `catalog.view` | Existing image paths for precache client. |
+| GET | `/api/price-history` | `catalog.view` | Allowlisted price history; optional `?product_id=`. |
+| GET | `/api/activity` | `catalog.view` | Activity feed; `limit` capped at 100, optional `before_id` cursor; returns latest raw ID and `has_more`. |
+| GET | `/api/activity/summary` | `catalog.view` | Activity grouped by event type; `limit` capped at 500, optional `before_id`. |
+| GET | `/api/push/public-key` | `catalog.view` | Returns VAPID public key. |
+| POST | `/api/push/subscribe`, `/api/push/unsubscribe` | `catalog.view` | Manage browser push subscriptions. |
+| POST | `/order/submit` | `orders.manage` | Validates rep/outlet/cart then creates or returns idempotent order. |
 | POST | `/api/mobile/login` | Public credentials | Rep username/password → bearer token and rep identity; a new login replaces the rep's previous token. |
 | GET | `/api/mobile/catalog` | Mobile bearer | Creates/reuses and returns public-safe catalog and outlet/alias data plus immutable SHA-256 product snapshot ID. |
 | POST | `/api/mobile/sync` | Mobile bearer | Accepts 1–50 orders; each order gets an independent result. Prices use the referenced saved snapshot; selected outlet IDs are verified and ambiguous free-text matches are not guessed. |
@@ -691,10 +711,12 @@ the endpoint has per-rep identity or access control.
 | POST | `/api/mobile/deliveries/sync` | Mobile bearer | Accepts up to 50 retry-safe delivery-quantity or failed-delivery outcomes. Each successful attempt posts only its delivered quantities atomically; the order stays open until complete, while failure cancels the remaining balance. |
 | POST | `/api/mobile/handovers/sync` | Mobile bearer | Records rep-declared cash handovers linked to exact, unhanded delivery cash records. |
 | GET | `/sw.js` | Public | Serves worker with root scope header. |
-| GET/POST | `/login` | Public | Admin username/password-hash login. |
-| GET | `/logout` | Session | Clears session. |
+| GET/POST | `/login` | Public | Configured owner or active staff username/password login. |
+| GET | `/logout` | Session | Clears session and private PWA caches before sign-in. |
 | GET | `/language/<code>` | Public | Saves `en`, `my`, or `zh` in a first-party cookie and safely returns to a local page. |
-| GET | `/admin` | Admin | Dashboard. |
+| GET | `/admin` | `dashboard.view` | Permission-filtered dashboard. |
+| GET/POST | `/admin/users...` | `user_management.manage` | Create/edit/disable staff accounts and reset passwords. |
+| GET/POST | `/admin/roles...` | `role_management.manage` | Create roles and assign permissions. |
 | GET | `/admin/products` | Admin | Product management table. |
 | GET/POST | `/admin/products/add` | Admin | Add product or reuse OOS Product ID. |
 | GET/POST | `/admin/products/<int:product_id>/edit` | Admin | Edit product and view price history. |
@@ -730,6 +752,14 @@ the endpoint has per-rep identity or access control.
 | GET | `/admin/purchases/<int:purchase_order_id>` | Admin | Purchase-order detail and partial receiving form. |
 | POST | `/admin/purchases/<int:purchase_order_id>/receive` | Admin | Post partial/full received quantities into purchase lines and stock ledger atomically. |
 | POST | `/admin/purchases/<int:purchase_order_id>/cancel` | Admin | Cancel only an open order with no received quantities. |
+| POST | `/admin/purchases/<int:purchase_order_id>/settlement` | Admin | Prepare one supplier settlement after full receipt and finance check. |
+| GET | `/admin/settlements` | Admin | Show eligible purchases and settlement history. |
+| GET | `/admin/settlements/<int:settlement_id>` | Admin | View Actual Base calculation, invoice comparison, returns, and settlement status. |
+| POST | `/admin/settlements/<int:settlement_id>/returns` | Admin | Record a supplier return and reduce stock. |
+| POST | `/admin/settlements/<int:settlement_id>/returns/<int:return_id>/delete` | Admin | Remove a draft return and restore stock. |
+| POST | `/admin/settlements/<int:settlement_id>/adjust` | Admin | Save a signed settlement adjustment while draft. |
+| POST | `/admin/settlements/<int:settlement_id>/send`, `/confirm`, `/pay` | Admin | Enforce draft → sent → confirmed → paid transitions; sent figures are locked. |
+| GET | `/admin/settlements/<int:settlement_id>/print` | Admin | Print/save the supplier settlement as PDF. |
 | GET | `/admin/orders/<int:order_id>` | Admin | Order detail. |
 | POST | `/admin/orders/<int:order_id>/status` | Admin | Change order status. |
 | POST | `/admin/orders/<int:order_id>/delete` | Admin | Delete order and line items. |
@@ -737,6 +767,13 @@ the endpoint has per-rep identity or access control.
 | GET | `/admin/export/price-history.xlsx` | Admin | Price history workbook download. |
 | GET/POST | `/admin/catalog-audit` | Admin | DB/Excel duplicate audit and cleaned workbook download. |
 | GET/POST | `/upload` | Admin | Excel catalog upload/import. |
+
+For the remaining rows, `Admin` means an active staff session with the
+specific permission mapped to that endpoint in `app.py`; it is not a
+single shared admin flag. Unmapped routes require the internal
+`admin.access` permission, which is granted to the built-in Owner role
+and configured owner login. The built-in Owner role retains full
+permissions.
 
 ## 7. Mobile order API status
 
@@ -818,21 +855,24 @@ removed.
 
 ### Service-worker cache buckets
 
-- `gtm-catalog-v41`: versioned static assets and public catalog root.
+- `gtm-catalog-v42`: versioned static assets.
   This bucket is refreshed/removed on cache-version changes.
-- `gtm-product-pages-v1`: stable product detail page cache.
-- `gtm-product-images-v1`: stable product image cache.
-- `gtm-gallery-pages-v1`: stable gallery page cache.
+- `gtm-private-data-v1`: private catalog root and API responses; cleared
+  during logout.
+- `gtm-product-pages-v2`: stable private product detail page cache.
+- `gtm-product-images-v2`: stable private product image cache.
+- `gtm-gallery-pages-v2`: stable private gallery page cache.
 
-Gallery/product pages and product images use a cache-first response with
-background refresh when an entry already exists; a first uncached request
-waits for the network. `/` uses the same return-cached-and-refresh pattern.
-Other navigations (including `/login` and `/admin/...`) are network-only
-with no intentionally cached authenticated fallback. `/api/*` is
-network-first with cache fallback. Other static requests are cache-first.
+Catalog and gallery pages use a network-first strategy with cached
+fallback only when offline. Private API responses use the same strategy;
+product images are network-first with offline fallback. Logout clears all
+private data buckets. Other navigations are network-only; authenticated
+mobile API requests bypass Cache Storage. Other static requests are
+cache-first.
 
 `precache.js` and `sw.js` manually duplicate the stable product/gallery
-cache names. Keep them identical. When changing CSS/JS or the static asset
+cache names. Keep them identical. The `v2` names invalidate caches created
+when the catalog was public. When changing CSS/JS or the static asset
 list, bump `CACHE_NAME` in `sw.js`; also ensure every required script is
 listed in `STATIC_ASSETS`. The status-panel force refresh deletes all
 caches except the persistent product-page bucket, then reloads.
@@ -909,6 +949,9 @@ exclusion, date filters, and report rendering.
 `tests/test_inventory.py` covers receipt/issue ledger safety, complete
 stock-count approval and idempotence, admin access checks, product-history
 deletion/reuse guards, and purchase-order partial receiving/cancellation.
+`tests/test_settlements.py` covers settlement eligibility, actual-cost
+snapshots, supplier-return stock movements, draft-only edits, status
+transitions, payment details, and admin access.
 `tests/test_delivery.py` covers assignment/auth boundaries, atomic stock
 issue and retry behavior, quantity-based partial deliveries and completion,
 failed delivery, overcollection rejection, cash-handover
@@ -943,8 +986,8 @@ unless test setup overrides it.
 These are observations about the checked-out code, not instructions to
 silently change behavior:
 
-- `md/PROJECT_HANDOFF.md` says the worker is v21, but the current
-  `static/sw.js` declares `gtm-catalog-v41` and has persistent gallery and
+- `md/PROJECT_HANDOFF.md` may contain older worker references; the current
+  `static/sw.js` declares `gtm-catalog-v42` and has persistent gallery and
   product-image caches.
 - The old `md/gtm_catalog_project_path.md` contains unresolved conflict
   markers. Do not use it as a canonical current-state description.
@@ -957,10 +1000,10 @@ silently change behavior:
   `generation`; the dedicated price-history/activity methods do apply
   generation filters. If changing generation behavior, check those badge
   subqueries too.
-- `/api/prices` is public and serializes Supplier even though Supplier is
-  described in the form as internal and is not displayed in the public
-  UI. Treat this as an intentional/current API contract unless the owner
-  asks to change it.
+- `/api/prices` requires `catalog.view` and serializes Supplier even
+  though Supplier is described in the form as internal and is not
+  displayed in the catalog UI. Treat the field as part of the current
+  authenticated API contract unless the owner asks to change it.
 - `admin_product_delete()` removes the DB row but does not remove its
   image file. The database delete helper likewise does not manage files.
 - Image files and database/workbook contents are ignored runtime data,

@@ -9,6 +9,17 @@
     <a href="{{ url_for('admin_purchases') }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Purchasing</a>
 </div>
 
+{% if settlement_id %}
+<div class="alert alert-info d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <span>A supplier settlement has been prepared for this purchase order.</span>
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_supplier_settlement_detail', settlement_id=settlement_id) }}">Open settlement</a>
+</div>
+{% elif purchase_order.status == 'received' and purchase_order.checked_at %}
+<form method="post" action="{{ url_for('admin_supplier_settlement_create', purchase_order_id=purchase_order.id) }}" class="mb-4">
+    <button class="btn btn-outline-success" type="submit"><i class="bi bi-cash-stack"></i> Prepare supplier settlement</button>
+</form>
+{% endif %}
+
 <div class="row g-3 mb-4">
     <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Supplier reference</div><div class="fw-semibold">{{ purchase_order.invoice_number or '—' }}</div></div></div>
     <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Created by</div><div class="fw-semibold">{{ purchase_order.created_by or '—' }}</div></div></div>

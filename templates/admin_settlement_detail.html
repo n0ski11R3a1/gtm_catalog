@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}{{ settlement.settlement_code }} · Supplier settlement{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">{{ settlement.settlement_code }}</h2>
+        <p class="text-muted mb-0">{{ settlement.supplier }} · {{ settlement.order_code }} · {{ settlement.status|title }}</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_supplier_settlement_print', settlement_id=settlement.id) }}" target="_blank" class="btn btn-outline-primary"><i class="bi bi-printer"></i> Print</a>
+        <a href="{{ url_for('admin_settlements') }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Settlements</a>
+    </div>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Purchase order</div><a class="fw-semibold" href="{{ url_for('admin_purchase_order_detail', purchase_order_id=settlement.purchase_order_id) }}">{{ settlement.order_code }}</a></div></div>
+    <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Supplier invoice</div><div class="fw-semibold">{{ settlement.invoice_number or '—' }}</div></div></div>
+    <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Prepared by</div><div class="fw-semibold">{{ settlement.prepared_by or '—' }}</div></div></div>
+    <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Status</div><span class="badge {% if settlement.status == 'paid' %}text-bg-success{% elif settlement.status == 'confirmed' %}text-bg-primary{% elif settlement.status == 'sent' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">{{ settlement.status|title }}</span></div></div>
+</div>
+
+{% if settlement.status == 'paid' %}
+<div class="alert alert-success">
+    Paid {{ settlement.paid_at }} by {{ settlement.paid_by or '—' }} via {{ settlement.pay_method|replace('_', ' ')|title }}{% if settlement.pay_ref %} · Reference {{ settlement.pay_ref }}{% endif %}.
+</div>
+{% endif %}
+
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-calculator"></i> Settlement basis</div>
+    <p class="small text-muted">Payable is calculated from Actual Base × received quantity, less supplier returns, plus or minus the adjustment. Invoice value is shown for comparison.</p>
+    {% if settlement.figures.missing %}
+    <div class="alert alert-warning">Actual Base is missing for: {{ settlement.figures.missing|join(', ') }}. Add the internal cost before sending this settlement.</div>
+    {% endif %}
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Product</th><th class="text-end">Received</th><th class="text-end">Invoice unit cost</th><th class="text-end">Actual Base</th><th class="text-end">Invoice value</th><th class="text-end">Settlement value</th></tr></thead>
+            <tbody>
+            {% for line in settlement.figures.lines %}
+                <tr>
+                    <td><strong>{{ line.product_name }}</strong><small class="d-block text-muted">{{ line.product_id }} · {{ line.unit }}</small></td>
+                    <td class="text-end">{{ '%g'|format(line.quantity) }}</td>
+                    <td class="text-end">{{ '{:,.2f}'.format(line.unit_cost) }} Ks</td>
+                    <td class="text-end">{% if line.actual_base is not none %}{{ '{:,.2f}'.format(line.actual_base) }} Ks{% else %}—{% endif %}</td>
+                    <td class="text-end">{{ '{:,.2f}'.format(line.bill_total) }} Ks</td>
+                    <td class="text-end">{% if line.actual_total is not none %}{{ '{:,.2f}'.format(line.actual_total) }} Ks{% else %}—{% endif %}</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="6" class="text-center text-muted py-4">No received purchase lines.</td></tr>
+            {% endfor %}
+            </tbody>
+            <tfoot>
+                <tr><th colspan="4">Totals</th><th class="text-end">{{ '{:,.2f}'.format(settlement.figures.bill) }} Ks</th><th class="text-end">{{ '{:,.2f}'.format(settlement.figures.gross) }} Ks</th></tr>
+            </tfoot>
+        </table>
+    </div>
+</section>
+
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-box-arrow-up-right"></i> Supplier returns</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Return</th><th>Product</th><th class="text-end">Quantity</th><th class="text-end">Unit cost</th><th class="text-end">Value</th><th>Reason</th>{% if settlement.status == 'draft' %}<th></th>{% endif %}</tr></thead>
+            <tbody>
+            {% for returned in settlement.supplier_returns %}
+                <tr>
+                    <td>{{ returned.return_code }}</td>
+                    <td>{{ returned.product_name }}<small class="d-block text-muted">{{ returned.product_id }}</small></td>
+                    <td class="text-end">{{ '%g'|format(returned.quantity) }}</td>
+                    <td class="text-end">{{ '{:,.2f}'.format(returned.cost) }} Ks</td>
+                    <td class="text-end">{{ '{:,.2f}'.format(returned.quantity * returned.cost) }} Ks</td>
+                    <td>{{ returned.reason }}</td>
+                    {% if settlement.status == 'draft' %}
+                    <td class="text-end">
+                        <form method="post" action="{{ url_for('admin_supplier_settlement_return_delete', settlement_id=settlement.id, return_id=returned.id) }}" onsubmit="return confirm('Remove this return and restore stock?')">
+                            <button class="btn btn-sm btn-outline-danger" type="submit">Remove</button>
+                        </form>
+                    </td>
+                    {% endif %}
+                </tr>
+            {% else %}
+                <tr><td colspan="{% if settlement.status == 'draft' %}7{% else %}6{% endif %}" class="text-center text-muted py-4">No supplier returns recorded.</td></tr>
+            {% endfor %}
+            </tbody>
+            <tfoot><tr><th colspan="4">Returns total</th><th class="text-end">{{ '{:,.2f}'.format(settlement.figures.return_value) }} Ks</th><th colspan="{% if settlement.status == 'draft' %}2{% else %}1{% endif %}"></th></tr></tfoot>
+        </table>
+    </div>
+
+    {% if settlement.status == 'draft' %}
+    <form method="post" action="{{ url_for('admin_supplier_settlement_return_add', settlement_id=settlement.id) }}" class="border-top mt-3 pt-3">
+        <h3 class="h6 fw-bold">Record supplier return</h3>
+        <div class="row g-2 align-items-end">
+            <div class="col-md-4"><label class="form-label" for="returnProduct">Product</label><select class="form-select" id="returnProduct" name="product_pk" required>{% for item in settlement['items'] if item.received_quantity > 0 %}<option value="{{ item.product_pk }}">{{ item.product_name }} · {{ '%g'|format(item.received_quantity) }} received</option>{% endfor %}</select></div>
+            <div class="col-md-2"><label class="form-label" for="returnQuantity">Quantity</label><input class="form-control" id="returnQuantity" name="quantity" type="number" min="0.000001" step="any" required></div>
+            <div class="col-md-2"><label class="form-label" for="returnCost">Unit cost (optional)</label><input class="form-control" id="returnCost" name="cost" type="number" min="0.000001" step="any" placeholder="Use Actual Base"></div>
+            <div class="col-md-3"><label class="form-label" for="returnReason">Reason</label><input class="form-control" id="returnReason" name="reason" maxlength="500" required></div>
+            <div class="col-md-1"><button class="btn btn-outline-primary w-100" type="submit" aria-label="Record supplier return"><i class="bi bi-plus-lg"></i></button></div>
+        </div>
+        <p class="small text-muted mb-0 mt-2">Recording a return immediately reduces inventory. Removing a draft return restores stock.</p>
+    </form>
+    {% endif %}
+</section>
+
+{% if settlement.status == 'draft' %}
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-sliders"></i> Adjustment</div>
+    <form method="post" action="{{ url_for('admin_supplier_settlement_adjust', settlement_id=settlement.id) }}" class="row g-2 align-items-end">
+        <div class="col-md-3"><label class="form-label" for="settlementAdjustment">Adjustment (+/− Ks)</label><input class="form-control" id="settlementAdjustment" name="adjustment" type="number" step="any" value="{{ settlement.adjust }}" required></div>
+        <div class="col-md-7"><label class="form-label" for="settlementAdjustmentNote">Note</label><input class="form-control" id="settlementAdjustmentNote" name="adjustment_note" maxlength="500" value="{{ settlement.adjust_note }}"></div>
+        <div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Save adjustment</button></div>
+    </form>
+</section>
+{% elif settlement.adjust %}
+<p class="text-muted">Adjustment: {{ '{:,.2f}'.format(settlement.adjust) }} Ks{% if settlement.adjust_note %} · {{ settlement.adjust_note }}{% endif %}</p>
+{% endif %}
+
+<section class="dashboard-card">
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+        <div>
+            <div class="text-muted small">Supplier payable</div>
+            <div class="h3 fw-bold mb-0">{{ '{:,.2f}'.format(settlement.final_amount if settlement.final_amount is not none else settlement.figures.payable) }} Ks</div>
+            <div class="small text-muted">Actual value − returns{% if settlement.adjust %} + adjustment{% endif %}</div>
+        </div>
+        {% if settlement.status == 'draft' %}
+        <form method="post" action="{{ url_for('admin_supplier_settlement_send', settlement_id=settlement.id) }}" onsubmit="return confirm('Lock these figures and mark the settlement as sent to the supplier?')">
+            <button class="btn btn-primary" type="submit" {% if settlement.figures.missing %}disabled{% endif %}><i class="bi bi-send"></i> Confirm and send</button>
+        </form>
+        {% elif settlement.status == 'sent' %}
+        <form method="post" action="{{ url_for('admin_supplier_settlement_confirm', settlement_id=settlement.id) }}" onsubmit="return confirm('Record that the supplier confirmed this settlement?')">
+            <button class="btn btn-primary" type="submit"><i class="bi bi-check2-circle"></i> Record supplier confirmation</button>
+        </form>
+        {% elif settlement.status == 'confirmed' %}
+        <form method="post" action="{{ url_for('admin_supplier_settlement_pay', settlement_id=settlement.id) }}" class="row g-2 align-items-end">
+            <div class="col"><label class="form-label" for="paymentDate">Paid date</label><input class="form-control" id="paymentDate" type="date" name="paid_at" value="{{ payment_date }}" required></div>
+            <div class="col"><label class="form-label" for="paymentMethod">Payment method</label><select class="form-select" id="paymentMethod" name="pay_method" required><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="other">Other</option></select></div>
+            <div class="col"><label class="form-label" for="paymentReference">Reference</label><input class="form-control" id="paymentReference" name="pay_ref" maxlength="120"></div>
+            <div class="col-auto"><button class="btn btn-success" type="submit"><i class="bi bi-cash-coin"></i> Record payment</button></div>
+        </form>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

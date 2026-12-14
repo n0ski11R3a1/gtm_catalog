@@ -16,9 +16,9 @@
 // rename the other to match, or the two will silently stop agreeing on
 // where product/gallery pages or images live.
 
-const PRODUCT_PAGES_CACHE = 'gtm-product-pages-v1';
-const PRODUCT_IMAGES_CACHE = 'gtm-product-images-v1';
-const GALLERY_PAGES_CACHE = 'gtm-gallery-pages-v1';
+const PRODUCT_PAGES_CACHE = 'gtm-product-pages-v2';
+const PRODUCT_IMAGES_CACHE = 'gtm-product-images-v2';
+const GALLERY_PAGES_CACHE = 'gtm-gallery-pages-v2';
 const PRECACHE_CONCURRENCY = 5;
 
 // Read by status.js's Updates & Status panel to show "Last Offline Sync".
@@ -173,7 +173,7 @@ async function runProductPrecache() {
             const item = toFetch[nextIndex++];
             try {
                 const response = await fetch(item.url);
-                if (response.ok) {
+                if (response.ok && !response.redirected) {
                     await item.cache.put(item.url, response);
                 }
             } catch (e) {

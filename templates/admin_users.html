@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Staff accounts{% endblock %}
+{% block content %}
+<div class="admin-page-header mb-4">
+    <h2 class="fw-bold mb-1">Staff accounts</h2>
+    <p class="text-muted mb-0">Create staff logins and assign each account a permission role.</p>
+</div>
+
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-person-plus"></i> Add staff account</div>
+    {% if roles %}
+    <form method="post" action="{{ url_for('admin_user_add') }}" class="row g-3">
+        <div class="col-md-3">
+            <label class="form-label">Username</label>
+            <input class="form-control" name="username" minlength="3" maxlength="64" required autocomplete="off">
+        </div>
+        <div class="col-md-3">
+            <label class="form-label">Display name</label>
+            <input class="form-control" name="display_name" maxlength="120" required>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Initial password</label>
+            <input class="form-control" type="password" name="password" minlength="8" required autocomplete="new-password">
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Role</label>
+            <select class="form-select" name="role_id" required>
+                {% for role in roles %}<option value="{{ role.id }}">{{ role.label }}</option>{% endfor %}
+            </select>
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+            <button class="btn btn-primary w-100" type="submit">Create account</button>
+        </div>
+    </form>
+    {% else %}
+    <p class="text-muted mb-0">Create a role before adding staff accounts.</p>
+    {% endif %}
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-people"></i> Existing accounts</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Username</th><th>Display name</th><th>Role</th><th>Status</th><th>Set new password</th><th></th></tr></thead>
+            <tbody>
+            {% for staff_user in staff_users %}
+                <tr>
+                    <td>
+                        <form id="edit-user-{{ staff_user.id }}" method="post" action="{{ url_for('admin_user_edit', staff_user_id=staff_user.id) }}"></form>
+                        <strong>{{ staff_user.username }}</strong>
+                    </td>
+                    <td><input form="edit-user-{{ staff_user.id }}" class="form-control form-control-sm" name="display_name" value="{{ staff_user.display_name }}" maxlength="120" required></td>
+                    <td>
+                        <select form="edit-user-{{ staff_user.id }}" class="form-select form-select-sm" name="role_id">
+                            {% for role in roles %}<option value="{{ role.id }}" {% if role.id == staff_user.role_id %}selected{% endif %}>{{ role.label }}</option>{% endfor %}
+                        </select>
+                    </td>
+                    <td>
+                        <select form="edit-user-{{ staff_user.id }}" class="form-select form-select-sm" name="active">
+                            <option value="1" {% if staff_user.active %}selected{% endif %}>Active</option>
+                            <option value="0" {% if not staff_user.active %}selected{% endif %}>Disabled</option>
+                        </select>
+                    </td>
+                    <td><input form="edit-user-{{ staff_user.id }}" class="form-control form-control-sm" type="password" name="password" minlength="8" placeholder="Leave blank to keep" autocomplete="new-password"></td>
+                    <td><button form="edit-user-{{ staff_user.id }}" class="btn btn-sm btn-outline-primary" type="submit">Save</button></td>
+                </tr>
+            {% else %}
+                <tr><td colspan="6" class="text-center text-muted py-4">No staff accounts have been created.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

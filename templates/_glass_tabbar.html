@@ -17,15 +17,10 @@
         <span class="tab-label">Cart</span>
     </button>
 
-    {% if session.get('admin') %}
-    <a href="{{ url_for('admin') }}" class="tab-item" aria-label="Admin Dashboard">
+    {% if staff_landing_url != url_for('home') %}
+    <a href="{{ staff_landing_url }}" class="tab-item" aria-label="Open workspace">
         <i class="bi bi-speedometer2"></i>
-        <span class="tab-label">Admin</span>
-    </a>
-    {% else %}
-    <a href="{{ url_for('login') }}" class="tab-item" aria-label="Admin Login">
-        <i class="bi bi-shield-lock"></i>
-        <span class="tab-label">Admin</span>
+        <span class="tab-label">Workspace</span>
     </a>
     {% endif %}
 </nav>

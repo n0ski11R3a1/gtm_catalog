@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Signing out</title>
+</head>
+<body>
+    <p>Signing out...</p>
+    <script>
+        const privateCaches = [
+            'gtm-catalog-v41',
+            'gtm-private-data-v1',
+            'gtm-product-pages-v1',
+            'gtm-product-pages-v2',
+            'gtm-product-images-v1',
+            'gtm-product-images-v2',
+            'gtm-gallery-pages-v1',
+            'gtm-gallery-pages-v2'
+        ];
+        const clearPrivateCaches = 'caches' in window
+            ? Promise.all(privateCaches.map((name) => caches.delete(name)))
+            : Promise.resolve();
+        try {
+            localStorage.removeItem('gtm_order_cart_v1');
+            localStorage.removeItem('gtm_order_idempotency_key_v1');
+        } catch (error) {
+            // Local storage may be disabled; continue clearing network caches.
+        }
+        clearPrivateCaches
+            .finally(() => window.location.replace('{{ url_for("login") }}'));
+    </script>
+</body>
+</html>

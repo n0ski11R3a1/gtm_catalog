@@ -323,6 +323,8 @@ def test_timeago_formats_relative_times():
 def test_catalog_page_renders_price_change_markers():
     from app import app
     client = app.test_client()
+    with client.session_transaction() as session:
+        session["admin"] = True
     response = client.get("/")
     assert response.status_code == 200
     html = response.get_data(as_text=True)

@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}{{ settlement.settlement_code }} · Supplier settlement{% endblock %}
+{% block extra_css %}
+<style>
+    @page { size: A5 portrait; margin: 12mm; }
+    .settlement-print-sheet { max-width: 760px; margin: 0 auto; padding: 2rem; background: #fff; border: 1px solid #dee2e6; }
+    @media print {
+        .admin-sidebar, .admin-mobile-header, .settlement-print-actions, .alert { display: none !important; }
+        .admin-app-shell, .admin-workspace { display: block !important; }
+        .admin-content { max-width: none !important; padding: 0 !important; }
+        .settlement-print-sheet { max-width: none; margin: 0; padding: 0; border: 0; }
+        body { background: #fff !important; }
+    }
+</style>
+{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center gap-2 mb-3 settlement-print-actions">
+    <a href="{{ url_for('admin_supplier_settlement_detail', settlement_id=settlement.id) }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Settlement</a>
+    <button class="btn btn-primary" type="button" onclick="window.print()"><i class="bi bi-printer"></i> Print / Save PDF</button>
+</div>
+<article class="settlement-print-sheet">
+    <header class="d-flex justify-content-between align-items-start border-bottom pb-3 mb-3">
+        <div><h1 class="h3 fw-bold mb-1">GTM Catalog</h1><p class="text-muted mb-0">Supplier settlement</p></div>
+        <div class="text-end"><div class="fw-bold">{{ settlement.settlement_code }}</div><div>{{ settlement.created_at|sqlitedatetime }}</div></div>
+    </header>
+    <section class="row g-3 mb-4">
+        <div class="col-6"><small class="text-muted d-block">Supplier</small><strong>{{ settlement.supplier }}</strong></div>
+        <div class="col-6"><small class="text-muted d-block">Purchase order</small><strong>{{ settlement.order_code }}</strong></div>
+        <div class="col-6"><small class="text-muted d-block">Supplier invoice</small><strong>{{ settlement.invoice_number or '—' }}</strong></div>
+        <div class="col-6"><small class="text-muted d-block">Status</small><strong>{{ settlement.status|title }}</strong></div>
+    </section>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead><tr><th>Product</th><th class="text-end">Qty</th><th class="text-end">Actual Base</th><th class="text-end">Actual value</th></tr></thead>
+            <tbody>
+            {% for line in settlement.figures.lines %}
+                <tr><td>{{ line.product_name }}<small class="d-block text-muted">{{ line.product_id }}</small></td><td class="text-end">{{ '%g'|format(line.quantity) }}</td><td class="text-end">{% if line.actual_base is not none %}{{ '{:,.2f}'.format(line.actual_base) }} Ks{% else %}—{% endif %}</td><td class="text-end">{% if line.actual_total is not none %}{{ '{:,.2f}'.format(line.actual_total) }} Ks{% else %}—{% endif %}</td></tr>
+            {% endfor %}
+            </tbody>
+            <tfoot>
+                <tr><td colspan="3" class="text-end">Actual total</td><td class="text-end">{{ '{:,.2f}'.format(settlement.figures.gross) }} Ks</td></tr>
+                <tr><td colspan="3" class="text-end">Supplier returns</td><td class="text-end">− {{ '{:,.2f}'.format(settlement.figures.return_value) }} Ks</td></tr>
+                {% if settlement.adjust %}<tr><td colspan="3" class="text-end">Adjustment</td><td class="text-end">{{ '{:,.2f}'.format(settlement.adjust) }} Ks</td></tr>{% endif %}
+                <tr class="fw-bold"><td colspan="3" class="text-end">Payable</td><td class="text-end">{{ '{:,.2f}'.format(settlement.final_amount if settlement.final_amount is not none else settlement.figures.payable) }} Ks</td></tr>
+            </tfoot>
+        </table>
+    </div>
+    {% if settlement.adjust_note %}<p class="small text-muted border-top pt-3 mb-0">Adjustment note: {{ settlement.adjust_note }}</p>{% endif %}
+</article>
+{% endblock %}

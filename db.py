@@ -60,6 +60,118 @@ def init_db():
         )
     """)
 
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS roles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            label TEXT NOT NULL,
+            is_system INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS role_permissions (
+            role_id INTEGER NOT NULL,
+            perm_key TEXT NOT NULL,
+            PRIMARY KEY (role_id, perm_key),
+            FOREIGN KEY (role_id) REFERENCES roles(id) ON DELETE CASCADE
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS staff_users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            role_id INTEGER NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (role_id) REFERENCES roles(id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS staff_role_seed_state (
+            role_name TEXT PRIMARY KEY,
+            seeded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    staff_permissions = (
+        "admin.access",
+        "dashboard.view",
+        "catalog.view",
+        "products.manage",
+        "orders.manage",
+        "deliveries.manage",
+        "returns.manage",
+        "outlets.manage",
+        "sales_report.view",
+        "finance.manage",
+        "communications.manage",
+        "attendance.view",
+        "backup.manage",
+        "inventory.manage",
+        "stock_counts.manage",
+        "purchases.manage",
+        "settlements.manage",
+        "catalog_import.manage",
+        "user_management.manage",
+        "role_management.manage",
+        "team.manage",
+    )
+    role_bundles = {
+        "owner": staff_permissions,
+        "warehouse": (
+            "dashboard.view", "catalog.view", "inventory.manage",
+            "stock_counts.manage", "purchases.manage",
+        ),
+        "sales": (
+            "dashboard.view", "catalog.view", "orders.manage",
+            "outlets.manage", "team.manage",
+        ),
+        "finance": (
+            "dashboard.view", "catalog.view", "sales_report.view",
+            "finance.manage", "returns.manage", "inventory.manage",
+            "purchases.manage", "settlements.manage",
+        ),
+    }
+    role_labels = {
+        "owner": "Owner",
+        "warehouse": "Warehouse",
+        "sales": "Sales",
+        "finance": "Finance",
+    }
+    for role_name, permissions in role_bundles.items():
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO roles (name, label, is_system)
+            VALUES (?, ?, 1)
+            """,
+            (role_name, role_labels[role_name]),
+        )
+        role = conn.execute(
+            "SELECT id FROM roles WHERE name = ?", (role_name,)
+        ).fetchone()
+        seed_state = conn.execute(
+            "SELECT 1 FROM staff_role_seed_state WHERE role_name = ?",
+            (role_name,),
+        ).fetchone()
+        if not seed_state:
+            has_permissions = conn.execute(
+                "SELECT 1 FROM role_permissions WHERE role_id = ? LIMIT 1",
+                (role["id"],),
+            ).fetchone()
+            if not has_permissions:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO role_permissions (role_id, perm_key) VALUES (?, ?)",
+                    [(role["id"], key) for key in permissions],
+                )
+            conn.execute(
+                "INSERT INTO staff_role_seed_state (role_name) VALUES (?)",
+                (role_name,),
+            )
+
     # Append-only log of every retail/wholesale change. product_id here is
     # the business key ("GTM - 0001"), NOT the products.id autoincrement pk -
     # that way history survives even if a product is deleted and re-added
@@ -682,6 +794,50 @@ def init_db():
     """)
 
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS supplier_settlements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            settlement_code TEXT NOT NULL UNIQUE,
+            purchase_order_id INTEGER NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'draft'
+                CHECK (status IN ('draft', 'sent', 'confirmed', 'paid')),
+            adjust REAL NOT NULL DEFAULT 0,
+            adjust_note TEXT NOT NULL DEFAULT '',
+            figures_json TEXT,
+            final_amount REAL,
+            prepared_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            sent_at TEXT,
+            confirmed_at TEXT,
+            paid_at TEXT,
+            pay_method TEXT,
+            pay_ref TEXT NOT NULL DEFAULT '',
+            paid_by TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS supplier_returns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            return_code TEXT NOT NULL UNIQUE,
+            settlement_id INTEGER NOT NULL,
+            purchase_order_id INTEGER NOT NULL,
+            product_pk INTEGER NOT NULL,
+            product_generation INTEGER NOT NULL DEFAULT 1,
+            product_id TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            unit TEXT NOT NULL DEFAULT '',
+            quantity REAL NOT NULL CHECK (quantity > 0),
+            cost REAL NOT NULL CHECK (cost >= 0),
+            reason TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_supplier_returns_settlement
+        ON supplier_returns(settlement_id, id)
+    """)
+
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS product_returns (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             order_id INTEGER,
@@ -802,6 +958,342 @@ def init_db():
         # notification bell with 200+ "product added" entries on day one
         # instead of starting with a clean feed.
         import_excel_into_db(EXCEL_FILE, replace=True, log_activity=False)
+
+
+STAFF_PERMISSION_KEYS = (
+    "admin.access",
+    "dashboard.view",
+    "catalog.view",
+    "products.manage",
+    "orders.manage",
+    "deliveries.manage",
+    "returns.manage",
+    "outlets.manage",
+    "sales_report.view",
+    "finance.manage",
+    "communications.manage",
+    "attendance.view",
+    "backup.manage",
+    "inventory.manage",
+    "stock_counts.manage",
+    "purchases.manage",
+    "settlements.manage",
+    "catalog_import.manage",
+    "user_management.manage",
+    "role_management.manage",
+    "team.manage",
+)
+
+
+def get_staff_user_by_username(username):
+    username = str(username or "").strip()
+    if not username:
+        return None
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT u.*, r.name AS role_name, r.label AS role_label
+            FROM staff_users u
+            JOIN roles r ON r.id = u.role_id
+            WHERE u.username = ? AND u.active = 1
+            """,
+            (username,),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_staff_user(staff_user_id):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT u.*, r.name AS role_name, r.label AS role_label
+            FROM staff_users u
+            JOIN roles r ON r.id = u.role_id
+            WHERE u.id = ?
+            """,
+            (staff_user_id,),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_staff_user_permissions(staff_user_id):
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT rp.perm_key
+            FROM staff_users u
+            JOIN role_permissions rp ON rp.role_id = u.role_id
+            WHERE u.id = ? AND u.active = 1
+            """,
+            (staff_user_id,),
+        ).fetchall()
+        return {row["perm_key"] for row in rows}
+    finally:
+        conn.close()
+
+
+def get_staff_users():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT u.id, u.username, u.display_name, u.role_id, u.active,
+                   u.created_by, u.created_at, u.updated_at,
+                   r.name AS role_name, r.label AS role_label
+            FROM staff_users u
+            JOIN roles r ON r.id = u.role_id
+            ORDER BY u.active DESC, u.display_name COLLATE NOCASE, u.username
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def get_staff_roles():
+    conn = get_db_connection()
+    try:
+        roles = conn.execute(
+            """
+            SELECT r.*,
+                   (SELECT COUNT(*) FROM staff_users u WHERE u.role_id = r.id) AS user_count
+            FROM roles r
+            ORDER BY r.is_system DESC, r.label COLLATE NOCASE
+            """
+        ).fetchall()
+        result = []
+        for role in roles:
+            data = dict(role)
+            data["permissions"] = {
+                row["perm_key"]
+                for row in conn.execute(
+                    "SELECT perm_key FROM role_permissions WHERE role_id = ?",
+                    (role["id"],),
+                ).fetchall()
+            }
+            result.append(data)
+        return result
+    finally:
+        conn.close()
+
+
+def create_staff_user(username, display_name, password_hash, role_id, *, actor=""):
+    username = str(username or "").strip()
+    display_name = str(display_name or "").strip()
+    password_hash = str(password_hash or "").strip()
+    actor = str(actor or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,64}", username):
+        raise ValueError("Username must be 3-64 letters, numbers, dots, dashes, or underscores.")
+    if not display_name or len(display_name) > 120:
+        raise ValueError("Display name is required and must be 120 characters or fewer.")
+    if not password_hash or len(password_hash) > 512:
+        raise ValueError("A valid password is required.")
+    if len(actor) > 120:
+        raise ValueError("Creator name is too long.")
+    try:
+        role_id = int(role_id)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a valid role.") from None
+
+    conn = get_db_connection()
+    try:
+        role = conn.execute(
+            "SELECT id FROM roles WHERE id = ?", (role_id,)
+        ).fetchone()
+        if role is None:
+            raise ValueError("Choose a valid role.")
+        if conn.execute(
+            "SELECT 1 FROM staff_users WHERE username = ? COLLATE NOCASE",
+            (username,),
+        ).fetchone():
+            raise ValueError("That username is already in use.")
+        cursor = conn.execute(
+            """
+            INSERT INTO staff_users
+                (username, display_name, password_hash, role_id, created_by)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (username, display_name, password_hash, role_id, actor),
+        )
+        conn.commit()
+        return cursor.lastrowid
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def update_staff_user(
+    staff_user_id,
+    display_name,
+    role_id,
+    active,
+    *,
+    password_hash=None,
+):
+    display_name = str(display_name or "").strip()
+    if not display_name or len(display_name) > 120:
+        raise ValueError("Display name is required and must be 120 characters or fewer.")
+    try:
+        role_id = int(role_id)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a valid role.") from None
+    if isinstance(active, bool):
+        active_value = int(active)
+    elif str(active).strip().lower() in {"1", "true", "yes", "on"}:
+        active_value = 1
+    elif str(active).strip().lower() in {"0", "false", "no", "off"}:
+        active_value = 0
+    else:
+        raise ValueError("Choose a valid account status.")
+    if password_hash is not None:
+        password_hash = str(password_hash).strip()
+        if not password_hash or len(password_hash) > 512:
+            raise ValueError("A valid password is required.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM roles WHERE id = ?", (role_id,)
+        ).fetchone() is None:
+            raise ValueError("Choose a valid role.")
+        if conn.execute(
+            "SELECT 1 FROM staff_users WHERE id = ?", (staff_user_id,)
+        ).fetchone() is None:
+            raise ValueError("Staff account not found.")
+        if password_hash is None:
+            conn.execute(
+                """
+                UPDATE staff_users
+                SET display_name = ?, role_id = ?, active = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (display_name, role_id, active_value, staff_user_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE staff_users
+                SET display_name = ?, role_id = ?, active = ?,
+                    password_hash = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (display_name, role_id, active_value, password_hash, staff_user_id),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _validate_staff_permissions(permissions):
+    if not isinstance(permissions, (list, tuple, set)):
+        raise ValueError("Choose valid permissions.")
+    values = set(permissions)
+    if values - set(STAFF_PERMISSION_KEYS):
+        raise ValueError("Choose valid permissions.")
+    return values
+
+
+def create_staff_role(name, label, permissions):
+    name = str(name or "").strip().lower()
+    label = str(label or "").strip()
+    permissions = _validate_staff_permissions(permissions)
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,39}", name):
+        raise ValueError("Role ID must be 2-40 lowercase letters, numbers, dashes, or underscores.")
+    if not label or len(label) > 80:
+        raise ValueError("Role name is required and must be 80 characters or fewer.")
+    conn = get_db_connection()
+    try:
+        if conn.execute(
+            "SELECT 1 FROM roles WHERE name = ?", (name,)
+        ).fetchone():
+            raise ValueError("That role ID is already in use.")
+        cursor = conn.execute(
+            "INSERT INTO roles (name, label) VALUES (?, ?)",
+            (name, label),
+        )
+        role_id = cursor.lastrowid
+        conn.executemany(
+            "INSERT INTO role_permissions (role_id, perm_key) VALUES (?, ?)",
+            [(role_id, permission) for permission in sorted(permissions)],
+        )
+        conn.commit()
+        return role_id
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def update_staff_role(role_id, label, permissions):
+    label = str(label or "").strip()
+    permissions = _validate_staff_permissions(permissions)
+    if not label or len(label) > 80:
+        raise ValueError("Role name is required and must be 80 characters or fewer.")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        role = conn.execute(
+            "SELECT id, name FROM roles WHERE id = ?", (role_id,)
+        ).fetchone()
+        if role is None:
+            raise ValueError("Role not found.")
+        if role["name"] == "owner":
+            permissions = set(STAFF_PERMISSION_KEYS)
+        conn.execute(
+            "UPDATE roles SET label = ? WHERE id = ?", (label, role_id)
+        )
+        conn.execute(
+            "DELETE FROM role_permissions WHERE role_id = ?", (role_id,)
+        )
+        conn.executemany(
+            "INSERT INTO role_permissions (role_id, perm_key) VALUES (?, ?)",
+            [(role_id, permission) for permission in sorted(permissions)],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def delete_staff_role(role_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        role = conn.execute(
+            "SELECT is_system FROM roles WHERE id = ?", (role_id,)
+        ).fetchone()
+        if role is None:
+            raise ValueError("Role not found.")
+        if role["is_system"]:
+            raise ValueError("Built-in roles cannot be deleted.")
+        if conn.execute(
+            "SELECT 1 FROM staff_users WHERE role_id = ? LIMIT 1", (role_id,)
+        ).fetchone():
+            raise ValueError("A role assigned to staff accounts cannot be deleted.")
+        conn.execute("DELETE FROM roles WHERE id = ?", (role_id,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 # ------------------------
@@ -5767,6 +6259,586 @@ def cancel_purchase_order(purchase_order_id):
             "UPDATE purchase_orders SET status = 'cancelled' WHERE id = ?",
             (purchase_order_id,),
         )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _supplier_settlement_return_rows(conn, settlement_id):
+    rows = conn.execute(
+        """
+        SELECT * FROM supplier_returns
+        WHERE settlement_id = ?
+        ORDER BY id
+        """,
+        (settlement_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _supplier_settlement_live_figures(conn, settlement):
+    items = conn.execute(
+        """
+        SELECT i.product_pk, i.product_id, i.product_name, i.unit,
+               i.generation, i.received_quantity, i.unit_cost,
+               p.actual_base
+        FROM purchase_order_items i
+        LEFT JOIN products p ON p.id = i.product_pk
+        WHERE i.purchase_order_id = ?
+        ORDER BY i.product_id
+        """,
+        (settlement["purchase_order_id"],),
+    ).fetchall()
+
+    lines = []
+    missing = []
+    gross = 0.0
+    bill = 0.0
+    for item in items:
+        quantity = float(item["received_quantity"] or 0)
+        unit_cost = float(item["unit_cost"] or 0)
+        actual_base = item["actual_base"]
+        actual_total = (
+            quantity * float(actual_base)
+            if actual_base is not None and float(actual_base) > 0
+            else None
+        )
+        bill_total = quantity * unit_cost
+        if actual_total is None:
+            missing.append(item["product_name"])
+        else:
+            gross += actual_total
+        bill += bill_total
+        lines.append({
+            "product_pk": item["product_pk"],
+            "product_id": item["product_id"],
+            "product_name": item["product_name"],
+            "unit": item["unit"],
+            "quantity": quantity,
+            "unit_cost": unit_cost,
+            "actual_base": actual_base,
+            "bill_total": bill_total,
+            "actual_total": actual_total,
+        })
+
+    returns = _supplier_settlement_return_rows(conn, settlement["id"])
+    return_value = sum(
+        float(row["quantity"]) * float(row["cost"])
+        for row in returns
+    )
+    adjustment = float(settlement["adjust"] or 0)
+    return {
+        "lines": lines,
+        "missing": missing,
+        "gross": gross,
+        "bill": bill,
+        "returns": returns,
+        "return_value": return_value,
+        "adjustment": adjustment,
+        "payable": gross - return_value + adjustment,
+    }
+
+
+def _supplier_settlement_figures(conn, settlement):
+    if settlement["status"] == "draft":
+        return _supplier_settlement_live_figures(conn, settlement)
+    if not settlement["figures_json"]:
+        raise RuntimeError(
+            f"Settlement {settlement['settlement_code']} has no saved figures."
+        )
+    return json.loads(settlement["figures_json"])
+
+
+def get_supplier_settlements():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT s.*, p.order_code, p.supplier, p.order_date,
+                   p.invoice_number
+            FROM supplier_settlements s
+            JOIN purchase_orders p ON p.id = s.purchase_order_id
+            ORDER BY s.id DESC
+            """
+        ).fetchall()
+        settlements = []
+        for row in rows:
+            settlement = dict(row)
+            settlement["figures"] = _supplier_settlement_figures(
+                conn, settlement
+            )
+            settlements.append(settlement)
+        return settlements
+    finally:
+        conn.close()
+
+
+def get_supplier_settlement_candidates():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT p.*,
+                   COUNT(i.id) AS line_count,
+                   COALESCE(SUM(i.received_quantity * i.unit_cost), 0) AS bill
+            FROM purchase_orders p
+            JOIN purchase_order_items i ON i.purchase_order_id = p.id
+            WHERE p.status = 'received'
+              AND p.checked_at IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM supplier_settlements s
+                  WHERE s.purchase_order_id = p.id
+              )
+            GROUP BY p.id
+            ORDER BY p.id DESC
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def get_supplier_settlement(settlement_id):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT s.*, p.order_code, p.supplier, p.invoice_number,
+                   p.order_date, p.status AS purchase_status,
+                   p.checked_by, p.checked_at
+            FROM supplier_settlements s
+            JOIN purchase_orders p ON p.id = s.purchase_order_id
+            WHERE s.id = ?
+            """,
+            (settlement_id,),
+        ).fetchone()
+        if row is None:
+            return None
+
+        settlement = dict(row)
+        figures = _supplier_settlement_figures(conn, settlement)
+        items = conn.execute(
+            """
+            SELECT i.*, p.actual_base
+            FROM purchase_order_items i
+            LEFT JOIN products p ON p.id = i.product_pk
+            WHERE i.purchase_order_id = ?
+            ORDER BY i.product_id
+            """,
+            (settlement["purchase_order_id"],),
+        ).fetchall()
+        settlement["figures"] = figures
+        settlement["items"] = [dict(item) for item in items]
+        settlement["supplier_returns"] = figures["returns"]
+        return settlement
+    finally:
+        conn.close()
+
+
+def get_supplier_settlement_for_purchase(purchase_order_id):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT id FROM supplier_settlements WHERE purchase_order_id = ?",
+            (purchase_order_id,),
+        ).fetchone()
+        return row["id"] if row else None
+    finally:
+        conn.close()
+
+
+def create_supplier_settlement(purchase_order_id, *, actor=""):
+    actor = str(actor or "").strip()
+    if len(actor) > 120:
+        raise ValueError("Settlement preparer name is too long.")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        purchase = conn.execute(
+            """
+            SELECT id, status, checked_at
+            FROM purchase_orders
+            WHERE id = ?
+            """,
+            (purchase_order_id,),
+        ).fetchone()
+        if purchase is None:
+            raise ValueError("Purchase order not found.")
+        if purchase["status"] != "received" or not purchase["checked_at"]:
+            raise ValueError(
+                "Only fully received and finance-checked purchase orders can be settled."
+            )
+
+        existing = conn.execute(
+            "SELECT id FROM supplier_settlements WHERE purchase_order_id = ?",
+            (purchase_order_id,),
+        ).fetchone()
+        if existing:
+            conn.commit()
+            return existing["id"]
+
+        cursor = conn.execute(
+            """
+            INSERT INTO supplier_settlements
+                (settlement_code, purchase_order_id, prepared_by)
+            VALUES ('', ?, ?)
+            """,
+            (purchase_order_id, actor),
+        )
+        settlement_id = cursor.lastrowid
+        settlement_code = f"STL-{settlement_id:05d}"
+        conn.execute(
+            "UPDATE supplier_settlements SET settlement_code = ? WHERE id = ?",
+            (settlement_code, settlement_id),
+        )
+        conn.commit()
+        return settlement_id
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def add_supplier_return(
+    settlement_id,
+    product_pk,
+    quantity,
+    reason,
+    *,
+    cost=None,
+    actor="",
+):
+    quantity = _validated_stock_number(
+        quantity, field_name="Supplier return quantity", allow_zero=False
+    )
+    reason = str(reason or "").strip()
+    actor = str(actor or "").strip()
+    if not reason:
+        raise ValueError("A supplier return reason is required.")
+    if len(reason) > 500 or len(actor) > 120:
+        raise ValueError("Supplier return details are too long.")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        settlement = conn.execute(
+            """
+            SELECT id, purchase_order_id, status
+            FROM supplier_settlements WHERE id = ?
+            """,
+            (settlement_id,),
+        ).fetchone()
+        if settlement is None:
+            raise ValueError("Supplier settlement not found.")
+        if settlement["status"] != "draft":
+            raise ValueError("Supplier returns can only be edited while the settlement is a draft.")
+
+        item = conn.execute(
+            """
+            SELECT i.*, p.id AS current_product_pk, p.generation AS current_generation,
+                   p.product_id AS current_product_id,
+                   p.product_name AS current_product_name,
+                   p.unit AS current_unit, p.actual_base
+            FROM purchase_order_items i
+            JOIN products p ON p.id = i.product_pk
+            WHERE i.purchase_order_id = ? AND i.product_pk = ?
+            """,
+            (settlement["purchase_order_id"], product_pk),
+        ).fetchone()
+        if item is None or item["generation"] != item["current_generation"]:
+            raise ValueError("Product is not an active line on this purchase order.")
+
+        previously_returned = conn.execute(
+            """
+            SELECT COALESCE(SUM(quantity), 0) AS quantity
+            FROM supplier_returns
+            WHERE purchase_order_id = ? AND product_pk = ?
+            """,
+            (settlement["purchase_order_id"], product_pk),
+        ).fetchone()["quantity"]
+        remaining = float(item["received_quantity"] or 0) - float(
+            previously_returned or 0
+        )
+        if quantity > remaining + 1e-9:
+            raise ValueError(
+                f"Supplier return quantity cannot exceed the remaining received quantity ({remaining:g})."
+            )
+
+        if cost is None or str(cost).strip() == "":
+            cost = item["actual_base"]
+        cost = _validated_stock_number(
+            cost, field_name="Supplier return unit cost", allow_zero=False
+        )
+        cursor = conn.execute(
+            """
+            INSERT INTO supplier_returns
+                (return_code, settlement_id, purchase_order_id, product_pk,
+                 product_generation, product_id, product_name, unit,
+                 quantity, cost, reason, created_by)
+            VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                settlement_id,
+                settlement["purchase_order_id"],
+                product_pk,
+                item["generation"],
+                item["product_id"],
+                item["product_name"],
+                item["unit"] or "",
+                quantity,
+                cost,
+                reason,
+                actor,
+            ),
+        )
+        return_id = cursor.lastrowid
+        return_code = f"SRT-{return_id:05d}"
+        conn.execute(
+            "UPDATE supplier_returns SET return_code = ? WHERE id = ?",
+            (return_code, return_id),
+        )
+        product = conn.execute(
+            """
+            SELECT id, product_id, product_name, unit, generation
+            FROM products WHERE id = ?
+            """,
+            (product_pk,),
+        ).fetchone()
+        _record_stock_movement(
+            conn,
+            product,
+            -quantity,
+            "supplier_return",
+            return_code,
+            reason,
+            actor,
+        )
+        conn.commit()
+        return return_id
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def delete_supplier_return(settlement_id, return_id, *, actor=""):
+    actor = str(actor or "").strip()
+    if len(actor) > 120:
+        raise ValueError("Supplier return editor name is too long.")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        settlement = conn.execute(
+            "SELECT status FROM supplier_settlements WHERE id = ?",
+            (settlement_id,),
+        ).fetchone()
+        if settlement is None:
+            raise ValueError("Supplier settlement not found.")
+        if settlement["status"] != "draft":
+            raise ValueError("Supplier returns can only be edited while the settlement is a draft.")
+        returned = conn.execute(
+            """
+            SELECT * FROM supplier_returns
+            WHERE id = ? AND settlement_id = ?
+            """,
+            (return_id, settlement_id),
+        ).fetchone()
+        if returned is None:
+            raise ValueError("Supplier return not found.")
+        product = conn.execute(
+            """
+            SELECT id, product_id, product_name, unit, generation
+            FROM products WHERE id = ?
+            """,
+            (returned["product_pk"],),
+        ).fetchone()
+        if product is None or product["generation"] != returned["product_generation"]:
+            raise ValueError("The returned product no longer exists in this generation.")
+        _record_stock_movement(
+            conn,
+            product,
+            float(returned["quantity"]),
+            "supplier_return_cancel",
+            returned["return_code"],
+            "Supplier return cancelled",
+            actor,
+        )
+        conn.execute("DELETE FROM supplier_returns WHERE id = ?", (return_id,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def update_supplier_settlement_adjustment(
+    settlement_id, adjustment, note=""
+):
+    if isinstance(adjustment, bool):
+        raise ValueError("Settlement adjustment must be a valid number.")
+    try:
+        adjustment = float(str(adjustment or "0").replace(",", "").strip())
+    except (TypeError, ValueError):
+        raise ValueError("Settlement adjustment must be a valid number.") from None
+    if not math.isfinite(adjustment):
+        raise ValueError("Settlement adjustment must be a valid number.")
+    note = str(note or "").strip()
+    if len(note) > 500:
+        raise ValueError("Settlement adjustment note is too long.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        settlement = conn.execute(
+            "SELECT status FROM supplier_settlements WHERE id = ?",
+            (settlement_id,),
+        ).fetchone()
+        if settlement is None:
+            raise ValueError("Supplier settlement not found.")
+        if settlement["status"] != "draft":
+            raise ValueError("Only draft supplier settlements can be adjusted.")
+        conn.execute(
+            """
+            UPDATE supplier_settlements
+            SET adjust = ?, adjust_note = ?
+            WHERE id = ?
+            """,
+            (adjustment, note, settlement_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def send_supplier_settlement(settlement_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        settlement = conn.execute(
+            "SELECT * FROM supplier_settlements WHERE id = ?",
+            (settlement_id,),
+        ).fetchone()
+        if settlement is None:
+            raise ValueError("Supplier settlement not found.")
+        if settlement["status"] != "draft":
+            raise ValueError("Only draft supplier settlements can be sent.")
+        purchase = conn.execute(
+            "SELECT status, checked_at FROM purchase_orders WHERE id = ?",
+            (settlement["purchase_order_id"],),
+        ).fetchone()
+        if (
+            purchase is None
+            or purchase["status"] != "received"
+            or not purchase["checked_at"]
+        ):
+            raise ValueError(
+                "The purchase order must be fully received and finance-checked before settlement."
+            )
+        figures = _supplier_settlement_live_figures(conn, settlement)
+        if figures["missing"]:
+            raise ValueError(
+                "Actual Base is missing for: " + ", ".join(figures["missing"])
+            )
+        payable = figures["payable"]
+        if not math.isfinite(payable) or payable < 0:
+            raise ValueError("Settlement payable cannot be less than zero.")
+        figures["adjustment_note"] = settlement["adjust_note"]
+        figures["payable"] = payable
+        conn.execute(
+            """
+            UPDATE supplier_settlements
+            SET status = 'sent', final_amount = ?, figures_json = ?,
+                sent_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (payable, json.dumps(figures), settlement_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def confirm_supplier_settlement(settlement_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """
+            UPDATE supplier_settlements
+            SET status = 'confirmed', confirmed_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status = 'sent'
+            """,
+            (settlement_id,),
+        )
+        if cursor.rowcount == 0:
+            exists = conn.execute(
+                "SELECT id FROM supplier_settlements WHERE id = ?",
+                (settlement_id,),
+            ).fetchone()
+            if exists is None:
+                raise ValueError("Supplier settlement not found.")
+            raise ValueError("Only sent supplier settlements can be confirmed.")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def pay_supplier_settlement(
+    settlement_id,
+    paid_at,
+    pay_method,
+    pay_ref="",
+    *,
+    actor="",
+):
+    paid_at = str(paid_at or "").strip()
+    try:
+        if date.fromisoformat(paid_at).isoformat() != paid_at:
+            raise ValueError
+    except ValueError:
+        raise ValueError("Choose a valid payment date.") from None
+    pay_method = str(pay_method or "").strip()
+    if pay_method not in {"cash", "bank_transfer", "other"}:
+        raise ValueError("Choose a valid supplier payment method.")
+    pay_ref = str(pay_ref or "").strip()
+    actor = str(actor or "").strip()
+    if len(pay_ref) > 120 or len(actor) > 120:
+        raise ValueError("Supplier payment details are too long.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """
+            UPDATE supplier_settlements
+            SET status = 'paid', paid_at = ?, pay_method = ?,
+                pay_ref = ?, paid_by = ?
+            WHERE id = ? AND status = 'confirmed'
+            """,
+            (paid_at, pay_method, pay_ref, actor, settlement_id),
+        )
+        if cursor.rowcount == 0:
+            exists = conn.execute(
+                "SELECT id FROM supplier_settlements WHERE id = ?",
+                (settlement_id,),
+            ).fetchone()
+            if exists is None:
+                raise ValueError("Supplier settlement not found.")
+            raise ValueError("Only confirmed supplier settlements can be paid.")
         conn.commit()
     except Exception:
         conn.rollback()

@@ -92,10 +92,11 @@
 // v30->v31: moved the price status below the product name as the quieter
 // option 3 card placement.
 // v40->v41: precache persistent three-language UI support for existing PWAs.
-const CACHE_NAME = 'gtm-catalog-v41';
-const PRODUCT_PAGES_CACHE = 'gtm-product-pages-v1';
-const PRODUCT_IMAGES_CACHE = 'gtm-product-images-v1';
-const GALLERY_PAGES_CACHE = 'gtm-gallery-pages-v1';
+const CACHE_NAME = 'gtm-catalog-v42';
+const PRIVATE_DATA_CACHE = 'gtm-private-data-v1';
+const PRODUCT_PAGES_CACHE = 'gtm-product-pages-v2';
+const PRODUCT_IMAGES_CACHE = 'gtm-product-images-v2';
+const GALLERY_PAGES_CACHE = 'gtm-gallery-pages-v2';
 
 const STATIC_ASSETS = [
     '/static/css/style.css',
@@ -115,18 +116,10 @@ const STATIC_ASSETS = [
     '/static/manifest.json'
 ];
 
-// Install: pre-cache static assets, plus the catalog page itself so
-// there's something real to fall back to offline even before the first
-// successful navigation completes (see v9->v10 note above). The '/'
-// precache is isolated in its own promise with a swallowed .catch() so a
-// transient failure there never blocks the STATIC_ASSETS precache.
+// Install static assets only. Private catalog data is cached after an
+// authenticated response and removed when the user logs out.
 self.addEventListener('install', (event) => {
-    event.waitUntil(
-        Promise.all([
-            caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)),
-            caches.open(CACHE_NAME).then((cache) => cache.add('/').catch(() => {})),
-        ])
-    );
+    event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)));
     self.skipWaiting();
 });
 
@@ -137,7 +130,13 @@ self.addEventListener('activate', (event) => {
         caches.keys().then((keys) =>
             Promise.all(
                 keys
-                    .filter((key) => key !== CACHE_NAME && key !== PRODUCT_PAGES_CACHE && key !== PRODUCT_IMAGES_CACHE && key !== GALLERY_PAGES_CACHE)
+                        .filter((key) =>
+                            key !== CACHE_NAME &&
+                            key !== PRIVATE_DATA_CACHE &&
+                            key !== PRODUCT_PAGES_CACHE &&
+                            key !== PRODUCT_IMAGES_CACHE &&
+                            key !== GALLERY_PAGES_CACHE
+                        )
                     .map((key) => caches.delete(key))
             )
         )
@@ -146,16 +145,11 @@ self.addEventListener('activate', (event) => {
 });
 
 // Fetch strategy:
-// - Gallery pages (/gallery, /gallery/<category>) and product detail
-//   pages (/product/<id>): cache-and-serve from their own persistent
-//   buckets - public, session-independent, safe to serve stale-while-
-//   revalidate style.
-// - Other HTML page navigations (/login, /admin, /admin/products, etc.):
-//   ALWAYS go to the network. Session/auth state changes per request,
-//   so these must never be served from cache. ('/' is the one exception,
-//   see isCatalogHome below.)
-// - API calls (/api/*): network-first, fall back to cache if offline.
-// - Static assets (css/js/manifest): cache-first, refreshed in the background.
+// - Private catalog/gallery pages, API responses, and images are
+//   network-first with their authenticated offline caches as fallbacks.
+// - Logout clears every private cache bucket.
+// - Other HTML navigations are network-only.
+// - Static assets (css/js/manifest) are cache-first.
 // Normalizes a URL path so category names with characters like "&" always
 // produce the same cache key, regardless of whether the path arrived with
 // that character literal (a real browser navigation) or percent-encoded
@@ -187,10 +181,24 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // Gallery pages (/gallery and /gallery/<category>): cache-and-serve
-    // from GALLERY_PAGES_CACHE, same pattern as /product/ below and for
-    // the same reason - public, session-independent, and precache.js
-    // needs to be able to reach this with a plain fetch() (not
+    if (url.pathname === '/logout') {
+        event.respondWith(
+            fetch(request).then(async (response) => {
+                await Promise.all([
+                    PRIVATE_DATA_CACHE,
+                    PRODUCT_PAGES_CACHE,
+                    PRODUCT_IMAGES_CACHE,
+                    GALLERY_PAGES_CACHE,
+                ].map((name) => caches.delete(name)));
+                return response;
+            })
+        );
+        return;
+    }
+
+    // Gallery pages (/gallery and /gallery/<category>) use their private
+    // offline cache with the network as the online source of truth.
+    // precache.js reaches these with a plain fetch() (not
     // navigate-mode), so this is checked by path, before the
     // navigate-only branch further down would otherwise catch it.
     //
@@ -209,78 +217,72 @@ self.addEventListener('fetch', (event) => {
     // request happened to arrive with.
     if (url.pathname === '/gallery' || url.pathname.startsWith('/gallery/')) {
         const cacheKey = self.location.origin + canonicalizeGalleryPath(url.pathname) + url.search;
-        event.respondWith(
-            caches.open(GALLERY_PAGES_CACHE).then((cache) =>
-                cache.match(cacheKey).then((cachedResponse) => {
-                    const networkFetch = fetch(request)
-                        .then((response) => {
-                            cache.put(cacheKey, response.clone());
-                            return response;
-                        })
-                        .catch(() => cachedResponse);
-
-                    // Cached copy exists: serve it instantly, refresh in
-                    // the background for next time. Nothing cached yet
-                    // (first-ever visit to this category): wait on the
-                    // network like before.
-                    return cachedResponse || networkFetch;
-                })
-            )
-        );
+        event.respondWith(caches.open(GALLERY_PAGES_CACHE).then(async (cache) => {
+            const cachedResponse = await cache.match(cacheKey);
+            try {
+                const response = await fetch(request);
+                if (response.ok && !response.redirected) {
+                    await cache.put(cacheKey, response.clone());
+                } else {
+                    await cache.delete(cacheKey);
+                }
+                return response;
+            } catch (error) {
+                if (cachedResponse) return cachedResponse;
+                throw error;
+            }
+        }));
         return;
     }
 
-    // Product detail pages: cache-and-serve from PRODUCT_PAGES_CACHE.
-    // Checked by PATH here, not request.mode - the offline precache
+    // Product detail pages are network-first with an offline fallback
+    // from PRODUCT_PAGES_CACHE. Checked by PATH here, not request.mode -
+    // the offline precache
     // script (precache.js) downloads these with a plain fetch(), which
     // is NOT navigate-mode (that only applies to real browser
     // navigations), so a mode check alone would miss it and let it fall
     // through to the generic static-asset handler below, caching it in
     // the wrong (main, versioned) bucket instead.
     if (url.pathname.startsWith('/product/')) {
-        event.respondWith(
-            caches.open(PRODUCT_PAGES_CACHE).then((cache) =>
-                cache.match(request.url).then((cachedResponse) => {
-                    const networkFetch = fetch(request)
-                        .then((response) => {
-                            cache.put(request.url, response.clone());
-                            return response;
-                        })
-                        .catch(() => cachedResponse);
-
-                    // This is the actual fix: serve the cached page
-                    // immediately (this is what makes the eye icon feel
-                    // instant again) while the network fetch still runs
-                    // in the background to keep the cache from going
-                    // stale. Only await the network directly if this
-                    // exact product page has never been cached before.
-                    return cachedResponse || networkFetch;
-                })
-            )
-        );
+        event.respondWith(caches.open(PRODUCT_PAGES_CACHE).then(async (cache) => {
+            const cachedResponse = await cache.match(request.url);
+            try {
+                const response = await fetch(request);
+                if (response.ok && !response.redirected) {
+                    await cache.put(request.url, response.clone());
+                } else {
+                    await cache.delete(request.url);
+                }
+                return response;
+            } catch (error) {
+                if (cachedResponse) return cachedResponse;
+                throw error;
+            }
+        }));
         return;
     }
 
-    // Product images: cache-and-serve from PRODUCT_IMAGES_CACHE, not the
-    // versioned CACHE_NAME - see the v21->v22 note above. Checked by path
+    // Product images use PRODUCT_IMAGES_CACHE, not the versioned CACHE_NAME.
+    // Checked by path
     // for the same reason as /product/ below: precache.js downloads these
     // with a plain fetch(), not a navigation, so this has to run before
     // the generic static-asset handler ever sees the request.
-    if (url.pathname.startsWith('/static/product-images/')) {
-        event.respondWith(
-            caches.open(PRODUCT_IMAGES_CACHE).then((cache) =>
-                cache.match(request.url).then((cachedResponse) => {
-                    const networkFetch = fetch(request)
-                        .then((response) => {
-                            cache.put(request.url, response.clone());
-                            return response;
-                        })
-                        .catch(() => cachedResponse);
-
-                    return cachedResponse || networkFetch;
-                })
-            )
-        );
+    if (url.pathname.startsWith('/static/product-images/') || url.pathname.startsWith('/thumbnails/')) {
+        event.respondWith(caches.open(PRODUCT_IMAGES_CACHE).then(async (cache) => {
+            const cachedResponse = await cache.match(request.url);
+            try {
+                const response = await fetch(request);
+                if (response.ok && !response.redirected) {
+                    await cache.put(request.url, response.clone());
+                } else {
+                    await cache.delete(request.url);
+                }
+                return response;
+            } catch (error) {
+                if (cachedResponse) return cachedResponse;
+                throw error;
+            }
+        }));
         return;
     }
 
@@ -288,41 +290,28 @@ self.addEventListener('fetch', (event) => {
     // per request, so admin/login pages must NEVER be served from cache -
     // that's the original v1->v2 fix, preserved below.
     //
-    // The public catalog page ('/') is the one exception here: every
-    // successful online visit re-caches it, so there's a real fallback to
-    // serve when the device is genuinely offline.
+    // The private catalog root ('/') is handled separately with the
+    // authenticated offline data cache.
     if (request.mode === 'navigate') {
-        const isCatalogHome = url.pathname === '/';
-
-        if (isCatalogHome) {
-            event.respondWith(
-                caches.open(CACHE_NAME).then((cache) =>
-                    cache.match('/').then((cachedResponse) => {
-                        const networkFetch = fetch(request)
-                            .then((response) => {
-                                if (response && response.ok) {
-                                    cache.put('/', response.clone());
-                                }
-                                return response;
-                            })
-                            .catch(() => cachedResponse || Response.error());
-
-                        // Serve a cached home page immediately if one exists,
-                        // but refresh it in the background so returning from
-                        // another page doesn't keep replaying an old shell
-                        // until a manual hard refresh.
-                        return cachedResponse || networkFetch;
-                    })
-                )
-            );
+        if (url.pathname === '/') {
+            event.respondWith(caches.open(PRIVATE_DATA_CACHE).then(async (cache) => {
+                const cachedResponse = await cache.match('/');
+                try {
+                    const response = await fetch(request);
+                    if (response.ok && !response.redirected) {
+                        await cache.put('/', response.clone());
+                    } else {
+                        await cache.delete('/');
+                    }
+                    return response;
+                } catch (error) {
+                    if (cachedResponse) return cachedResponse;
+                    throw error;
+                }
+            }));
             return;
         }
-
-        // Admin/login/etc while offline: no cached fallback, by design -
-        // better an honest network error than a stale authenticated page.
-        event.respondWith(
-            fetch(request).catch(() => caches.match(request))
-        );
+        event.respondWith(fetch(request));
         return;
     }
 
@@ -330,11 +319,17 @@ self.addEventListener('fetch', (event) => {
         event.respondWith(
             fetch(request)
                 .then((response) => {
-                    const clone = response.clone();
-                    caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+                    caches.open(PRIVATE_DATA_CACHE).then((cache) => {
+                        if (response.ok) {
+                            cache.put(request, response.clone());
+                        } else {
+                            cache.delete(request);
+                        }
+                    });
                     return response;
                 })
-                .catch(() => caches.match(request))
+                .catch(() => caches.open(PRIVATE_DATA_CACHE)
+                    .then((cache) => cache.match(request)))
         );
         return;
     }
@@ -351,6 +346,7 @@ self.addEventListener('fetch', (event) => {
                 caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
                 return response;
             });
+
         })
     );
 });
@@ -361,6 +357,16 @@ self.addEventListener('fetch', (event) => {
 // a broadcast, so concurrent requests from multiple tabs don't cross
 // wires with each other.
 self.addEventListener('message', (event) => {
+    if (event.data && event.data.type === 'CLEAR_PRIVATE_CACHES') {
+        event.waitUntil(Promise.all([
+            PRIVATE_DATA_CACHE,
+            PRODUCT_PAGES_CACHE,
+            PRODUCT_IMAGES_CACHE,
+            GALLERY_PAGES_CACHE,
+        ].map((name) => caches.delete(name))));
+        return;
+    }
+
     if (event.data && event.data.type === 'GET_VERSION' && event.ports && event.ports[0]) {
         event.ports[0].postMessage({ version: CACHE_NAME });
     }

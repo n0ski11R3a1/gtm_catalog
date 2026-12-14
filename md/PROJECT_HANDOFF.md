@@ -15,6 +15,14 @@ II is **not** automatically present in the live application.
 > If this guide and the code disagree, report the discrepancy and update
 > the guide after confirming intended behavior.
 
+> **Current access-control update:** The live catalog now requires a staff
+> login. Anonymous requests for `/` go to `/login`; catalog pages, price
+> APIs, order submission, and product images require a matching staff
+> permission. `/admin/users` and `/admin/roles` provide staff-account and
+> role management. The configured owner credentials remain a full-access
+> compatibility login. This supersedes older statements below that call
+> the catalog/APIs public or describe a single-admin-only model.
+
 ## Contents
 
 - [I. Live catalog and field-sales PWA](#i-live-catalog-and-field-sales-pwa)
@@ -40,7 +48,7 @@ II is **not** automatically present in the live application.
 The live application is a server-rendered Flask site with a progressive
 web app (PWA) front end. SQLite is the operational source of truth.
 Excel is an import/export format; it is not queried on every request.
-The installed PWA works offline for public catalog browsing and supports
+The installed PWA works offline for signed-in catalog browsing and supports
 encrypted, queued field operations for authenticated reps.
 
 ```text
@@ -91,7 +99,7 @@ reference data, not the live catalog DB.
 
 ## 2. Live feature inventory
 
-### 2.1 Public catalog and product information
+### 2.1 Staff-gated catalog and product information
 
 - `/` presents the searchable product catalog with category, status, and
   sorting controls, product cards, retail/wholesale prices, stock-status
@@ -114,7 +122,7 @@ reference data, not the live catalog DB.
 
 ### 2.2 Order capture, review, and sales reps
 
-- Public online order entry collects the active rep selected from an
+- Signed-in browser order entry collects the active rep selected from an
   admin-managed list, outlet text, products, and quantities.
 - The browser cart persists locally, but submits only product PKs and
   quantities. The server validates the rep and calculates prices/totals
@@ -211,8 +219,14 @@ reference data, not the live catalog DB.
   same transaction as purchase-line/status changes. Over-receipt and
   product-generation mismatch are rejected. An order with received
   quantities cannot be cancelled.
-- Supplier returns/settlements and finance approval are not implemented
-  in the live app.
+- A supplier settlement can be prepared only after a purchase order is
+  fully received and finance-checked. Its payable uses received quantity
+  × Actual Base, less supplier-return value, plus a signed adjustment;
+  invoice value is shown for comparison. Sending locks a JSON snapshot,
+  followed by supplier confirmation and payment recording.
+- Supplier returns in a draft settlement reduce stock immediately and
+  can be removed only while draft, which restores stock through a reverse
+  ledger movement. Customer returns remain a separate workflow.
 
 ### 2.7 Sales reporting, product history, and admin
 
@@ -245,9 +259,9 @@ reference data, not the live catalog DB.
   feed, service-worker version, last offline sync, push subscription
   state, and a force-refresh action.
 - Web Push can notify subscribed browsers of product/activity changes.
-  Public API feeds include price history and activity. `/api/prices`
-  currently includes the `Supplier` field even though it is not displayed
-  on the public page; treat this as the current API contract.
+  Staff-gated API feeds include price history and activity. `/api/prices`
+  includes the `Supplier` field even though it is not displayed in the
+  catalog; treat this as the current authenticated API contract.
 
 ### 2.8 Language and UI
 
@@ -322,22 +336,26 @@ are the principal current data groups:
 “Public” means no admin login is required. Mobile endpoints require the
 rep bearer token. Admin endpoints require the configured admin session.
 
-### Public pages and public APIs
+### Staff-gated catalog pages and APIs
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/` | Main catalog/list and order-entry surface. |
-| GET | `/product/<product_id_slug>` | Product detail page. |
-| GET | `/gallery`, `/gallery/<category>` | Gallery levels and category page (`?page=` for paging). |
-| GET | `/thumbnails/<product_id>.webp` | Serve or generate product thumbnail. |
-| GET | `/api/prices` | Product JSON feed for clients/Power Query. |
-| GET | `/api/product-images` | Resolvable image paths for pre-cache. |
-| GET | `/api/price-history` | Public-safe price history, optional `product_id`. |
-| GET | `/api/activity`, `/api/activity/summary` | Activity feed and event-type summaries with bounded pagination. |
-| GET | `/api/push/public-key` | VAPID public key. |
-| POST | `/api/push/subscribe`, `/api/push/unsubscribe` | Manage browser push subscriptions. |
-| POST | `/order/submit` | Validate/submit public online cart; server-authoritative prices and idempotency. |
+| GET | `/` | `catalog.view`; anonymous users are redirected to `/login`. |
+| GET | `/product/<product_id_slug>` | `catalog.view`; product detail page. |
+| GET | `/gallery`, `/gallery/<category>` | `catalog.view`; gallery and category pages (`?page=` for paging). |
+| GET | `/thumbnails/<product_id>.webp` | `catalog.view`; serve or generate product thumbnail. |
+| GET | `/api/prices` | `catalog.view`; product JSON feed for staff clients/Power Query. |
+| GET | `/api/product-images` | `catalog.view`; resolvable image paths for pre-cache. |
+| GET | `/api/price-history` | `catalog.view`; allowlisted price history, optional `product_id`. |
+| GET | `/api/activity`, `/api/activity/summary` | `catalog.view`; activity feed and event-type summaries with bounded pagination. |
+| GET | `/api/push/public-key` | `catalog.view`; VAPID public key. |
+| POST | `/api/push/subscribe`, `/api/push/unsubscribe` | `catalog.view`; manage browser push subscriptions. |
+| POST | `/order/submit` | `orders.manage`; validate/submit online cart using server-authoritative prices and idempotency. |
 | GET | `/sw.js` | Service worker with root scope. |
+| GET/POST | `/login` | Configured owner or active staff account sign-in. |
+| GET | `/logout` | Clear the session and private PWA caches before sign-in. |
+| GET | `/admin/users` | `user_management.manage`; staff accounts. |
+| GET | `/admin/roles` | `role_management.manage`; roles and permission assignments. |
 | GET | `/language/<code>` | Save a supported language and safely return locally. |
 
 ### Mobile API
@@ -394,6 +412,12 @@ per-item results; a batch can contain successful and failed records.
 | GET/POST | `/admin/purchases/new` | Create supplier PO. |
 | GET | `/admin/purchases/<int:purchase_order_id>` | Purchase details/receiving. |
 | POST | `/admin/purchases/<int:purchase_order_id>/receive`, `/cancel` | Receive quantities or cancel eligible PO. |
+| POST | `/admin/purchases/<int:purchase_order_id>/settlement` | Prepare a settlement for a fully received and checked purchase. |
+| GET | `/admin/settlements` | Eligible purchases and settlement history. |
+| GET | `/admin/settlements/<int:settlement_id>` | Settlement detail and figures. |
+| POST | `/admin/settlements/<int:settlement_id>/returns`, `/adjust`, `/send`, `/confirm`, `/pay` | Edit draft, send, confirm, and record payment. |
+| POST | `/admin/settlements/<int:settlement_id>/returns/<int:return_id>/delete` | Remove draft supplier return and restore stock. |
+| GET | `/admin/settlements/<int:settlement_id>/print` | Print/save settlement PDF. |
 | GET | `/admin/export/prices.xlsx`, `/admin/export/price-history.xlsx` | Admin workbook exports. |
 | GET/POST | `/admin/catalog-audit` | Duplicate audit and cleaned workbook export. |
 | GET/POST | `/upload` | Excel catalog import. |
@@ -404,16 +428,17 @@ per-item results; a batch can contain successful and failed records.
 
 Current service-worker cache identifiers:
 
-- `gtm-catalog-v41`: versioned static assets and public catalog home.
-- `gtm-product-pages-v1`: persistent product detail pages.
-- `gtm-product-images-v1`: persistent product images.
-- `gtm-gallery-pages-v1`: persistent gallery pages.
+- `gtm-catalog-v42`: versioned static assets.
+- `gtm-private-data-v1`: private catalog root/API responses; cleared on logout.
+- `gtm-product-pages-v2`: private product detail pages.
+- `gtm-product-images-v2`: private product images.
+- `gtm-gallery-pages-v2`: private gallery pages.
 
-Public product/gallery pages and images have separate persistent cache
-buckets so normal static-version bumps do not re-download every item.
-The public root is cached. Login/admin navigations are network-only.
-Authenticated `/api/mobile/*` requests bypass Cache Storage. Other API
-requests use the worker strategy documented in `static/sw.js`.
+Product/gallery pages and images have separate persistent offline cache
+buckets. Catalog pages/APIs are network-first with cached fallback when
+offline; logout clears all private-data buckets. Admin/login navigations
+are network-only. Authenticated `/api/mobile/*` requests bypass Cache
+Storage.
 
 When changing static JS/CSS, check `STATIC_ASSETS`, update the worker's
 cache version, and check `static/js/precache.js` cache-bucket names.
@@ -422,8 +447,10 @@ iOS validation remains important.
 
 ### Authentication, deployment, and data protection
 
-- Admin authentication is one configured admin identity/session, not the
-  concepts app's user/role system.
+- Staff accounts use `staff_users` and `roles`/`role_permissions`. The
+  configured owner login remains available as a full-access compatibility
+  account. The sidebar is permission-filtered and route access is enforced
+  server-side.
 - Rep mobile authentication is separate. Password hashes and token hashes
   are stored server-side; the raw bearer token is held in the encrypted
   client vault.
@@ -441,9 +468,8 @@ iOS validation remains important.
 
 ### Important open/limited areas
 
-- The live app does not have configurable users/roles/permissions,
-  departments, general audit, finance approvals, supplier returns or
-  settlements, broad customer receivables, general cashbox/expenses,
+- The live app does not have departments, general audit, broad customer
+  receivables, general cashbox,
   profit/tax/analysis tools, backup/restore UI, or an AI/advisory center.
 - No Android APK/client is part of this repository; the field client is
   the web PWA.
@@ -470,6 +496,7 @@ Current test suite files:
 | `tests/test_outlets.py` | Order/visit links, standalone visit retry, aliases, ambiguity handling, GPS validation, outlet admin pages. |
 | `tests/test_sales_report.py` | Status/date/rep aggregation and cancelled-line handling. |
 | `tests/test_inventory.py` | Ledger safety, stock-count approval, product deletion/reuse constraints, purchase receiving/cancellation. |
+| `tests/test_settlements.py` | Settlement eligibility, snapshot math, supplier-return stock movement, state transitions, and admin access. |
 | `tests/test_delivery.py` | Assignment/auth, stock issue atomicity/idempotency, partial/failed delivery, collection limits, handovers, rep deletion. |
 | `tests/test_language.py` | Cookie persistence, safe local redirect, language fallback, public/admin selector. |
 | `tests/test_config_security.py` | Production required settings and development fallback behavior. |

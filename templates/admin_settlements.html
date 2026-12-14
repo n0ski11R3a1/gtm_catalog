@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Supplier settlements{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Supplier settlements</h2>
+        <p class="text-muted mb-0">Prepare, confirm, and record payments for checked purchase orders.</p>
+    </div>
+    <a href="{{ url_for('admin_purchases') }}" class="btn btn-outline-secondary"><i class="bi bi-truck"></i> Purchasing</a>
+</div>
+
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-hourglass-split"></i> Ready to settle</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Purchase order</th><th>Supplier</th><th>Invoice</th><th>Date</th><th class="text-end">Invoice value</th><th></th></tr></thead>
+            <tbody>
+            {% for purchase in candidates %}
+                <tr>
+                    <td><a class="fw-semibold" href="{{ url_for('admin_purchase_order_detail', purchase_order_id=purchase.id) }}">{{ purchase.order_code }}</a></td>
+                    <td>{{ purchase.supplier }}</td>
+                    <td>{{ purchase.invoice_number or '—' }}</td>
+                    <td>{{ purchase.order_date }}</td>
+                    <td class="text-end">{{ '{:,.2f}'.format(purchase.bill) }} Ks</td>
+                    <td class="text-end">
+                        <form method="post" action="{{ url_for('admin_supplier_settlement_create', purchase_order_id=purchase.id) }}">
+                            <button class="btn btn-sm btn-outline-success" type="submit">Prepare settlement</button>
+                        </form>
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="6" class="text-center text-muted py-4">No fully received and finance-checked purchase orders are waiting for settlement.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-clock-history"></i> Settlement history</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Settlement</th><th>Purchase order</th><th>Supplier</th><th>Status</th><th class="text-end">Payable</th><th>Prepared by</th><th></th></tr></thead>
+            <tbody>
+            {% for settlement in settlements %}
+                <tr>
+                    <td><a class="fw-semibold" href="{{ url_for('admin_supplier_settlement_detail', settlement_id=settlement.id) }}">{{ settlement.settlement_code }}</a></td>
+                    <td>{{ settlement.order_code }}</td>
+                    <td>{{ settlement.supplier }}</td>
+                    <td><span class="badge {% if settlement.status == 'paid' %}text-bg-success{% elif settlement.status == 'confirmed' %}text-bg-primary{% elif settlement.status == 'sent' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">{{ settlement.status|title }}</span></td>
+                    <td class="text-end">{{ '{:,.2f}'.format(settlement.figures.payable) }} Ks</td>
+                    <td>{{ settlement.prepared_by or '—' }}</td>
+                    <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_supplier_settlement_detail', settlement_id=settlement.id) }}">Open</a></td>
+                </tr>
+            {% else %}
+                <tr><td colspan="7" class="text-center text-muted py-4">No supplier settlements yet.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

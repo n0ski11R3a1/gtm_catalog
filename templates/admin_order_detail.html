@@ -18,9 +18,9 @@
         <h2 class="fw-bold mb-0">Order #{{ order['id'] }}</h2>
     </div>
 
-    <a href="{{ url_for('admin') }}" class="btn btn-sm btn-outline-secondary">
+    <a href="{{ staff_landing_url }}" class="btn btn-sm btn-outline-secondary">
         <i class="bi bi-speedometer2"></i>
-        Dashboard
+        Workspace
     </a>
     <a href="{{ url_for('admin_order_invoice', order_id=order['id']) }}" class="btn btn-sm btn-outline-primary">
         <i class="bi bi-printer"></i>

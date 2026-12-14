@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Admin Login{% endblock %}
+{% block title %}Staff Login{% endblock %}
 
 {% block content %}
 
@@ -19,16 +19,17 @@
                     </div>
 
                     <h2 class="fw-bold mb-2">
-                        GTM Admin
+                        GTM Staff
                     </h2>
 
                     <p class="text-muted">
-                        Sign in to manage your catalog
+                        Sign in with your staff account
                     </p>
 
                 </div>
 
                 <form method="POST">
+                    <input type="hidden" name="next" value="{{ next_url }}">
 
                     <div class="mb-3">
 
@@ -113,7 +114,7 @@
 
         <div class="text-center mt-3 text-muted small">
 
-            GTM Product Catalog Admin Panel
+            GTM Catalog Staff Portal
 
         </div>
 
