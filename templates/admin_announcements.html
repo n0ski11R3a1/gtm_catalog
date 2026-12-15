@@ -33,7 +33,7 @@
                     <input type="hidden" name="want" value="{{ 0 if announcement.pinned else 1 }}">
                     <button class="btn btn-sm btn-outline-primary" type="submit">{{ 'Unpin' if announcement.pinned else 'Pin' }}</button>
                 </form>
-                <form method="post" action="{{ url_for('admin_announcement_delete', announcement_id=announcement.id) }}" onsubmit="return confirm('Delete this team announcement?');">
+                <form method="post" action="{{ url_for('admin_announcement_delete', announcement_id=announcement.id) }}" data-confirm-message="Delete this team announcement?">
                     <button class="btn btn-sm btn-outline-danger" type="submit">Delete</button>
                 </form>
             </div>

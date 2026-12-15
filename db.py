@@ -5042,8 +5042,135 @@ def get_order(order_id):
     return order_data, [dict(i) for i in items]
 
 
+def get_receivables_report(as_of=None):
+    as_of_value = as_of.isoformat() if isinstance(as_of, date) else str(as_of or date.today())
+    try:
+        as_of_date = date.fromisoformat(as_of_value)
+    except (TypeError, ValueError):
+        raise ValueError("As-of date must use YYYY-MM-DD format.") from None
+    if as_of_date.isoformat() != as_of_value:
+        raise ValueError("As-of date must use YYYY-MM-DD format.")
+
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT o.id, o.outlet_id, o.outlet_name, o.rep_name, o.status,
+                   o.created_at, COALESCE(o.total_due, o.total_retail, 0) AS invoice_total,
+                   COALESCE(outlets.name, '') AS registered_outlet_name,
+                   outlets.credit_limit,
+                   COALESCE(SUM(payments.amount), 0) AS paid_amount,
+                   MAX(payments.paid_on) AS last_payment_date
+            FROM orders o
+            LEFT JOIN outlets ON outlets.id = o.outlet_id
+            LEFT JOIN order_payments payments
+              ON payments.order_id = o.id AND payments.paid_on <= ?
+            WHERE o.status = 'Fulfilled'
+              AND date(o.created_at) <= ?
+            GROUP BY o.id
+            HAVING MAX(
+                COALESCE(o.total_due, o.total_retail, 0)
+                    - COALESCE(SUM(payments.amount), 0),
+                0
+            ) > 0.005
+            ORDER BY o.created_at ASC, o.id ASC
+            """,
+            (as_of_date.isoformat(), as_of_date.isoformat()),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    aging_buckets = {
+        "0-30": {"count": 0, "balance_due": 0.0},
+        "31-60": {"count": 0, "balance_due": 0.0},
+        "61-90": {"count": 0, "balance_due": 0.0},
+        "90+": {"count": 0, "balance_due": 0.0},
+    }
+    outlet_balances = {}
+    orders = []
+    total_balance = 0.0
+    total_paid = 0.0
+    for row in rows:
+        order = dict(row)
+        total_due = float(order["invoice_total"] or 0)
+        paid_amount = float(order["paid_amount"] or 0)
+        balance_due = round(max(total_due - paid_amount, 0), 2)
+        try:
+            order_date = date.fromisoformat(str(order["created_at"])[:10])
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"Fulfilled invoice #{order['id']} has an invalid order date."
+            ) from None
+        days_since_order = max((as_of_date - order_date).days, 0)
+        aging_key = (
+            "0-30" if days_since_order <= 30
+            else "31-60" if days_since_order <= 60
+            else "61-90" if days_since_order <= 90
+            else "90+"
+        )
+        order["outlet_name"] = (
+            str(order["outlet_name"] or "").strip()
+            or str(order["registered_outlet_name"] or "").strip()
+            or "Unlinked outlet"
+        )
+        order["invoice_total"] = round(total_due, 2)
+        order["paid_amount"] = round(paid_amount, 2)
+        order["balance_due"] = balance_due
+        order["days_since_order"] = days_since_order
+        order["last_payment_date"] = order["last_payment_date"] or ""
+        orders.append(order)
+
+        bucket = aging_buckets[aging_key]
+        bucket["count"] += 1
+        bucket["balance_due"] += balance_due
+        total_balance += balance_due
+        total_paid += paid_amount
+
+        outlet_key = (
+            f"id:{order['outlet_id']}"
+            if order["outlet_id"] is not None
+            else f"name:{order['outlet_name'].casefold()}"
+        )
+        outlet = outlet_balances.setdefault(
+            outlet_key,
+            {
+                "outlet_id": order["outlet_id"],
+                "outlet_name": (
+                    order["registered_outlet_name"] or order["outlet_name"]
+                ),
+                "credit_limit": order["credit_limit"],
+                "invoice_count": 0,
+                "balance_due": 0.0,
+            },
+        )
+        outlet["invoice_count"] += 1
+        outlet["balance_due"] += balance_due
+
+    for bucket in aging_buckets.values():
+        bucket["balance_due"] = round(bucket["balance_due"], 2)
+    outlets = sorted(
+        outlet_balances.values(),
+        key=lambda outlet: (-outlet["balance_due"], outlet["outlet_name"].casefold()),
+    )
+    for outlet in outlets:
+        outlet["balance_due"] = round(outlet["balance_due"], 2)
+
+    return {
+        "as_of": as_of_date.isoformat(),
+        "summary": {
+            "invoice_count": len(orders),
+            "outstanding_total": round(total_balance, 2),
+            "paid_on_open_invoices": round(total_paid, 2),
+            "aging": aging_buckets,
+        },
+        "outlets": outlets,
+        "orders": orders,
+    }
+
+
 def add_order_payment(
-    order_id, amount, paid_on, method="cash", reference="", note="", *, actor=""
+    order_id, amount, paid_on, method="cash", reference="", note="", *,
+    actor="", require_fulfilled=False,
 ):
     allowed_methods = {"cash", "digital", "bank", "other"}
     try:
@@ -5068,6 +5195,8 @@ def add_order_payment(
         ).fetchone()
         if order is None:
             raise ValueError("Order not found.")
+        if require_fulfilled and order["status"] != "Fulfilled":
+            raise ValueError("Collections can only be recorded for fulfilled invoices.")
         if order["status"] == "Cancelled":
             raise ValueError("Payments cannot be added to a cancelled order.")
         paid = conn.execute(

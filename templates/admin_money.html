@@ -58,7 +58,7 @@
                 <td class="text-end">{{ '{:,.2f}'.format(line.amount) }} Ks</td>
                 <td class="text-end">
                     {% if line.source == 'manual' %}
-                    <form method="post" action="{{ url_for('cashbook.money_entry_delete', entry_id=line.source_id) }}" onsubmit="return confirm('Remove this money movement?');">
+                    <form method="post" action="{{ url_for('cashbook.money_entry_delete', entry_id=line.source_id) }}" data-confirm-message="Remove this money movement?">
                         <button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove entry"><i class="bi bi-trash"></i></button>
                     </form>
                     {% endif %}

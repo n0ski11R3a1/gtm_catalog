@@ -42,7 +42,7 @@
             <div class="text-muted small"><code>{{ role.name }}</code> · {{ role.user_count }} staff account(s) · {% if role.is_system %}Built-in{% else %}Custom{% endif %}</div>
         </div>
         {% if not role.is_system %}
-        <form method="post" action="{{ url_for('admin_role_delete', role_id=role.id) }}" onsubmit="return confirm('Delete this role?');">
+        <form method="post" action="{{ url_for('admin_role_delete', role_id=role.id) }}" data-confirm-message="Delete this role?">
             <button class="btn btn-sm btn-outline-danger" type="submit" {% if role.user_count %}disabled{% endif %}>Delete</button>
         </form>
         {% endif %}

@@ -81,7 +81,7 @@
             {% if staff_can('products.manage') %}<a href="{{ url_for('admin_upload_images') }}"><i class="bi bi-file-zip"></i> Bulk images</a>{% endif %}
             {% if staff_can('backup.manage') %}<a href="{{ url_for('admin_backup') }}"><i class="bi bi-database-down"></i> Download database backup</a>{% endif %}
         </div>
-        {% if staff_can('products.manage') %}<form method="POST" action="{{ url_for('admin_clear_thumbnail_cache') }}" onsubmit="return confirm('Clear all cached thumbnails? They will regenerate automatically on next view.');"><button type="submit" class="cache-control"><i class="bi bi-arrow-clockwise"></i> Clear generated thumbnail cache</button></form>{% endif %}
+        {% if staff_can('products.manage') %}<form method="POST" action="{{ url_for('admin_clear_thumbnail_cache') }}" data-confirm-message="Clear all cached thumbnails? They will regenerate automatically on next view."><button type="submit" class="cache-control"><i class="bi bi-arrow-clockwise"></i> Clear generated thumbnail cache</button></form>{% endif %}
     </section>
     {% endif %}
 </div>

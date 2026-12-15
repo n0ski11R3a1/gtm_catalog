@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Receivables{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Receivables &amp; collections</h2>
+        <p class="text-muted mb-0">Outstanding balances on fulfilled invoices. Aging is measured from the order date, not a contractual due date.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_insights') }}">Business insights</a>
+</div>
+
+<form method="get" class="dashboard-card row g-3 align-items-end mb-4">
+    <div class="col-sm-6 col-lg-3">
+        <label class="form-label" for="receivablesAsOf">Aging as of</label>
+        <input class="form-control" id="receivablesAsOf" name="as_of" type="date" value="{{ receivables.as_of }}" required>
+    </div>
+    <div class="col-sm-3 col-lg-2"><button class="btn btn-primary w-100" type="submit">Apply</button></div>
+</form>
+
+<section class="ops-overview mb-4" aria-label="Receivables summary">
+    <article class="ops-card ops-card-primary">
+        <div class="ops-card-icon is-amber"><i class="bi bi-wallet2"></i></div>
+        <div><span>Total outstanding</span><strong>{{ "{:,.2f}".format(receivables.summary.outstanding_total) }} <em>Ks</em></strong><small>{{ receivables.summary.invoice_count }} open invoices</small></div>
+    </article>
+    {% for key, label in [("0-30", "0-30 days"), ("31-60", "31-60 days"), ("61-90", "61-90 days"), ("90+", "Over 90 days")] %}
+    <article class="ops-card">
+        <div class="ops-card-icon {% if key == '90+' %}is-red{% elif key == '61-90' %}is-amber{% else %}is-green{% endif %}"><i class="bi bi-calendar3"></i></div>
+        <div><span>{{ label }}</span><strong>{{ "{:,.2f}".format(receivables.summary.aging[key].balance_due) }} <em>Ks</em></strong><small>{{ receivables.summary.aging[key].count }} invoices</small></div>
+    </article>
+    {% endfor %}
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Outstanding by outlet</h3>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Outlet</th><th class="text-end">Credit limit</th><th class="text-end">Open invoices</th><th class="text-end">Outstanding</th></tr></thead>
+            <tbody>
+            {% for outlet in receivables.outlets %}
+                <tr>
+                    <td>{{ outlet.outlet_name }}</td>
+                    <td class="text-end">{% if outlet.credit_limit is not none %}{{ "{:,.2f}".format(outlet.credit_limit) }} Ks{% else %}—{% endif %}</td>
+                    <td class="text-end">{{ outlet.invoice_count }}</td>
+                    <td class="text-end fw-semibold">{{ "{:,.2f}".format(outlet.balance_due) }} Ks</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="4" class="text-center text-muted py-4">No fulfilled invoices have an outstanding balance.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Open fulfilled invoices</h3>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Invoice</th><th>Outlet / rep</th><th>Order date</th><th class="text-end">Age</th><th class="text-end">Invoice total</th><th class="text-end">Paid</th><th class="text-end">Balance</th><th>Collection</th></tr></thead>
+            <tbody>
+            {% for order in receivables.orders %}
+                <tr>
+                    <td>
+                        {% if staff_can('orders.manage') %}<a href="{{ url_for('admin_order_detail', order_id=order.id) }}">#{{ order.id }}</a>{% else %}#{{ order.id }}{% endif %}
+                        {% if order.last_payment_date %}<small class="d-block text-muted">Last paid {{ order.last_payment_date }}</small>{% endif %}
+                    </td>
+                    <td>{{ order.outlet_name }}<small class="d-block text-muted">{{ order.rep_name }}</small></td>
+                    <td>{{ order.created_at[:10] }}</td>
+                    <td class="text-end">{{ order.days_since_order }} days</td>
+                    <td class="text-end">{{ "{:,.2f}".format(order.invoice_total) }} Ks</td>
+                    <td class="text-end">{{ "{:,.2f}".format(order.paid_amount) }} Ks</td>
+                    <td class="text-end fw-semibold">{{ "{:,.2f}".format(order.balance_due) }} Ks</td>
+                    <td>
+                        <details>
+                            <summary class="btn btn-sm btn-outline-primary">Record collection</summary>
+                            <form method="post" action="{{ url_for('admin_receivable_payment_add', order_id=order.id) }}" class="dashboard-card mt-2 p-3" style="min-width: 290px;">
+                                <div class="mb-2"><label class="form-label small" for="amount-{{ order.id }}">Amount</label><input class="form-control form-control-sm" id="amount-{{ order.id }}" type="number" name="amount" min="0.01" max="{{ order.balance_due }}" step="0.01" required></div>
+                                <div class="mb-2"><label class="form-label small" for="paid-on-{{ order.id }}">Received date</label><input class="form-control form-control-sm" id="paid-on-{{ order.id }}" type="date" name="paid_on" value="{{ today }}" required></div>
+                                <div class="mb-2"><label class="form-label small" for="method-{{ order.id }}">Method</label><select class="form-select form-select-sm" id="method-{{ order.id }}" name="method"><option value="cash">Cash</option><option value="digital">Digital</option><option value="bank">Bank</option><option value="other">Other</option></select></div>
+                                <div class="mb-2"><label class="form-label small" for="reference-{{ order.id }}">Reference</label><input class="form-control form-control-sm" id="reference-{{ order.id }}" name="reference" maxlength="120"></div>
+                                <div class="mb-2"><label class="form-label small" for="note-{{ order.id }}">Note</label><input class="form-control form-control-sm" id="note-{{ order.id }}" name="note" maxlength="500"></div>
+                                <button class="btn btn-sm btn-primary" type="submit">Save collection</button>
+                            </form>
+                        </details>
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="8" class="text-center text-muted py-4">No fulfilled invoices have an outstanding balance.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

@@ -167,6 +167,7 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `admin_cashbox.html` | Monthly cashbox summary and closure status. |
 | `admin_cashbox_day.html` | Daily movements, cash count/denominations, discrepancy reason and second-person verification. |
 | `admin_insights.html` | Monthly estimated margin/expenses, top-margin products, and outstanding delivered invoices. |
+| `admin_receivables.html` | Outlet-grouped fulfilled-invoice balances, age buckets, prior payments, and a collection form that records through the existing order-payment ledger. Aging is based on order date, not a due-date promise. |
 | `admin_tax.html` | Configurable monthly sales-tax estimate; informational estimate only. |
 | `admin_market_prices.html` | Product-linked market/supplier buy or sell price notes with date, source, and author. |
 | `admin_backups.html` | Owner-only backup list, verified backup creation/download, and confirmed restore flows. |
@@ -236,6 +237,7 @@ startup. SQLite access is centralized in `db.py`.
 | `sales_reps` | Admin-managed rep `code`, `name`, and active flag. Mobile login adds nullable `mobile_username`, Werkzeug `mobile_password_hash`, and SHA-256 `mobile_token_hash`; API reads do not return password/token hashes. Active reps with mobile credentials can be assigned delivery work. |
 | `orders` | Order header: rep label, outlet name and optional `outlet_id`, status, retail/wholesale totals, timestamp, browser `idempotency_key`, mobile `rep_id`, `client_order_id`, `catalog_snapshot_id`, `price_mismatch`, `sync_received_at`, and optional `delivery_rep_id`. |
 | `order_items` | Order line snapshots: order ID, product identity/name, unit retail/wholesale, quantity, line totals, and the internal `product_pk`/generation snapshot used to post delivery stock safely. Legacy lines are linked only when a generation-1 product identity is unambiguous. |
+| `order_payments` | Appendable customer payment records attached to an order, including amount, paid date, method, reference, note and staff actor; the cashbook derives customer-payment lines from these records. |
 | `outlets` | Structured customer identity with name, area, note, shop type, optional credit limit/GPS fields, and timestamps. Historical free-text orders are linked on the first schema migration when identity is unambiguous. |
 | `outlet_aliases` | Alternate outlet spellings used for offline and online order matching. Collisions across outlets are allowed but never guessed automatically. |
 | `outlet_visits` | Order-linked and standalone field visits, with rep identity, visit type/time, optional note and consented GPS coordinates/accuracy. Standalone mobile retries are unique by `(rep_id, client_visit_id)`. |
@@ -834,6 +836,8 @@ their documented bearer-token authentication.
 | GET/POST | `/admin/departments` | Staff-management permission | Create/list department labels; deleting a department unassigns staff without changing roles. |
 | POST | `/admin/departments/<int:department_id>/delete` | Staff-management permission | Delete a department label and leave its staff unassigned. |
 | GET | `/admin/insights` | Finance permission | Monthly margin/expense estimates and outstanding delivered-invoice review. |
+| GET | `/admin/receivables` | Finance permission | Review all fulfilled invoices with balances, outlet totals, and invoice-age buckets. |
+| POST | `/admin/receivables/<int:order_id>/payments` | Finance permission | Record a capped partial/full collection only against a fulfilled invoice using the order-payment ledger. |
 | GET | `/admin/tax` | Finance permission | Estimate tax by day from fulfilled sales using the configured rate. |
 | POST | `/admin/tax/rate` | Finance permission | Set a 0–100% tax-estimate rate; it is not filing advice. |
 | GET/POST | `/admin/market-prices` | Product-management permission | View and record product-linked market/supplier price observations. |

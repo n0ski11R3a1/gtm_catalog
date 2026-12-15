@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 from werkzeug.security import generate_password_hash
 
@@ -51,9 +53,80 @@ def test_staff_role_controls_catalog_and_admin_access(staff_auth_client):
     assert client.get("/admin").status_code == 200
     assert client.get("/admin/products").status_code == 403
     assert client.get("/admin/money").status_code == 403
+    assert client.get("/admin/receivables").status_code == 403
     assert client.get("/admin/expiry").status_code == 403
     assert client.get("/admin/departments").status_code == 403
     assert b'href="/admin/products"' not in response.data
+
+
+def test_sales_team_admin_ui_has_search_setup_and_confirm(staff_auth_client):
+    client, _staff_user_id = staff_auth_client
+    with client.session_transaction() as session:
+        session["admin"] = True
+
+    empty_page = client.get("/admin/reps")
+    assert empty_page.status_code == 200
+    assert b"No sales reps yet" in empty_page.data
+
+    db.add_rep("T-UI", "UI Test Rep")
+    page = client.get("/admin/reps")
+    assert page.status_code == 200
+    assert b'id="repSearch"' in page.data
+    assert b"1 rep" in page.data
+    assert b"Not configured" in page.data
+    assert b"Set up" in page.data
+    assert b"Delete UI Test Rep? This can't be undone." in page.data
+    assert b'id="adminConfirmModal"' in page.data
+
+
+def test_finance_permission_can_manage_receivables_without_order_access(
+    staff_auth_client,
+):
+    _client, _staff_user_id = staff_auth_client
+    product_pk = db.add_product({
+        "product_id": "GTM - 9801",
+        "product_name": "Finance Permission Product",
+        "unit": "Box",
+        "retail": 100,
+        "wholesale": 80,
+        "category": "Test",
+        "status": "In Stock",
+    })
+    order_id, _retail, _wholesale = db.create_order(
+        "Finance Permission Rep",
+        [{"product_pk": product_pk, "quantity": 1}],
+        outlet_name="Finance Permission Outlet",
+    )
+    db.update_order_status(order_id, "Fulfilled")
+    role_id = db.create_staff_role(
+        "finance_only",
+        "Finance only",
+        ["finance.manage"],
+    )
+    db.create_staff_user(
+        "finance.only",
+        "Finance Only",
+        generate_password_hash("finance-password-123"),
+        role_id,
+        actor="owner",
+    )
+
+    client = app.test_client()
+    client.post(
+        "/login",
+        data={"username": "finance.only", "password": "finance-password-123"},
+    )
+    page = client.get("/admin/receivables")
+    assert page.status_code == 200
+    assert b"Finance Permission Outlet" in page.data
+    assert client.get(f"/admin/orders/{order_id}").status_code == 403
+
+    response = client.post(
+        f"/admin/receivables/{order_id}/payments",
+        data={"amount": "25", "paid_on": date.today().isoformat()},
+    )
+    assert response.status_code == 302
+    assert db.get_order(order_id)[0]["balance_due"] == 75
 
 
 def test_login_rejects_external_next_url(staff_auth_client):

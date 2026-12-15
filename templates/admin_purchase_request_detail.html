@@ -125,10 +125,10 @@
 </div>
 
 <div class="d-flex flex-wrap gap-3 mt-3">
-    <form method="post" action="{{ url_for('admin_purchase_request_close', request_id=purchase_request.id) }}" onsubmit="return confirm('Close this request? Existing purchase orders remain receivable.');">
+    <form method="post" action="{{ url_for('admin_purchase_request_close', request_id=purchase_request.id) }}" data-confirm-message="Close this request? Existing purchase orders remain receivable.">
         <button class="btn btn-outline-secondary" type="submit"><i class="bi bi-check2-circle"></i> Close request</button>
     </form>
-    <form method="post" action="{{ url_for('admin_purchase_request_cancel', request_id=purchase_request.id) }}" class="d-flex gap-2" onsubmit="return confirm('Cancel this request?');">
+    <form method="post" action="{{ url_for('admin_purchase_request_cancel', request_id=purchase_request.id) }}" class="d-flex gap-2" data-confirm-message="Cancel this request?">
         <input class="form-control" name="reason" maxlength="500" required placeholder="Cancellation reason">
         <button class="btn btn-outline-danger text-nowrap" type="submit"><i class="bi bi-x-circle"></i> Cancel request</button>
     </form>

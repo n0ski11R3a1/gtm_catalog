@@ -22,7 +22,7 @@
                 <td class="fw-semibold">{{ department.name }}</td>
                 <td class="text-end">{{ department.member_count }}</td>
                 <td>{{ department.created_by or '—' }}</td>
-                <td class="text-end"><form method="post" action="{{ url_for('admin_department_delete', department_id=department.id) }}" onsubmit="return confirm('Delete this department? Staff become unassigned; their roles are unchanged.');"><button class="btn btn-sm btn-outline-danger" type="submit">Delete</button></form></td>
+                <td class="text-end"><form method="post" action="{{ url_for('admin_department_delete', department_id=department.id) }}" data-confirm-message="Delete this department? Staff become unassigned; their roles are unchanged."><button class="btn btn-sm btn-outline-danger" type="submit">Delete</button></form></td>
             </tr>
             {% else %}
             <tr><td colspan="4" class="text-center text-muted py-4">No departments yet.</td></tr>

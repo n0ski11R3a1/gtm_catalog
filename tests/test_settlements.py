@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 import pytest
 
 import db
@@ -29,7 +31,7 @@ def settlement_client(tmp_path, monkeypatch):
     return client, product_pk
 
 
-def _checked_purchase(product_pk, location_id=1):
+def _checked_purchase(product_pk, location_id=1, expiry_date=None):
     purchase_order_id = db.create_purchase_order(
         "Settlement Supplier",
         [{"product_pk": product_pk, "quantity": 5, "unit_cost": 15}],
@@ -40,6 +42,9 @@ def _checked_purchase(product_pk, location_id=1):
         purchase_order_id,
         {items[0]["id"]: "5"},
         actor="receiver",
+        expiry_dates=(
+            {items[0]["id"]: expiry_date} if expiry_date else None
+        ),
     )
     _purchase, items = db.get_purchase_order(purchase_order_id)
     db.review_purchase_order(
@@ -183,6 +188,28 @@ def test_supplier_return_tracks_purchase_location(settlement_client):
 
     db.delete_supplier_return(settlement_id, return_id, actor="finance")
     assert db.get_inventory_products(branch_id)[0]["quantity"] == 5
+
+
+def test_supplier_return_and_cancellation_update_expiry_batch_balance(
+    settlement_client,
+):
+    _client, product_pk = settlement_client
+    expiry_date = (date.today() + timedelta(days=30)).isoformat()
+    purchase_order_id = _checked_purchase(
+        product_pk, expiry_date=expiry_date
+    )
+    settlement_id = db.create_supplier_settlement(purchase_order_id)
+
+    return_id = db.add_supplier_return(
+        settlement_id, product_pk, 2, "Damaged batch", actor="finance"
+    )
+    batches = db.get_expiring_purchase_batches(through_date=expiry_date)
+    assert len(batches) == 1
+    assert batches[0]["quantity"] == 3
+
+    db.delete_supplier_return(settlement_id, return_id, actor="finance")
+    batches = db.get_expiring_purchase_batches(through_date=expiry_date)
+    assert batches[0]["quantity"] == 5
 
 
 def test_settlement_cannot_be_sent_without_actual_base(settlement_client):

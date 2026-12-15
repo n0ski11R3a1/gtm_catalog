@@ -137,7 +137,7 @@
                         <form method="POST"
                               action="{{ url_for('admin_product_delete', product_id=p['id']) }}"
                               class="d-inline"
-                              onsubmit="return confirm('Delete \'{{ p['Product Name'] }}\'? This cannot be undone.');">
+                              data-confirm-message="Delete '{{ p['Product Name'] }}'? This cannot be undone.">
                             <button type="submit" class="btn btn-sm btn-outline-danger">
                                 <i class="bi bi-trash"></i>
                                 Delete

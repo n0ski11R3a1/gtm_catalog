@@ -487,10 +487,10 @@ iOS validation remains important.
   audit records, customer payment records, and a money book/cashbox.
   Audit review now combines catalog changes, order edits, stock movements,
   and finance actions with owner-only handled markers. Remaining gaps include
-  notification-center alerts, broad receivables/collections, guided advisor,
-  and first-run/outlet
-  portals. Insights, margin, tax estimates, and market-price notes are not
-  an accounting/tax compliance system.
+  notification-center alerts, contractual invoice due dates/promises/
+  reminders, guided advisor, and first-run/outlet portals. Insights, margin,
+  tax estimates, and market-price notes are not an accounting/tax compliance
+  system.
 - No Android APK/client is part of this repository; the field client is
   the web PWA.
 - Local translation is partial, as described above.
@@ -699,7 +699,11 @@ readiness**; workflows should be tested and reviewed before migration.
   business-profile letterhead.
 - Customer payments are separate payment records against an order, with
   amount/date/method/note and add/delete actions. This permits partial
-  payments rather than only marking an entire order paid.
+  payments rather than only marking an entire order paid. Finance users can
+  review fulfilled invoices by outlet and age, and record capped collections
+  from the receivables page; aging is measured from the order date because
+  invoices do not currently have contractual due dates. The money book
+  derives customer-payment lines from these records.
 - Order create/edit changes are recorded and exposed to notifications/
   audit mechanisms; order form tokens help guard duplicate submissions.
 
@@ -960,7 +964,7 @@ history, and accounting meaning explicitly.
 | Delivery | Assignment, partial delivery, stock posting, failure, cash handover | Dispatch, offline delivery, GPS checks, handover/review |
 | Stock ledger/counts/expiry/locations | Location-aware ledger/counts and transfers; purchase/delivery/return movements; dated batches show remaining stock and use earliest-expiry-first issue allocation | Stock/expiry, locations and returns/damage workflows |
 | Supplier purchasing | POs/partial receiving, demand buy list, supplier requests, settlements and supplier returns | Purchase checking, costs/FX, buy planning, requests/settlements |
-| Customer payments/credit | Partial order payments and outlet credit-limit fields; no credit collection workflow | Order payments, credit limits and money/at-risk views |
+| Customer payments/credit | Partial payments, outlet credit limits, fulfilled-invoice aging by outlet, and finance-authorized collection entry | Order payments, credit limits and money/at-risk views |
 | Cashbox/expenses/profit | Money book, cashbox count/dual verification, expenses by payment method, estimated margin | Cashbook, expenses, cashbox, profit |
 | Reporting/analysis | Date/rep-filtered sales, product and field-visit analysis; monthly margin/expense insight and outstanding delivered-invoice review | Sales/visit/product analysis, profit and at-risk views |
 | Audit/notifications | Owner-only review feed aggregates catalog, order-edit, stock and finance records; handled markers are separate from source events | Broader audit/handled notices and order-edit notifications |

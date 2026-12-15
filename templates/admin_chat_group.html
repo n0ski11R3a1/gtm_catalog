@@ -33,7 +33,7 @@
             {% for member in members %}
             <div class="d-flex justify-content-between align-items-center border-bottom py-2">
                 <span>{{ member.code }} — {{ member.name }}</span>
-                <form method="post" action="{{ url_for('admin_chat_member_remove', group_id=group.id, rep_id=member.id) }}" onsubmit="return confirm('Remove this rep from the group?');"><button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove {{ member.name }}">Remove</button></form>
+                <form method="post" action="{{ url_for('admin_chat_member_remove', group_id=group.id, rep_id=member.id) }}" data-confirm-message="Remove this rep from the group?"><button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove {{ member.name }}">Remove</button></form>
             </div>
             {% endfor %}
             {% if available_reps %}

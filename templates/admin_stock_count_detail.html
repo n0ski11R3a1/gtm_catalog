@@ -40,10 +40,10 @@
         <button class="btn btn-outline-primary" type="submit"><i class="bi bi-save"></i> Save physical counts</button>
     </form>
     <div class="d-flex gap-2">
-        <form method="post" action="{{ url_for('admin_stock_count_approve', count_id=count.id) }}" onsubmit="return confirm('Approval will write stock adjustments to the ledger. Continue?')">
+        <form method="post" action="{{ url_for('admin_stock_count_approve', count_id=count.id) }}" data-confirm-message="Approval will write stock adjustments to the ledger. Continue?">
             <button class="btn btn-success" type="submit"><i class="bi bi-check2-circle"></i> Approve and reconcile</button>
         </form>
-        <form method="post" action="{{ url_for('admin_stock_count_delete', count_id=count.id) }}" onsubmit="return confirm('Delete this draft count?')">
+        <form method="post" action="{{ url_for('admin_stock_count_delete', count_id=count.id) }}" data-confirm-message="Delete this draft count?">
             <button class="btn btn-outline-danger" type="submit">Delete draft</button>
         </form>
     </div>

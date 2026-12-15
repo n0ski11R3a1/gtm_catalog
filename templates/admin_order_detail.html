@@ -147,7 +147,7 @@
                         <td>{{ payment.paid_on }} · {{ payment.method|title }}{% if payment.reference %}<small class="d-block text-muted">{{ payment.reference }}</small>{% endif %}</td>
                         <td class="text-end">{{ "{:,.2f}".format(payment.amount) }} Ks</td>
                         <td class="text-end">
-                            <form method="post" action="{{ url_for('admin_order_payment_delete', order_id=order.id, payment_id=payment.id) }}" onsubmit="return confirm('Remove this payment record?');">
+                            <form method="post" action="{{ url_for('admin_order_payment_delete', order_id=order.id, payment_id=payment.id) }}" data-confirm-message="Remove this payment record?">
                                 <button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove payment"><i class="bi bi-trash"></i></button>
                             </form>
                         </td>

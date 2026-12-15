@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 import db
 import pytest
 from app import app
@@ -145,3 +147,106 @@ def test_order_routes_render_pricing_edit_payment_and_invoice(order_client):
     assert invoice.status_code == 200
     assert b"Wholesale" in invoice.data
     assert b"Amount due" in invoice.data
+
+
+def test_receivables_report_ages_only_open_fulfilled_invoices(order_client):
+    _client, product_pk = order_client
+    order_id, _retail, _wholesale = db.create_order(
+        "T-1 (Test Rep)",
+        [{"product_pk": product_pk, "quantity": 2}],
+        outlet_name="Receivables Outlet",
+    )
+    db.update_order_status(order_id, "Fulfilled")
+    db.add_order_payment(order_id, 25, date.today().isoformat())
+    db.add_order_payment(
+        order_id, 10, (date.today() + timedelta(days=10)).isoformat()
+    )
+    old_date = (date.today() - timedelta(days=45)).isoformat() + " 12:00:00"
+    conn = db.get_db_connection()
+    conn.execute(
+        "UPDATE orders SET created_at = ? WHERE id = ?", (old_date, order_id)
+    )
+    conn.commit()
+    conn.close()
+
+    pending_id, _retail, _wholesale = db.create_order(
+        "T-1 (Test Rep)",
+        [{"product_pk": product_pk, "quantity": 1}],
+        outlet_name="Pending Outlet",
+    )
+    future_id, _retail, _wholesale = db.create_order(
+        "T-1 (Test Rep)",
+        [{"product_pk": product_pk, "quantity": 1}],
+        outlet_name="Future Outlet",
+    )
+    db.update_order_status(future_id, "Fulfilled")
+    conn = db.get_db_connection()
+    conn.execute(
+        "UPDATE orders SET created_at = ? WHERE id = ?",
+        ((date.today() + timedelta(days=2)).isoformat() + " 12:00:00", future_id),
+    )
+    conn.commit()
+    conn.close()
+    report = db.get_receivables_report(date.today())
+
+    assert report["summary"]["invoice_count"] == 1
+    assert report["summary"]["outstanding_total"] == 175
+    assert report["summary"]["aging"]["31-60"] == {
+        "count": 1,
+        "balance_due": 175,
+    }
+    assert report["orders"][0]["id"] == order_id
+    assert report["orders"][0]["days_since_order"] == 45
+    assert report["orders"][0]["paid_amount"] == 25
+    assert report["orders"][0]["last_payment_date"] == date.today().isoformat()
+    assert report["outlets"][0]["outlet_name"] == "Receivables Outlet"
+    assert pending_id not in {order["id"] for order in report["orders"]}
+    assert future_id not in {order["id"] for order in report["orders"]}
+
+
+def test_receivables_page_records_collection_only_for_fulfilled_invoices(order_client):
+    client, product_pk = order_client
+    fulfilled_id, _retail, _wholesale = db.create_order(
+        "T-1 (Test Rep)",
+        [{"product_pk": product_pk, "quantity": 1}],
+        outlet_name="Collection Outlet",
+    )
+    db.update_order_status(fulfilled_id, "Fulfilled")
+    pending_id, _retail, _wholesale = db.create_order(
+        "T-1 (Test Rep)",
+        [{"product_pk": product_pk, "quantity": 1}],
+        outlet_name="Pending Outlet",
+    )
+
+    page = client.get("/admin/receivables")
+    assert page.status_code == 200
+    assert b"Collection Outlet" in page.data
+    assert b"Record collection" in page.data
+    assert b"Pending Outlet" not in page.data
+
+    response = client.post(
+        f"/admin/receivables/{fulfilled_id}/payments",
+        data={
+            "amount": "25",
+            "paid_on": date.today().isoformat(),
+            "method": "bank",
+            "reference": "BANK-REC-1",
+        },
+    )
+    assert response.status_code == 302
+    saved, _items = db.get_order(fulfilled_id)
+    assert saved["paid_amount"] == 25
+    assert saved["balance_due"] == 75
+    assert saved["payments"][0]["method"] == "bank"
+    assert saved["payments"][0]["reference"] == "BANK-REC-1"
+
+    client.post(
+        f"/admin/receivables/{pending_id}/payments",
+        data={
+            "amount": "10",
+            "paid_on": date.today().isoformat(),
+            "method": "cash",
+        },
+    )
+    pending, _items = db.get_order(pending_id)
+    assert pending["paid_amount"] == 0

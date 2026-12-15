@@ -40,7 +40,7 @@
                 <td>{{ note.market or "—" }}</td><td>{{ note.kind|title }}</td>
                 <td class="text-end">{{ "{:,.2f}".format(note.price) }} Ks</td>
                 <td>{{ note.source or "—" }}{% if note.note %}<small class="d-block text-muted">{{ note.note }}</small>{% endif %}<small class="d-block text-muted">by {{ note.created_by or "—" }}</small></td>
-                <td><form method="post" action="{{ url_for('admin_market_price_delete', note_id=note.id) }}" onsubmit="return confirm('Delete this market price note?')"><button class="btn btn-sm btn-outline-danger" type="submit">Delete</button></form></td>
+                <td><form method="post" action="{{ url_for('admin_market_price_delete', note_id=note.id) }}" data-confirm-message="Delete this market price note?"><button class="btn btn-sm btn-outline-danger" type="submit">Delete</button></form></td>
             </tr>
         {% else %}
             <tr><td colspan="7" class="text-center text-muted py-4">No market price notes yet.</td></tr>

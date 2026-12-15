@@ -71,7 +71,7 @@
                     <td>{{ returned.reason }}</td>
                     {% if settlement.status == 'draft' %}
                     <td class="text-end">
-                        <form method="post" action="{{ url_for('admin_supplier_settlement_return_delete', settlement_id=settlement.id, return_id=returned.id) }}" onsubmit="return confirm('Remove this return and restore stock?')">
+                        <form method="post" action="{{ url_for('admin_supplier_settlement_return_delete', settlement_id=settlement.id, return_id=returned.id) }}" data-confirm-message="Remove this return and restore stock?">
                             <button class="btn btn-sm btn-outline-danger" type="submit">Remove</button>
                         </form>
                     </td>
@@ -121,11 +121,11 @@
             <div class="small text-muted">Actual value − returns{% if settlement.adjust %} + adjustment{% endif %}</div>
         </div>
         {% if settlement.status == 'draft' %}
-        <form method="post" action="{{ url_for('admin_supplier_settlement_send', settlement_id=settlement.id) }}" onsubmit="return confirm('Lock these figures and mark the settlement as sent to the supplier?')">
+        <form method="post" action="{{ url_for('admin_supplier_settlement_send', settlement_id=settlement.id) }}" data-confirm-message="Lock these figures and mark the settlement as sent to the supplier?">
             <button class="btn btn-primary" type="submit" {% if settlement.figures.missing %}disabled{% endif %}><i class="bi bi-send"></i> Confirm and send</button>
         </form>
         {% elif settlement.status == 'sent' %}
-        <form method="post" action="{{ url_for('admin_supplier_settlement_confirm', settlement_id=settlement.id) }}" onsubmit="return confirm('Record that the supplier confirmed this settlement?')">
+        <form method="post" action="{{ url_for('admin_supplier_settlement_confirm', settlement_id=settlement.id) }}" data-confirm-message="Record that the supplier confirmed this settlement?">
             <button class="btn btn-primary" type="submit"><i class="bi bi-check2-circle"></i> Record supplier confirmation</button>
         </form>
         {% elif settlement.status == 'confirmed' %}

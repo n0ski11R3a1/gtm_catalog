@@ -2,48 +2,45 @@
 
 {% block title %}Sales Team{% endblock %}
 
-{% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">
-{% endblock %}
-
 {% block content %}
-
-<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
-
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
     <div>
         <h2 class="fw-bold mb-1">Sales Team</h2>
-        <p class="text-muted mb-0">Reps pick from this list when submitting an order - they can't type their own name.</p>
+        <p class="mb-0">Manage the reps who submit customer orders and their optional mobile app access.</p>
     </div>
-
-    <div class="d-flex gap-2">
-        <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary">
-            <i class="bi bi-speedometer2"></i>
-            Workspace
+    <div class="d-flex gap-2 rep-header-actions">
+        <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary admin-header-action">
+            <i class="bi bi-speedometer2"></i> Dashboard
         </a>
-        <a href="{{ url_for('admin_rep_add') }}" class="btn btn-primary">
-            <i class="bi bi-person-plus"></i>
-            Add Rep
+        <a href="{{ url_for('admin_rep_add') }}" class="btn btn-primary admin-header-action">
+            <i class="bi bi-person-plus"></i> Add Rep
         </a>
     </div>
-
 </div>
 
-<div class="dashboard-card">
-
+<section class="dashboard-card rep-list-card">
+    {% if reps %}
+    <div class="rep-list-toolbar">
+        <label class="rep-search-field" for="repSearch">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input id="repSearch" type="search" class="form-control" placeholder="Search code, name, or mobile username" autocomplete="off">
+        </label>
+        <span class="filter-results-count" id="repCount" aria-live="polite">{{ reps|length }} {{ 'rep' if reps|length == 1 else 'reps' }}</span>
+    </div>
     <div class="table-responsive">
-        <table class="table align-middle product-table">
+        <table class="table align-middle product-table rep-table mb-0">
             <thead>
                 <tr>
-                    <th>Code</th>
-                    <th>Name</th>
-                    <th>Status</th>
-                    <th>Mobile app</th>
-                    <th class="text-end">Actions</th>
+                    <th scope="col" aria-sort="none"><button class="rep-sort-button" type="button" data-sort-key="code">Code <i class="bi bi-arrow-down-up" aria-hidden="true"></i></button></th>
+                    <th scope="col" aria-sort="none"><button class="rep-sort-button" type="button" data-sort-key="name">Name <i class="bi bi-arrow-down-up" aria-hidden="true"></i></button></th>
+                    <th scope="col" aria-sort="none"><button class="rep-sort-button" type="button" data-sort-key="status">Status <i class="bi bi-arrow-down-up" aria-hidden="true"></i></button></th>
+                    <th scope="col">Mobile app</th>
+                    <th scope="col" class="text-end">Actions</th>
                 </tr>
             </thead>
-            <tbody>
+            <tbody id="repTableBody">
                 {% for r in reps %}
-                <tr>
+                <tr class="rep-table-row" data-code="{{ r['code'] }}" data-name="{{ r['name'] }}" data-status="{{ 'Active' if r['active'] else 'Inactive' }}" data-mobile-username="{{ r['mobile_username'] or '' }}">
                     <td class="fw-semibold">{{ r['code'] }}</td>
                     <td>{{ r['name'] }}</td>
                     <td>
@@ -56,36 +53,48 @@
                         <span class="badge bg-success-subtle text-success-emphasis">Configured</span>
                         <small class="text-muted d-block">{{ r['mobile_username'] }}</small>
                         {% else %}
-                        <span class="text-muted">Not configured</span>
+                        <span class="badge bg-secondary-subtle text-secondary-emphasis">Not configured</span>
+                        <a class="rep-setup-link" href="{{ url_for('admin_rep_edit', rep_id=r['id']) }}">Set up</a>
                         {% endif %}
                     </td>
                     <td class="text-end">
-                        <a href="{{ url_for('admin_rep_edit', rep_id=r['id']) }}" class="btn btn-sm btn-outline-primary">
-                            <i class="bi bi-pencil"></i>
-                            Edit
-                        </a>
-                        <form method="POST"
-                              action="{{ url_for('admin_rep_delete', rep_id=r['id']) }}"
-                              class="d-inline"
-                              onsubmit="return confirm('Delete {{ r['code'] }} ({{ r['name'] }})? This cannot be undone.');">
-                            <button type="submit" class="btn btn-sm btn-outline-danger">
-                                <i class="bi bi-trash"></i>
-                                Delete
-                            </button>
-                        </form>
-                    </td>
-                </tr>
-                {% else %}
-                <tr>
-                    <td colspan="5" class="text-center text-muted py-4">
-                        No sales reps yet. Add one to let reps start submitting orders.
+                        <div class="rep-actions">
+                            <a href="{{ url_for('admin_rep_edit', rep_id=r['id']) }}" class="btn btn-sm btn-outline-primary">
+                                <i class="bi bi-pencil" aria-hidden="true"></i> Edit
+                            </a>
+                            <div class="dropdown">
+                                <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown" aria-expanded="false" aria-label="More actions for {{ r['name'] }}">
+                                    <i class="bi bi-three-dots" aria-hidden="true"></i>
+                                </button>
+                                <ul class="dropdown-menu dropdown-menu-end">
+                                    <li>
+                                        <form method="post" action="{{ url_for('admin_rep_delete', rep_id=r['id']) }}" data-confirm-message="Delete {{ r['name'] }}? This can't be undone.">
+                                            <button type="submit" class="dropdown-item text-danger"><i class="bi bi-trash me-2" aria-hidden="true"></i>Delete rep</button>
+                                        </form>
+                                    </li>
+                                </ul>
+                            </div>
+                        </div>
                     </td>
                 </tr>
                 {% endfor %}
+                <tr id="repSearchEmpty" hidden>
+                    <td colspan="5" class="text-center text-muted py-4">No reps match that search. Try another name, code, or username.</td>
+                </tr>
             </tbody>
         </table>
     </div>
+    {% else %}
+    <div class="rep-empty-state">
+        <span><i class="bi bi-people" aria-hidden="true"></i></span>
+        <h3>No sales reps yet</h3>
+        <p>Add a rep to make them available in the order form. Mobile app access can be configured now or later.</p>
+        <a href="{{ url_for('admin_rep_add') }}" class="btn btn-primary"><i class="bi bi-person-plus" aria-hidden="true"></i> Add first rep</a>
+    </div>
+    {% endif %}
+</section>
+{% endblock %}
 
-</div>
-
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/admin-reps.js', v='1') }}"></script>
 {% endblock %}

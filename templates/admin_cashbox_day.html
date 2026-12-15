@@ -53,7 +53,7 @@
         <tr>
             <td>{{ 'In' if line.direction == 'in' else 'Out' }}</td><td>{{ line.label }}</td><td>{{ line.actor or '—' }}</td>
             <td class="text-end">{{ '{:,.2f}'.format(line.amount) }} Ks</td>
-            <td class="text-end">{% if row.status == 'open' and line.source == 'manual' %}<form method="post" action="{{ url_for('cashbook.money_entry_delete', entry_id=line.source_id) }}" onsubmit="return confirm('Remove this cash movement?');"><button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove cash movement"><i class="bi bi-trash"></i></button></form>{% endif %}</td>
+            <td class="text-end">{% if row.status == 'open' and line.source == 'manual' %}<form method="post" action="{{ url_for('cashbook.money_entry_delete', entry_id=line.source_id) }}" data-confirm-message="Remove this cash movement?"><button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove cash movement"><i class="bi bi-trash"></i></button></form>{% endif %}</td>
         </tr>
         {% else %}
         <tr><td colspan="5" class="text-center text-muted py-3">No cash movements for this day.</td></tr>
@@ -72,7 +72,7 @@
             <td>{{ entry.kind|title }}</td><td>{{ 'In' if entry.direction == 'in' else 'Out' }}</td>
             <td>{{ entry.destination or '—' }}</td><td>{{ entry.note or '—' }}</td>
             <td class="text-end">{{ '{:,.2f}'.format(entry.amount) }} Ks</td>
-            <td class="text-end">{% if row.status == 'open' %}<form method="post" action="{{ url_for('cashbook.cashbox_entry_delete', entry_id=entry.id) }}" onsubmit="return confirm('Remove this entry?');"><button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove cashbox entry"><i class="bi bi-trash"></i></button></form>{% endif %}</td>
+            <td class="text-end">{% if row.status == 'open' %}<form method="post" action="{{ url_for('cashbook.cashbox_entry_delete', entry_id=entry.id) }}" data-confirm-message="Remove this entry?"><button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove cashbox entry"><i class="bi bi-trash"></i></button></form>{% endif %}</td>
         </tr>
         {% else %}
         <tr><td colspan="6" class="text-center text-muted py-3">No manual entries.</td></tr>
@@ -112,7 +112,7 @@
 <section class="dashboard-card border-warning">
     <h3 class="h6 fw-bold">Verify and close</h3>
     <p class="text-muted">The verifier must be a different staff member from {{ row.counted_by }}.</p>
-    <form method="post" action="{{ url_for('cashbook.cashbox_verify', cash_date=day) }}" onsubmit="return confirm('Close this cashbox day? Its closing figures will be frozen.');"><button class="btn btn-success" type="submit">Verify and close day</button></form>
+    <form method="post" action="{{ url_for('cashbook.cashbox_verify', cash_date=day) }}" data-confirm-message="Close this cashbox day? Its closing figures will be frozen."><button class="btn btn-success" type="submit">Verify and close day</button></form>
 </section>
 {% endif %}
 {% endblock %}

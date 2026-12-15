@@ -3,7 +3,7 @@
 {% block content %}
 <div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
     <div><h2 class="fw-bold mb-1">Business insights</h2><p class="text-muted mb-0">Month-to-date view and outstanding delivered invoices.</p></div>
-    <a class="btn btn-outline-secondary" href="{{ url_for('admin_finance') }}">Finance</a>
+    <div class="d-flex gap-2"><a class="btn btn-outline-primary" href="{{ url_for('admin_receivables') }}">Receivables</a><a class="btn btn-outline-secondary" href="{{ url_for('admin_finance') }}">Finance</a></div>
 </div>
 
 <form method="get" class="dashboard-card row g-3 align-items-end mb-4">
@@ -15,7 +15,7 @@
     <article class="ops-card ops-card-primary"><div class="ops-card-icon"><i class="bi bi-cash-stack"></i></div><div><span>Delivered sales</span><strong>{{ "{:,.0f}".format(report.total_sales) }} <em>Ks</em></strong></div></article>
     <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-calculator"></i></div><div><span>Estimated gross margin</span><strong>{{ "{:,.0f}".format(report.estimated_margin) }} <em>Ks</em></strong><small>Based on current product cost data</small></div></article>
     <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-receipt"></i></div><div><span>Operating expenses</span><strong>{{ "{:,.0f}".format(report.expense_total) }} <em>Ks</em></strong></div></article>
-    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-wallet2"></i></div><div><span>Open delivered invoices</span><strong>{{ "{:,.0f}".format(credit_total) }} <em>Ks</em></strong><small>Outstanding balance across up to 100 oldest invoices</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-wallet2"></i></div><div><span>Open delivered invoices</span><strong>{{ "{:,.0f}".format(credit_total) }} <em>Ks</em></strong><small>Outstanding balance across all open invoices</small></div></article>
 </section>
 
 {% if report.missing_cost_sales > 0 %}
@@ -29,8 +29,8 @@
         <tbody>
         {% for order in credit_rows %}
             <tr>
-                <td><a href="{{ url_for('admin_order_detail', order_id=order.id) }}">#{{ order.id }}</a></td>
-                <td>{{ order.outlet_name or "—" }}</td><td>{{ order.rep_name }}</td><td>{{ order.created_at[:10] }}</td>
+                <td>{% if staff_can('orders.manage') %}<a href="{{ url_for('admin_order_detail', order_id=order.id) }}">#{{ order.id }}</a>{% else %}#{{ order.id }}{% endif %}</td>
+                <td>{{ order.outlet_name }}</td><td>{{ order.rep_name }}</td><td>{{ order.created_at[:10] }}</td>
                 <td class="text-end">{{ "{:,.2f}".format(order.balance_due) }} Ks</td>
             </tr>
         {% else %}
@@ -38,6 +38,9 @@
         {% endfor %}
         </tbody>
     </table></div>
+    {% if credit_rows %}
+    <div class="pt-3"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_receivables') }}">View aging, outlet balances and record collections</a></div>
+    {% endif %}
 </section>
 
 <section class="dashboard-card">

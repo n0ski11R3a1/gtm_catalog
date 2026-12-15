@@ -338,6 +338,116 @@ def test_purchase_receipt_expiry_is_saved_per_partial_batch_and_listed(
     assert b"Expiry Supplier" in page.data
 
 
+def test_expiry_batches_deplete_fifo_and_follow_location_transfers(inventory_client):
+    _client, product_pk = inventory_client
+    branch_id = db.create_stock_location("Expiry branch")
+    purchase_order_id = db.create_purchase_order(
+        "FIFO Supplier",
+        [{"product_pk": product_pk, "quantity": 5, "unit_cost": 10}],
+    )
+    _order, items = db.get_purchase_order(purchase_order_id)
+    line_id = items[0]["id"]
+    early_expiry = (date.today() + timedelta(days=10)).isoformat()
+    later_expiry = (date.today() + timedelta(days=30)).isoformat()
+    db.receive_purchase_order(
+        purchase_order_id,
+        {line_id: "2"},
+        expiry_dates={line_id: early_expiry},
+    )
+    db.receive_purchase_order(
+        purchase_order_id,
+        {line_id: "3"},
+        expiry_dates={line_id: later_expiry},
+    )
+
+    db.record_stock_movement(product_pk, 2, "issue")
+    batches = db.get_expiring_purchase_batches(through_date=later_expiry)
+    assert len(batches) == 1
+    assert batches[0]["expiry_date"] == later_expiry
+    assert batches[0]["quantity"] == 3
+
+    db.transfer_stock(product_pk, 1, 1, branch_id)
+    batches = db.get_expiring_purchase_batches(through_date=later_expiry)
+    quantities_by_location = {
+        batch["location_name"]: batch["quantity"] for batch in batches
+    }
+    assert quantities_by_location == {"Main warehouse": 2, "Expiry branch": 1}
+
+    db.record_stock_movement(
+        product_pk, 1, "issue", location_id=branch_id
+    )
+    batches = db.get_expiring_purchase_batches(through_date=later_expiry)
+    assert len(batches) == 1
+    assert batches[0]["location_name"] == "Main warehouse"
+    assert batches[0]["quantity"] == 2
+
+
+def test_expiry_batch_quantity_uses_pack_factor_snapshot(inventory_client):
+    _client, base_pk = inventory_client
+    pack_pk = db.add_product({
+        "product_id": "GTM - 9303",
+        "product_name": "Expiry Test Case",
+        "upc": 3,
+        "unit": "Case",
+        "retail": 500,
+        "wholesale": 400,
+        "category": "Test",
+        "status": "In Stock",
+        "supplier": "Test Supplier",
+    })
+    db.set_product_pack_link(pack_pk, base_pk, 6)
+    expiry_date = (date.today() + timedelta(days=20)).isoformat()
+    purchase_order_id = db.create_purchase_order(
+        "Pack Supplier",
+        [{"product_pk": pack_pk, "quantity": 3, "unit_cost": 50}],
+    )
+    _order, items = db.get_purchase_order(purchase_order_id)
+    db.receive_purchase_order(
+        purchase_order_id,
+        {items[0]["id"]: "3"},
+        expiry_dates={items[0]["id"]: expiry_date},
+    )
+
+    db.record_stock_movement(base_pk, 6, "issue")
+    batches = db.get_expiring_purchase_batches(through_date=expiry_date)
+    assert len(batches) == 1
+    assert batches[0]["received_quantity"] == 3
+    assert batches[0]["quantity"] == 2
+    assert batches[0]["unit"] == "Case"
+
+
+def test_legacy_expiry_batches_migrate_to_location_balances(inventory_client):
+    _client, product_pk = inventory_client
+    expiry_date = (date.today() + timedelta(days=20)).isoformat()
+    purchase_order_id = db.create_purchase_order(
+        "Legacy Supplier",
+        [{"product_pk": product_pk, "quantity": 4, "unit_cost": 10}],
+    )
+    _order, items = db.get_purchase_order(purchase_order_id)
+    db.receive_purchase_order(
+        purchase_order_id,
+        {items[0]["id"]: "4"},
+        expiry_dates={items[0]["id"]: expiry_date},
+    )
+
+    conn = db.get_db_connection()
+    conn.execute("DROP TABLE stock_batch_balances")
+    conn.execute(
+        "ALTER TABLE purchase_receipt_batches DROP COLUMN stock_location_id"
+    )
+    conn.execute(
+        "ALTER TABLE purchase_receipt_batches DROP COLUMN stock_pack_factor"
+    )
+    conn.commit()
+    conn.close()
+    db.init_db()
+
+    batches = db.get_expiring_purchase_batches(through_date=expiry_date)
+    assert len(batches) == 1
+    assert batches[0]["location_name"] == "Main warehouse"
+    assert batches[0]["quantity"] == 4
+
+
 def test_received_purchase_requires_review_before_base_price_update(inventory_client):
     _client, product_pk = inventory_client
     purchase_order_id = db.create_purchase_order(

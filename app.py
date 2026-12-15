@@ -243,6 +243,8 @@ _ENDPOINT_PERMISSIONS = {
     "admin_sales_report": "sales_report.view",
     "admin_finance": "finance.manage",
     "admin_insights": "finance.manage",
+    "admin_receivables": "finance.manage",
+    "admin_receivable_payment_add": "finance.manage",
     "admin_tax": "finance.manage",
     "admin_tax_rate": "finance.manage",
     "admin_market_prices": "products.manage",
@@ -3220,31 +3222,57 @@ def admin_insights():
     end_date = (next_month - timedelta(days=1)).isoformat()
     start_date = month_start.isoformat()
     report = db.get_finance_report(start_date, end_date)
-    conn = db.get_db_connection()
-    try:
-        credit_rows = conn.execute(
-            """
-            SELECT o.id, o.outlet_name, o.rep_name, o.created_at,
-                   MAX(COALESCE(o.total_due, o.total_retail, 0)
-                       - COALESCE(SUM(p.amount), 0), 0) AS balance_due
-            FROM orders o
-            LEFT JOIN order_payments p ON p.order_id = o.id
-            WHERE o.status = 'Fulfilled'
-            GROUP BY o.id
-            HAVING balance_due > 0.5
-            ORDER BY o.created_at ASC, o.id ASC
-            LIMIT 100
-            """
-        ).fetchall()
-    finally:
-        conn.close()
+    receivables = db.get_receivables_report()
     return render_template(
         "admin_insights.html",
         month=month_start.strftime("%Y-%m"),
         report=report,
-        credit_rows=[dict(row) for row in credit_rows],
-        credit_total=sum(float(row["balance_due"] or 0) for row in credit_rows),
+        credit_rows=receivables["orders"][:100],
+        credit_total=receivables["summary"]["outstanding_total"],
     )
+
+
+@app.route("/admin/receivables")
+def admin_receivables():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    as_of = request.args.get("as_of", "").strip() or datetime.now().date().isoformat()
+    try:
+        receivables = db.get_receivables_report(as_of)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("admin_receivables"))
+    return render_template(
+        "admin_receivables.html",
+        receivables=receivables,
+        today=datetime.now().date().isoformat(),
+    )
+
+
+@app.route(
+    "/admin/receivables/<int:order_id>/payments", methods=["POST"]
+)
+def admin_receivable_payment_add(order_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.add_order_payment(
+            order_id,
+            request.form.get("amount", ""),
+            request.form.get("paid_on", ""),
+            request.form.get("method", "cash"),
+            request.form.get("reference", ""),
+            request.form.get("note", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+            require_fulfilled=True,
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Customer collection recorded.", "success")
+    return redirect(url_for("admin_receivables"))
 
 
 @app.route("/admin/tax")
