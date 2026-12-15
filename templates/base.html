@@ -45,7 +45,7 @@
     {% if admin_ui %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v='35') }}">
     {% endif %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-reboot.css', v='5') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-reboot.css', v='7') }}">
 </head>
 
 <body>
@@ -184,23 +184,20 @@
     {% with messages = get_flashed_messages(with_categories=true) %}
 
         {% if messages %}
+            <div class="{% if admin_ui %}admin-flash-stack{% else %}public-flash-stack{% endif %}" role="region" aria-label="Notifications" aria-live="polite" aria-relevant="additions text">
 
             {% for category, message in messages %}
-
-                <div class="alert alert-{{ category }} alert-dismissible fade show shadow-sm">
-
-                    {{ message }}
-
-                    <button
-                        type="button"
-                        class="btn-close"
-                        data-bs-dismiss="alert">
-                    </button>
-
+                {% set notice_icon = {'success': 'check-circle-fill', 'danger': 'exclamation-octagon-fill', 'warning': 'exclamation-triangle-fill', 'info': 'info-circle-fill'}.get(category, 'bell-fill') %}
+                <div class="alert alert-{{ category }} alert-dismissible fade show app-notice"
+                     role="{{ 'alert' if category in ('danger', 'warning') else 'status' }}"
+                     data-auto-dismiss="{{ 'true' if category == 'success' else 'false' }}">
+                    <span class="app-notice-icon" aria-hidden="true"><i class="bi bi-{{ notice_icon }}"></i></span>
+                    <span class="app-notice-copy">{{ message }}</span>
+                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Dismiss notification"></button>
                 </div>
-
             {% endfor %}
 
+            </div>
         {% endif %}
 
     {% endwith %}
@@ -242,6 +239,7 @@ src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.j
 <script src="{{ url_for('static', filename='js/offline-orders.js', v='2') }}"></script>
 <script src="{{ url_for('static', filename='js/language.js', v='1') }}"></script>
 {% if admin_ui %}<script src="{{ url_for('static', filename='js/admin-confirm.js', v='1') }}"></script>{% endif %}
+<script src="{{ url_for('static', filename='js/flash-notifications.js', v='1') }}"></script>
 
 {% block extra_js %}{% endblock %}
 

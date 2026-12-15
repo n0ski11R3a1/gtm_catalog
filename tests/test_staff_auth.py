@@ -79,6 +79,37 @@ def test_sales_team_admin_ui_has_search_setup_and_confirm(staff_auth_client):
     assert b'id="adminConfirmModal"' in page.data
 
 
+def test_admin_flash_messages_render_as_compact_notifications(staff_auth_client):
+    client, _staff_user_id = staff_auth_client
+    with client.session_transaction() as session:
+        session["admin"] = True
+        session["_flashes"] = [
+            ("success", "Changes saved."),
+            ("danger", "Changes could not be saved."),
+        ]
+
+    page = client.get("/admin")
+    assert page.status_code == 200
+    assert b'class="admin-flash-stack"' in page.data
+    assert b"Changes saved." in page.data
+    assert b'data-auto-dismiss="true"' in page.data
+    assert b"Changes could not be saved." in page.data
+    assert b'role="alert"' in page.data
+    assert b'data-auto-dismiss="false"' in page.data
+
+
+def test_logged_out_flash_uses_the_same_compact_notification(staff_auth_client):
+    client, _staff_user_id = staff_auth_client
+    with client.session_transaction() as session:
+        session["_flashes"] = [("success", "Logged out.")]
+
+    page = client.get("/login")
+    assert page.status_code == 200
+    assert b'class="public-flash-stack"' in page.data
+    assert b'class="alert alert-success alert-dismissible fade show app-notice"' in page.data
+    assert b"Logged out." in page.data
+
+
 def test_finance_permission_can_manage_receivables_without_order_access(
     staff_auth_client,
 ):
