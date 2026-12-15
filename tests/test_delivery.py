@@ -138,6 +138,42 @@ def test_mobile_delivery_is_private_and_completion_posts_stock_once(delivery_cli
     assert "no longer assigned" in rejected["error"]
 
 
+def test_delivery_issues_stock_from_its_assigned_location(delivery_client):
+    client, product_pk = delivery_client
+    rep_id, order_id = _create_order_and_assign(product_pk)
+    branch_id = db.create_stock_location("Delivery branch")
+    db.assign_delivery_order(
+        order_id, rep_id, actor="admin", location_id=branch_id
+    )
+    db.record_stock_movement(product_pk, 5, "receipt", location_id=branch_id)
+    auth = _login(client)
+    attempt = {
+        "client_attempt_id": str(uuid.uuid4()),
+        "order_id": order_id,
+        "result": "delivered",
+        "cash_collected": 0,
+    }
+
+    response = client.post(
+        "/api/mobile/deliveries/sync",
+        headers=auth,
+        json={"attempts": [attempt]},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["results"][0]["ok"] is True
+    assert db.get_inventory_products(1)[0]["quantity"] == 0
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 3
+    assert db.get_stock_movements(product_pk, location_id=branch_id)[0]["movement_type"] == "sale_delivery"
+
+    db.record_product_return(
+        product_pk, 1, "good", "Resellable", order_id=order_id, actor="admin"
+    )
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 4
+    assert db.get_inventory_products(1)[0]["quantity"] == 0
+    assert db.get_stock_movements(product_pk, location_id=branch_id)[0]["movement_type"] == "return_good"
+
+
 def test_delivery_stock_failure_rolls_back_order_and_attempt(delivery_client):
     client, product_pk = delivery_client
     _rep_id, order_id = _create_order_and_assign(product_pk)

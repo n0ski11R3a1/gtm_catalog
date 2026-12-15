@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Departments{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div><h2 class="fw-bold mb-1">Departments</h2><p class="text-muted mb-0">Departments are labels for staff organization; permissions remain controlled by roles.</p></div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_users') }}"><i class="bi bi-arrow-left"></i> Staff accounts</a>
+</div>
+<section class="dashboard-card mb-4">
+    <h3 class="h6 fw-bold">Add department</h3>
+    <form method="post" class="row g-2 align-items-end">
+        <div class="col-sm-8 col-lg-5"><label class="form-label" for="departmentName">Department name</label><input id="departmentName" class="form-control" name="name" maxlength="80" required></div>
+        <div class="col-sm-4 col-lg-2"><button class="btn btn-primary w-100" type="submit">Add</button></div>
+    </form>
+</section>
+<section class="dashboard-card">
+    <div class="table-responsive">
+        <table class="table align-middle mb-0">
+            <thead><tr><th>Department</th><th class="text-end">Staff members</th><th>Created by</th><th></th></tr></thead>
+            <tbody>
+            {% for department in departments %}
+            <tr>
+                <td class="fw-semibold">{{ department.name }}</td>
+                <td class="text-end">{{ department.member_count }}</td>
+                <td>{{ department.created_by or '—' }}</td>
+                <td class="text-end"><form method="post" action="{{ url_for('admin_department_delete', department_id=department.id) }}" onsubmit="return confirm('Delete this department? Staff become unassigned; their roles are unchanged.');"><button class="btn btn-sm btn-outline-danger" type="submit">Delete</button></form></td>
+            </tr>
+            {% else %}
+            <tr><td colspan="4" class="text-center text-muted py-4">No departments yet.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

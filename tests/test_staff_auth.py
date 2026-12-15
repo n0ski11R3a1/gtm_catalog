@@ -50,6 +50,9 @@ def test_staff_role_controls_catalog_and_admin_access(staff_auth_client):
     assert prices.headers["Cache-Control"] == "private, no-store"
     assert client.get("/admin").status_code == 200
     assert client.get("/admin/products").status_code == 403
+    assert client.get("/admin/money").status_code == 403
+    assert client.get("/admin/expiry").status_code == 403
+    assert client.get("/admin/departments").status_code == 403
     assert b'href="/admin/products"' not in response.data
 
 
@@ -175,3 +178,63 @@ def test_empty_builtin_role_permissions_remain_empty_after_init(staff_auth_clien
         role for role in db.get_staff_roles() if role["name"] == "owner"
     )
     assert updated_owner_role["permissions"] == set(db.STAFF_PERMISSION_KEYS)
+
+
+def test_staff_team_and_department_are_labels_separate_from_permissions(
+    staff_auth_client,
+):
+    client, staff_user_id = staff_auth_client
+    with client.session_transaction() as session:
+        session["admin"] = True
+        session["admin_username"] = "test-owner"
+    department_id = db.create_department("Operations", actor="owner")
+    role_permissions = db.get_staff_user_permissions(staff_user_id)
+    client.post(
+        f"/admin/users/{staff_user_id}/edit",
+        data={
+            "display_name": "Sales User",
+            "role_id": next(
+                role["id"] for role in db.get_staff_roles()
+                if role["name"] == "sales"
+            ),
+            "active": "1",
+            "team": "North",
+            "department_id": str(department_id),
+        },
+    )
+
+    user = db.get_staff_user(staff_user_id)
+    assert user["team"] == "North"
+    assert user["department_id"] == department_id
+    assert db.get_staff_user_permissions(staff_user_id) == role_permissions
+    page = client.get("/admin/users")
+    assert page.status_code == 200
+    assert b"North" in page.data
+    assert b"Operations" in page.data
+
+    client.post(f"/admin/departments/{department_id}/delete")
+    assert db.get_staff_user(staff_user_id)["department_id"] is None
+    assert db.get_staff_user_permissions(staff_user_id) == role_permissions
+
+
+def test_inventory_staff_can_view_expiry_without_purchase_links(staff_auth_client):
+    client, _staff_user_id = staff_auth_client
+    role_id = db.create_staff_role(
+        "expiry_viewer", "Expiry Viewer", ["inventory.manage"]
+    )
+    db.create_staff_user(
+        "expiry.viewer",
+        "Expiry Viewer",
+        generate_password_hash("expiry-password-123"),
+        role_id,
+    )
+    client.post(
+        "/login",
+        data={"username": "expiry.viewer", "password": "expiry-password-123"},
+    )
+
+    response = client.get("/admin/expiry")
+
+    assert response.status_code == 200
+    assert b"Expiry watch" in response.data
+    assert b'href="/admin/purchases"' not in response.data

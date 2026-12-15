@@ -431,6 +431,7 @@ body:has(.admin-app-shell) { min-height: 100vh; background: #f6f5f0; }
     background: #1c3329;
     box-shadow: 7px 0 25px rgba(22, 43, 33, .08);
 }
+.admin-side-nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; }
 .admin-brand-mark { border-color: rgba(255,255,255,.12); background: #2c7254; box-shadow: none; }
 .admin-brand small { color: #9eafa3; }
 .admin-sidebar-label { color: #93a69a; }
@@ -522,9 +523,13 @@ body:has(.login-btn) .card { border: 1px solid var(--border) !important; border-
     }
     .admin-brand { grid-column: 1 / -1; padding: 0 2px 4px; }
     .admin-sidebar-label, .admin-sidebar-spacer { display: none; }
+    .admin-sidebar > .admin-side-nav { display: flex; }
+    .admin-sidebar > .ui-language-control,
+    .admin-sidebar > .admin-catalog-link,
+    .admin-sidebar > .admin-logout-link { display: flex; }
     .ui-language-control { grid-column: 1 / -1; grid-row: 3; display: flex; align-items: center; justify-content: flex-end; margin: 0; }
     .ui-language-control select { width: auto; min-width: 130px; }
-    .admin-side-nav { grid-column: 1 / -1; display: flex; gap: 5px; overflow-x: auto; scrollbar-width: thin; }
+    .admin-side-nav { grid-column: 1 / -1; display: flex; flex: 0 0 auto; min-height: auto; gap: 5px; overflow-x: auto; overflow-y: visible; scrollbar-width: thin; }
     .admin-side-nav a { flex: 0 0 auto; min-height: 39px; padding: 0 10px; font-size: 11px; }
     .admin-side-nav a i { font-size: 14px; }
     .admin-catalog-link, .admin-logout-link { min-height: 34px; margin: 0; padding: 0 9px; font-size: 10px; }

@@ -1,3 +1,6 @@
+from datetime import date, timedelta
+import sqlite3
+
 import pytest
 
 import db
@@ -85,6 +88,78 @@ def test_stock_count_requires_complete_entries_and_approval_reconciles_once(inve
         db.delete_stock_count(count_id)
 
 
+def test_location_transfer_and_count_reconcile_each_location_independently(inventory_client):
+    _client, product_pk = inventory_client
+    branch_id = db.create_stock_location("North Branch", actor="admin")
+    db.record_stock_movement(product_pk, 10, "receipt")
+
+    db.transfer_stock(product_pk, 4, 1, branch_id, actor="admin")
+    assert db.get_inventory_products(1)[0]["quantity"] == 6
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 4
+    assert db.get_stock_movements(product_pk, location_id=1)[0]["movement_type"] == "location_transfer_out"
+    assert db.get_stock_movements(product_pk, location_id=branch_id)[0]["movement_type"] == "location_transfer_in"
+
+    with pytest.raises(ValueError, match="Insufficient stock"):
+        db.transfer_stock(product_pk, 5, branch_id, 1)
+    assert db.get_inventory_products(1)[0]["quantity"] == 6
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 4
+
+    count_id = db.create_stock_count(actor="counter", location_id=branch_id)
+    _count, lines = db.get_stock_count(count_id)
+    db.save_stock_count(count_id, {lines[0]["id"]: "3"})
+    db.approve_stock_count(count_id, actor="approver")
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 3
+    assert db.get_inventory_products(1)[0]["quantity"] == 6
+
+
+def test_purchase_receipt_posts_to_selected_location(inventory_client):
+    _client, product_pk = inventory_client
+    branch_id = db.create_stock_location("South Branch")
+    purchase_order_id = db.create_purchase_order(
+        "Test Supplier",
+        [{"product_pk": product_pk, "quantity": 3, "unit_cost": 2}],
+        location_id=branch_id,
+    )
+    _purchase_order, items = db.get_purchase_order(purchase_order_id)
+    db.receive_purchase_order(
+        purchase_order_id, {items[0]["id"]: "3"}, actor="receiver"
+    )
+
+    assert db.get_inventory_products(1)[0]["quantity"] == 0
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 3
+    assert db.get_stock_movements(product_pk, location_id=branch_id)[0]["movement_type"] == "purchase_receipt"
+
+
+def test_legacy_global_stock_balance_migrates_to_default_location(tmp_path, monkeypatch):
+    database_path = tmp_path / "legacy-stock.db"
+    monkeypatch.setattr(db, "DATABASE_FILE", str(database_path))
+    monkeypatch.setattr(db, "EXCEL_FILE", str(tmp_path / "missing-catalog.xlsx"))
+    conn = sqlite3.connect(database_path)
+    conn.execute("""
+        CREATE TABLE stock_balances (
+            product_pk INTEGER PRIMARY KEY,
+            quantity REAL NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute(
+        "INSERT INTO stock_balances (product_pk, quantity) VALUES (77, 12)"
+    )
+    conn.commit()
+    conn.close()
+
+    db.init_db()
+
+    conn = db.get_db_connection()
+    try:
+        balance = conn.execute(
+            "SELECT quantity, location_id FROM stock_balances WHERE product_pk = 77"
+        ).fetchone()
+        assert tuple(balance) == (12, 1)
+    finally:
+        conn.close()
+
+
 def test_inventory_pages_and_manual_movement_require_admin(inventory_client):
     client, product_pk = inventory_client
     anonymous = app.test_client()
@@ -133,6 +208,33 @@ def test_inventory_pages_and_manual_movement_require_admin(inventory_client):
     )
     assert approved.status_code == 200
     assert db.get_inventory_products()[0]["quantity"] == 3
+
+
+def test_location_admin_routes_create_and_transfer_stock(inventory_client):
+    client, product_pk = inventory_client
+    db.record_stock_movement(product_pk, 5, "receipt")
+
+    created = client.post(
+        "/admin/inventory/locations",
+        data={"name": "East Branch"},
+    )
+    assert created.status_code == 302
+    branch_id = int(created.headers["Location"].split("location_id=")[1])
+
+    transferred = client.post(
+        "/admin/inventory/transfer",
+        data={
+            "product_pk": product_pk,
+            "from_location_id": 1,
+            "to_location_id": branch_id,
+            "quantity": "2",
+        },
+        follow_redirects=True,
+    )
+    assert transferred.status_code == 200
+    assert b"both location ledgers were updated" in transferred.data
+    assert db.get_inventory_products(1)[0]["quantity"] == 3
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 2
 
 
 def test_products_with_stock_history_cannot_be_deleted_or_reused(inventory_client):
@@ -198,6 +300,42 @@ def test_purchase_order_partial_receipt_posts_stock_once(inventory_client):
     assert all(row["movement_type"] == "purchase_receipt" for row in movements)
     with pytest.raises(ValueError, match="cannot be cancelled"):
         db.cancel_purchase_order(purchase_order_id)
+
+
+def test_purchase_receipt_expiry_is_saved_per_partial_batch_and_listed(
+    inventory_client,
+):
+    client, product_pk = inventory_client
+    purchase_order_id = db.create_purchase_order(
+        "Expiry Supplier",
+        [{"product_pk": product_pk, "quantity": 10, "unit_cost": 12.5}],
+    )
+    _order, lines = db.get_purchase_order(purchase_order_id)
+    line_id = lines[0]["id"]
+    expiry_date = (date.today() + timedelta(days=14)).isoformat()
+
+    client.post(
+        f"/admin/purchases/{purchase_order_id}/receive",
+        data={f"received_{line_id}": "4", f"expiry_{line_id}": expiry_date},
+        follow_redirects=True,
+    )
+    with pytest.raises(ValueError, match="Expiry dates must use YYYY-MM-DD"):
+        db.receive_purchase_order(
+            purchase_order_id,
+            {line_id: "1"},
+            expiry_dates={line_id: "not-a-date"},
+        )
+
+    batches = db.get_expiring_purchase_batches(
+        through_date=(date.today() + timedelta(days=60)).isoformat()
+    )
+    assert len(batches) == 1
+    assert batches[0]["quantity"] == 4
+    assert batches[0]["expiry_date"] == expiry_date
+    assert batches[0]["days_left"] == 14
+    page = client.get("/admin/expiry")
+    assert page.status_code == 200
+    assert b"Expiry Supplier" in page.data
 
 
 def test_received_purchase_requires_review_before_base_price_update(inventory_client):

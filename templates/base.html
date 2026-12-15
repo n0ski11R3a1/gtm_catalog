@@ -43,9 +43,9 @@
 
     {% block extra_css %}{% endblock %}
     {% if admin_ui %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v='34') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v='35') }}">
     {% endif %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-reboot.css', v='3') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-reboot.css', v='4') }}">
 </head>
 
 <body>
@@ -67,6 +67,7 @@
             {% if staff_can('products.manage') %}
             <a class="{% if request.endpoint in ('admin_products', 'admin_product_add', 'admin_product_edit', 'admin_product_images') %}active{% endif %}" href="{{ url_for('admin_products') }}"><i class="bi bi-box-seam"></i><span>Products</span></a>
             <a class="{% if request.endpoint in ('admin_images', 'admin_upload_images') %}active{% endif %}" href="{{ url_for('admin_images') }}"><i class="bi bi-images"></i><span>Media Library</span></a>
+            <a class="{% if request.endpoint in ('admin_market_prices', 'admin_market_price_delete') %}active{% endif %}" href="{{ url_for('admin_market_prices') }}"><i class="bi bi-tags"></i><span>Market prices</span></a>
             {% endif %}
             {% if staff_can('orders.manage') %}
             <a class="{% if request.endpoint in ('admin_orders', 'admin_order_detail', 'admin_order_invoice') %}active{% endif %}" href="{{ url_for('admin_orders') }}"><i class="bi bi-receipt"></i><span>Orders</span></a>
@@ -87,9 +88,12 @@
             <a class="{% if request.endpoint == 'admin_finance' %}active{% endif %}" href="{{ url_for('admin_finance') }}"><i class="bi bi-cash-coin"></i><span>Finance</span></a>
             <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('cashbook.money_') %}active{% endif %}" href="{{ url_for('cashbook.money_page') }}"><i class="bi bi-journal-text"></i><span>Money book</span></a>
             <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('cashbook.cashbox_') %}active{% endif %}" href="{{ url_for('cashbook.cashbox_list') }}"><i class="bi bi-safe2"></i><span>Daily cashbox</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint == 'admin_insights' %}active{% endif %}" href="{{ url_for('admin_insights') }}"><i class="bi bi-lightbulb"></i><span>Business insights</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint in ('admin_tax', 'admin_tax_rate') %}active{% endif %}" href="{{ url_for('admin_tax') }}"><i class="bi bi-receipt-cutoff"></i><span>Tax estimate</span></a>
             {% endif %}
             {% if staff_can('inventory.manage') %}
             <a class="{% if request.endpoint == 'admin_inventory' %}active{% endif %}" href="{{ url_for('admin_inventory') }}"><i class="bi bi-boxes"></i><span>Inventory</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint == 'admin_expiry' %}active{% endif %}" href="{{ url_for('admin_expiry') }}"><i class="bi bi-hourglass-split"></i><span>Expiry watch</span></a>
             {% endif %}
             {% if staff_can('stock_counts.manage') %}
             <a class="{% if request.endpoint and request.endpoint.startswith('admin_stock_count') %}active{% endif %}" href="{{ url_for('admin_stock_counts') }}"><i class="bi bi-clipboard-check"></i><span>Stock counts</span></a>
@@ -114,13 +118,17 @@
             <a class="{% if request.endpoint in ('admin_chat', 'admin_chat_group', 'admin_chat_member_add', 'admin_chat_member_remove') %}active{% endif %}" href="{{ url_for('admin_chat') }}"><i class="bi bi-chat-dots"></i><span>Team chat</span></a>
             {% endif %}
             {% if staff_can('backup.manage') %}
-            <a href="{{ url_for('admin_backup') }}"><i class="bi bi-database-down"></i><span>Download backup</span></a>
+            <a class="{% if request.endpoint in ('admin_backups', 'admin_backup_create', 'admin_backup_download', 'admin_backup_restore', 'admin_backup_restore_upload') %}active{% endif %}" href="{{ url_for('admin_backups') }}"><i class="bi bi-database-down"></i><span>Backup &amp; restore</span></a>
             {% endif %}
             {% if staff_can('user_management.manage') %}
             <a class="{% if request.endpoint in ('admin_users', 'admin_user_add', 'admin_user_edit') %}active{% endif %}" href="{{ url_for('admin_users') }}"><i class="bi bi-person-gear"></i><span>Staff accounts</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint in ('admin_departments', 'admin_department_delete') %}active{% endif %}" href="{{ url_for('admin_departments') }}"><i class="bi bi-diagram-3"></i><span>Departments</span></a>
             {% endif %}
             {% if staff_can('role_management.manage') %}
             <a class="{% if request.endpoint in ('admin_roles', 'admin_role_add', 'admin_role_edit', 'admin_role_delete') %}active{% endif %}" href="{{ url_for('admin_roles') }}"><i class="bi bi-shield-lock"></i><span>Roles &amp; permissions</span></a>
+            {% endif %}
+            {% if current_staff and (current_staff.is_legacy_admin or current_staff.role_name == 'owner') %}
+            <a class="{% if request.endpoint in ('admin_audit', 'admin_audit_handled') %}active{% endif %}" href="{{ url_for('admin_audit') }}"><i class="bi bi-clipboard-data"></i><span>Audit review</span></a>
             {% endif %}
         </nav>
 

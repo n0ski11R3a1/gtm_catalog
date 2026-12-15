@@ -474,17 +474,23 @@ iOS validation remains important.
   keys/hashes into this handoff.
 - HTTPS is required for service workers, Web Crypto, and secure PWA use.
 - SQLite and uploads/images are persistent local data. Make and test
-  external backups before production migration. `db.backup_before_import()`
-  creates a pre-import snapshot; there is no live-app backup/restore
-  management UI equivalent to the concept app.
+  external backups before production migration. Owner-only backup management
+  now creates verified SQLite snapshots, supports server and uploaded-file
+  restore, and makes a pre-restore safety copy. Keep a separate off-server
+  copy and test recovery on a disposable database before use.
 - Image upload limits/formats, WebP sizing, Excel required headers, and
   file paths are controlled in `config.py`.
 
 ### Important open/limited areas
 
-- The live app does not have departments, general audit, broad customer
-  receivables, general cashbox,
-  profit/tax/analysis tools, backup/restore UI, or an AI/advisory center.
+- The live app now has staff team/department labels, order and finance
+  audit records, customer payment records, and a money book/cashbox.
+  Audit review now combines catalog changes, order edits, stock movements,
+  and finance actions with owner-only handled markers. Remaining gaps include
+  notification-center alerts, broad receivables/collections, guided advisor,
+  and first-run/outlet
+  portals. Insights, margin, tax estimates, and market-price notes are not
+  an accounting/tax compliance system.
 - No Android APK/client is part of this repository; the field client is
   the web PWA.
 - Local translation is partial, as described above.
@@ -618,13 +624,18 @@ readiness**; workflows should be tested and reviewed before migration.
 
 ### 8.3 Stock ledger, stock count, expiry, and product returns
 
-- Stock is managed as quantities plus a movement history. Product stock
-  can be adjusted with reasons; the stock page filters/reviews movement
-  history and stock can be exported to Excel.
-- Physical stock counts have a list, count creation, count-line entry,
-  draft save/delete, and approval/reconciliation workflow. Approval
-  creates adjustments instead of silently overwriting historical moves.
-- Expiry page surfaces near/expired product batches/dates for follow-up.
+- Stock is managed per named warehouse/branch with an append-only movement
+  history. Existing global balances migrate into Main warehouse; admins can
+  add locations, adjust quantities, and transfer stock atomically between
+  locations. Purchase receipts and delivery issues use their selected
+  destination/source, and linked returns follow the originating location.
+- Physical stock counts are scoped to one location, with count-line entry,
+  draft save/delete, and approval/reconciliation workflow. Approval creates
+  adjustments instead of silently overwriting historical moves.
+- Expiry page surfaces near/expired batch stock by location. Issues and
+  count reductions consume dated batches earliest-expiry-first; transfers
+  preserve their batch allocations. Untagged receipts, positive count
+  adjustments, and good customer returns are not assigned expiry dates.
 - Returns/damage page records returned product quantity, return kind
   (good/damaged), reason, associated order/outlet/supplier or settlement,
   and value. Finance/authorized checking is represented as a separate
@@ -939,21 +950,22 @@ history, and accounting meaning explicitly.
 |---|---|---|
 | Product catalog, search, product detail, images | Implemented | Implemented with broader pricing/pack relationships |
 | Admin product management and Excel import/export | Implemented | Product/price management; separate schema/importer |
-| Admin accounts and access | One configured admin session | User accounts, built-in/custom roles, permissions, teams/departments |
+| Admin accounts and access | Configured owner plus staff accounts/custom roles; staff team and department labels | User accounts, built-in/custom roles, permissions, teams/departments |
+| First-run setup | Configured owner login; no self-service first-run setup wizard | Setup wizard and initial owner creation |
+| Buyer/shop portal | No outlet-facing login or passkey portal; staff and sales-rep authentication remain separate | Outlet/shop sign-in and portal concepts |
 | Language selector | English/Myanmar/Chinese; partial local UI translation | Translation helper/language selector; coverage varies |
 | Public online sales orders | Implemented; current server pricing | Full invoice workflow, tiers, discounts, outlets, payments/editing |
 | Offline sales | Encrypted PWA queue, snapshots, orders/visits | PWA catalog, own-order cache, offline order edits |
-| Outlets/aliases/visits/GPS | Structured profiles, aliases, visit history, optional GPS | Broader CRM, area/pin/merge/duplicate tooling and visit analysis |
+| Outlets/aliases/visits/GPS | Structured profiles, aliases, visit history, optional GPS, plus date/rep/type-filtered visit analytics | Broader CRM, area/pin/merge/duplicate tooling |
 | Delivery | Assignment, partial delivery, stock posting, failure, cash handover | Dispatch, offline delivery, GPS checks, handover/review |
-| Stock ledger/counts | Implemented | Implemented, with expiry and returns/damage workflows |
-| Supplier purchasing | PO and partial receiving | Purchase checking, costs/FX, buy planning, supplier requests/settlements |
-| Supplier returns/settlements | Not implemented | Represented |
-| Customer payments/credit | Delivery cash only; no general receivables | Order payment records, credit limits and money/at-risk views |
-| Cashbox/expenses/profit | Not implemented | Represented |
-| Reporting/analysis | Sales report | Sales/visit/product analysis, profit and at-risk views |
-| Audit/notifications | Product activity feed and Web Push | Broader audit/handled notices and order-edit notifications |
-| Backup/restore UI | Not implemented; pre-import backup helper exists | Backup/download/restore routes and UI |
-| Tax/advisor/market prices | Not implemented | Tax page, market-price data, guided Ask center |
+| Stock ledger/counts/expiry/locations | Location-aware ledger/counts and transfers; purchase/delivery/return movements; dated batches show remaining stock and use earliest-expiry-first issue allocation | Stock/expiry, locations and returns/damage workflows |
+| Supplier purchasing | POs/partial receiving, demand buy list, supplier requests, settlements and supplier returns | Purchase checking, costs/FX, buy planning, requests/settlements |
+| Customer payments/credit | Partial order payments and outlet credit-limit fields; no credit collection workflow | Order payments, credit limits and money/at-risk views |
+| Cashbox/expenses/profit | Money book, cashbox count/dual verification, expenses by payment method, estimated margin | Cashbook, expenses, cashbox, profit |
+| Reporting/analysis | Date/rep-filtered sales, product and field-visit analysis; monthly margin/expense insight and outstanding delivered-invoice review | Sales/visit/product analysis, profit and at-risk views |
+| Audit/notifications | Owner-only review feed aggregates catalog, order-edit, stock and finance records; handled markers are separate from source events | Broader audit/handled notices and order-edit notifications |
+| Backup/restore UI | Owner-only verified snapshots, download, local/upload restore, safety snapshot and retention | Backup/download/restore routes and UI |
+| Tax/advisor/market prices | Configurable sales-tax estimate and market-price notes; no guided advisor | Tax page, market-price data, guided Ask center |
 
 ## 12. Safe feature migration sequence
 

@@ -48,7 +48,8 @@ Browser / installed PWA
   Offline capture can match aliases and requires an explicit choice when
   a name maps to multiple outlets.
 - **Sales report (`/admin/sales-report`)**: date- and rep-filtered order
-  totals, status counts, per-product quantities, and daily activity.
+  totals, status counts, per-product quantities, daily activity, field
+  visits by rep/type, distinct outlets visited, and order-linked visits.
 - **Admin (`/admin/...`)**: permission-gated catalog, inventory, order,
   finance, staff-account, and role/permission management.
 - **Updates & Status**: private catalog modal showing the activity feed,
@@ -88,6 +89,7 @@ Browser / installed PWA
 9. **Staff authentication and rep authentication are separate.** Staff
    sessions use `staff_users` and `roles`/`role_permissions`; the existing
    configured owner credentials remain a full-access compatibility login.
+   Optional staff team and department labels do not affect role permissions.
    The online browser cart requires staff access and validates the selected
    active rep. The offline-ready PWA's `/api/mobile/*` APIs continue to use
    rep bearer tokens.
@@ -107,6 +109,7 @@ Browser / installed PWA
 |---|---|
 | `app.py` | Flask initialization, staff authentication/permission enforcement, request validation, image route helpers, all page/API/admin routes, Excel upload/export, and Jinja filters. Calls `db.py` for SQLite access, `services.py` for reusable image operations, and `push.py` for notifications. |
 | `db.py` | SQLite schema creation/migrations and every database read/write. Returns product dictionaries in the legacy title-case format expected by templates and `/api/prices`. |
+| `cashbook.py` | Finance-permission Blueprint for money movements, opening balances, daily cash counts, denomination capture, dual verification, and finance audit events. |
 | `services.py` | Shared product-form validation and reusable image validation, WebP conversion, persistence, deletion, and thumbnail generation. |
 | `push.py` | Sends Web Push payloads to stored browser subscriptions; prunes malformed/expired subscriptions and batches multiple changes into one notification. |
 | `config.py` | Resolves app paths, upload/image limits, database path, required Excel headers, and authentication/VAPID configuration. It reads `GTM_*` environment variables where supported. **Do not copy credential/key values into this document or source-control.** Configure secrets for the deployment environment. |
@@ -153,12 +156,23 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `admin_outlets.html` | Outlet directory, order-derived sales/visit summary, and new outlet form. |
 | `admin_outlet_detail.html` | Outlet profile editing, alias management, linked visit history, and recent orders. |
 | `admin_sales_report.html` | Date/rep-filtered submitted/fulfilled totals, performance by rep, product activity, and daily order totals. |
-| `admin_inventory.html` | Current product balances, manual receipt/issue form, and filtered append-only movement ledger. |
-| `admin_stock_counts.html` | Draft/approved physical-count history and count creation. |
+| `admin_inventory.html` | Location-filtered product balances and movement ledger, manual receipt/issue, location creation, and atomic inter-location transfers. |
+| `admin_stock_counts.html` | Draft/approved physical-count history and location-specific count creation. |
 | `admin_stock_count_detail.html` | Snapshot quantities, physical-count entry, variance review, and final approval/reconciliation controls. |
+| `admin_audit.html` | Owner-only combined audit feed for catalog changes, order edits, stock movements and finance actions, with filters and handled status. |
+| `admin_expiry.html` | Past/near-expiry batches with remaining tracked quantities by location; shows receipt and current quantity. |
+| `admin_users.html` | Staff account, role, team and department assignment management. |
+| `admin_departments.html` | Create/delete department labels without changing staff roles. |
+| `admin_money.html` | Account opening balances, movements, and linked daily cashbox. |
+| `admin_cashbox.html` | Monthly cashbox summary and closure status. |
+| `admin_cashbox_day.html` | Daily movements, cash count/denominations, discrepancy reason and second-person verification. |
+| `admin_insights.html` | Monthly estimated margin/expenses, top-margin products, and outstanding delivered invoices. |
+| `admin_tax.html` | Configurable monthly sales-tax estimate; informational estimate only. |
+| `admin_market_prices.html` | Product-linked market/supplier buy or sell price notes with date, source, and author. |
+| `admin_backups.html` | Owner-only backup list, verified backup creation/download, and confirmed restore flows. |
 | `admin_purchases.html` | Supplier purchase-order list, receipt progress, and estimated order values. |
 | `admin_purchase_order_form.html` | Supplier details and multi-product order creation. |
-| `admin_purchase_order_detail.html` | Ordered/received quantities, partial receipt entry, and unreceived-order cancellation. |
+| `admin_purchase_order_detail.html` | Ordered/received quantities, partial receipt and optional per-batch expiry entry, and unreceived-order cancellation. |
 | `admin_buy_list.html` | Open-order demand grouped by supplier, offset by stock and existing requests. |
 | `admin_purchase_requests.html` | Demand/direct supplier-request list and type filters. |
 | `admin_purchase_request_form.html` | Direct or demand-driven request creation without client-supplied prices. |
@@ -227,13 +241,21 @@ startup. SQLite access is centralized in `db.py`.
 | `outlet_visits` | Order-linked and standalone field visits, with rep identity, visit type/time, optional note and consented GPS coordinates/accuracy. Standalone mobile retries are unique by `(rep_id, client_visit_id)`. |
 | `catalog_snapshots` | Immutable JSON product-and-outlet payloads keyed by SHA-256 `snapshot_id`. Mobile orders resolve prices against the saved product payload, not client-supplied prices. Snapshots must be retained while offline devices may still have queued orders against them. |
 | `push_subscriptions` | One row per browser push endpoint, with endpoint and public subscription keys. Endpoint is unique and the keys are refreshed on conflict. |
-| `stock_balances` | Current quantity per internal product row; updated in the same transaction as each inventory movement. |
-| `stock_movements` | Append-only manual receipts/issues, purchase receipts, and approved-count adjustments. Stores product identity/generation snapshots, signed quantity delta, balance after movement, reference, note, actor, and timestamp. |
-| `stock_counts` / `stock_count_lines` | Draft/approved physical counts with product identity and book-quantity snapshots. A count changes stock only when fully populated and approved; approval and ledger adjustments commit atomically. |
-| `purchase_orders` / `purchase_order_items` | Supplier order header and line snapshots, ordered/received quantities, unit costs, status, invoice/reference, and creator. Partial receipts add stock through the same inventory ledger; cancelled/received order history is preserved. |
+| `stock_locations` | Named warehouses/branches; the existing global balance is migrated into the default Main warehouse. Locations are retained for audit history. |
+| `stock_balances` | Current quantity per internal product row and stock location; updated in the same transaction as each inventory movement. |
+| `stock_movements` | Append-only receipts/issues, paired location transfers, purchase receipts, delivery issues, returns, and approved-count adjustments. Stores product/location snapshots, signed quantity delta, balance after movement, reference, note, actor, and timestamp. |
+| `stock_counts` / `stock_count_lines` | Draft/approved physical counts scoped to a location, with product identity and book-quantity snapshots. A count changes stock only when fully populated and approved; approval and ledger adjustments commit atomically. |
+| `purchase_orders` / `purchase_order_items` | Supplier order header and line snapshots, destination location, ordered/received quantities, unit costs, status, invoice/reference, and creator. Partial receipts add stock through the same inventory ledger; cancelled/received order history is preserved. |
+| `departments` | Staff department labels; deleting a department unassigns its users without changing role permissions. |
+| `staff_users.team` / `staff_users.department_id` | Optional team label and nullable department assignment, kept separate from role authorization. |
+| `purchase_receipt_batches` / `stock_batch_balances` | Per-receipt expiry and pack-factor snapshots, plus remaining base-unit quantities by location. Issues consume earliest-expiring batches first; transfers preserve batch identity; supplier-return cancellation restores its recorded batch allocations. |
+| `money_entries`, `money_opening_balances`, `cashbox_days`, `cashbox_entries`, `finance_audit_log` | Money movements/openings, day cash reconciliation with denomination capture and dual verification, and finance audit records. |
+| `audit_review_state` | Owner-review markers keyed by source record; handling an item does not modify the source business event. |
+| `business_settings` | Key/value store for adjustable business assumptions such as tax-estimate rate. |
+| `market_price_notes` | Product-linked observed buy/sell prices with market, date, source, note, author and timestamp. |
 | `purchase_requests` / `purchase_request_lines` | Demand/direct supplier requests and product snapshots. Purchase-order header/line links connect planned quantities to existing receiving and finance-check flows; request quantities never alter stock by themselves. |
-| `delivery_assignments` | Append-only assignment/reassignment history; only one assignment per order is active at a time. Orders are assigned to active reps with configured mobile credentials. |
-| `delivery_attempts` / `delivery_attempt_items` | Idempotent repeated delivered/failed field outcomes with rep, optional consented GPS, note, cash collected, and delivered product/quantity snapshots. Each successful attempt issues only its delivered quantities; the order stays assigned until complete, while a failed attempt cancels the undelivered balance without changing stock. |
+| `delivery_assignments` | Append-only assignment/reassignment history, including stock source location; only one assignment per order is active at a time. Orders are assigned to active reps with configured mobile credentials. |
+| `delivery_attempts` / `delivery_attempt_items` | Idempotent repeated delivered/failed field outcomes with rep, stock location, optional consented GPS, note, cash collected, and delivered product/quantity snapshots. Each successful attempt issues only its delivered quantities from the assigned location; the order stays assigned until complete, while a failed attempt cancels the undelivered balance without changing stock. |
 | `delivery_handovers` / `delivery_handover_items` | Rep-declared cash handovers linked to the exact delivered cash collections, then verified with actual cash received, verifier, timestamp, and discrepancy preserved. Each collection can be included in only one handover. |
 
 ### Schema and history notes
@@ -266,13 +288,20 @@ startup. SQLite access is centralized in `db.py`.
   status. Receipts and issues update the ledger transactionally; issues
   cannot make a balance negative. Product rows with stock history cannot
   be deleted, and a discontinued ID cannot be reused while it has stock.
-- A stock count snapshots all current products and book quantities. Every
-  product must have a finite, non-negative physical count before approval.
+- A stock count snapshots all current products and book quantities for one
+  selected location. Every product must have a finite, non-negative physical
+  count before approval.
   Approval reconciles against the latest balance, writes immutable
   `count_adjustment` movements, and cannot be repeated or edited afterward.
-- Catalog orders do not yet alter inventory. Stock is not deducted until a
-  delivery/fulfilment workflow is integrated, avoiding a false assumption
-  that an order was physically dispatched.
+- Submitting an order does not alter inventory. Only successfully delivered
+  quantities are deducted, from the location selected for that delivery.
+- Stock locations are independent; manual movements, atomic transfers,
+  purchase receipts, physical counts, delivery issues, and linked returns
+  use the selected/source location. Existing stock migrates to Main warehouse.
+- Expiring purchase-batch balances are consumed earliest-expiry-first by
+  issues/count reductions and are preserved across location transfers.
+  Receipts without expiry, positive count adjustments, and good customer
+  returns remain unallocated to an expiry batch.
 - Supplier purchase orders can be created with multiple products and
   partial receipts. Each receipt updates the purchase line and stock ledger
   atomically; over-receipt is rejected. Orders with any received stock
@@ -390,8 +419,10 @@ are:
   profiles, alias management, linked orders, and order-derived visits.
 - `admin_sales_report()`: validates a date range and optional historical
   rep label, then renders date-bounded performance summaries.
-- `admin_inventory()` / `admin_inventory_movement()`: display current
-  stock and the ledger, and record a validated manual receipt or issue.
+- `admin_inventory()` / `admin_inventory_movement()` /
+  `admin_inventory_transfer()` / `admin_stock_location_create()`: display
+  location-filtered stock and ledger, record manual movements, create
+  locations, and atomically transfer stock between them.
 - `admin_stock_counts()` / `admin_stock_count_create()` /
   `admin_stock_count_detail()` / `admin_stock_count_save()` /
   `admin_stock_count_approve()` / `admin_stock_count_delete()`: create
@@ -757,26 +788,29 @@ their documented bearer-token authentication.
 | POST | `/admin/reps/<int:rep_id>/delete` | Admin | Delete rep. |
 | GET | `/admin/orders` | Admin | Order list and optional `?date=YYYY-MM-DD` filter. |
 | GET | `/admin/deliveries` | Admin | Assign open orders to mobile-enabled reps and review same-day cash handovers. |
-| POST | `/admin/deliveries/<int:order_id>/assign` | Admin | Assign or reassign a new order to an active rep with mobile credentials. |
+| POST | `/admin/deliveries/<int:order_id>/assign` | Admin | Assign or reassign a new order to an active rep with mobile credentials and a stock source location. |
 | POST | `/admin/deliveries/handovers/<int:handover_id>/verify` | Admin | Record actual cash received and verify a pending rep handover; discrepancy remains recorded. |
 | GET/POST | `/admin/outlets` | Admin | Outlet directory and profile creation. |
 | GET | `/admin/outlets/<int:outlet_id>` | Admin | Outlet profile, aliases, linked visits, and recent orders. |
 | POST | `/admin/outlets/<int:outlet_id>/edit` | Admin | Update outlet name, area, type, note, and optional credit limit. |
 | POST | `/admin/outlets/<int:outlet_id>/aliases` | Admin | Add an alternate outlet spelling. |
 | POST | `/admin/outlets/<int:outlet_id>/aliases/<int:alias_id>/delete` | Admin | Remove an outlet alias. |
-| GET | `/admin/sales-report` | Admin | Sales totals and performance by rep/product; accepts `from`, `to`, and `rep` query parameters. |
-| GET | `/admin/inventory` | Admin | Current balances and movement ledger; optional `?product_id=` filters the ledger. |
-| POST | `/admin/inventory/movement` | Admin | Record a positive receipt or issue; rejects invalid quantities and insufficient stock. |
+| GET | `/admin/sales-report` | Sales-report permission | Sales totals and performance by rep/product plus field visit totals/by rep/type/day; accepts `from`, `to`, and `rep` query parameters. |
+| GET | `/admin/inventory` | Inventory permission | Location-specific balances and ledger; accepts `location_id` and optional `product_id` filters. |
+| POST | `/admin/inventory/movement` | Inventory permission | Record a positive receipt or issue at the selected location; rejects invalid quantities and insufficient stock. |
+| POST | `/admin/inventory/transfer` | Inventory permission | Atomically issue from one location and receive into another. |
+| POST | `/admin/inventory/locations` | Inventory permission | Create a named warehouse or branch location. |
 | GET | `/admin/stock-counts` | Admin | List draft and approved stock counts. |
-| POST | `/admin/stock-counts/create` | Admin | Snapshot current products/balances into a new draft count. |
+| POST | `/admin/stock-counts/create` | Stock-count permission | Snapshot current products/balances for the selected location into a draft count. |
 | GET | `/admin/stock-counts/<int:count_id>` | Admin | View/edit a draft count or review an approved count. |
 | POST | `/admin/stock-counts/<int:count_id>/save` | Admin | Save non-negative physical quantities for the draft. |
 | POST | `/admin/stock-counts/<int:count_id>/approve` | Admin | Require every line, atomically reconcile balances, and seal the count. |
 | POST | `/admin/stock-counts/<int:count_id>/delete` | Admin | Delete a draft count only. |
+| GET | `/admin/expiry` | Inventory permission | Review received batches already expired or expiring within 60 days. |
 | GET | `/admin/purchases` | Admin | Supplier order list with order totals and receiving progress. |
-| GET/POST | `/admin/purchases/new` | Admin | Create a supplier order with one or more products; no stock is added until received. |
+| GET/POST | `/admin/purchases/new` | Admin | Create a supplier order with one or more products and a destination location; stock is added there only when received. |
 | GET | `/admin/purchases/<int:purchase_order_id>` | Admin | Purchase-order detail and partial receiving form. |
-| POST | `/admin/purchases/<int:purchase_order_id>/receive` | Admin | Post partial/full received quantities into purchase lines and stock ledger atomically. |
+| POST | `/admin/purchases/<int:purchase_order_id>/receive` | Admin | Post partial/full receipt into the purchase lines and stock ledger; optional expiry dates are recorded per receipt batch. |
 | POST | `/admin/purchases/<int:purchase_order_id>/cancel` | Admin | Cancel only an open order with no received quantities. |
 | GET | `/admin/buy-list` | Admin | Show open-order demand net of allocated stock and open supplier requests. |
 | GET | `/admin/purchase-requests` | Admin | Browse demand and direct supplier requests. |
@@ -794,6 +828,19 @@ their documented bearer-token authentication.
 | POST | `/admin/settlements/<int:settlement_id>/adjust` | Admin | Save a signed settlement adjustment while draft. |
 | POST | `/admin/settlements/<int:settlement_id>/send`, `/confirm`, `/pay` | Admin | Enforce draft → sent → confirmed → paid transitions; sent figures are locked. |
 | GET | `/admin/settlements/<int:settlement_id>/print` | Admin | Print/save the supplier settlement as PDF. |
+| GET | `/admin/money`, `/admin/cashbox`, `/admin/cashbox/<cash_date>` | Finance permission | Review money movements, monthly cashbox, and daily cash reconciliation. |
+| POST | `/admin/money/entry`, `/admin/money/opening` | Finance permission; owner for opening balances | Record categorized movements and update opening account balances. |
+| POST | `/admin/cashbox/<cash_date>/opening`, `/entry`, `/count`, `/verify` | Finance permission | Set starting cash, record movements, count, and close with a different verifier. |
+| GET/POST | `/admin/departments` | Staff-management permission | Create/list department labels; deleting a department unassigns staff without changing roles. |
+| POST | `/admin/departments/<int:department_id>/delete` | Staff-management permission | Delete a department label and leave its staff unassigned. |
+| GET | `/admin/insights` | Finance permission | Monthly margin/expense estimates and outstanding delivered-invoice review. |
+| GET | `/admin/tax` | Finance permission | Estimate tax by day from fulfilled sales using the configured rate. |
+| POST | `/admin/tax/rate` | Finance permission | Set a 0–100% tax-estimate rate; it is not filing advice. |
+| GET/POST | `/admin/market-prices` | Product-management permission | View and record product-linked market/supplier price observations. |
+| POST | `/admin/market-prices/<int:note_id>/delete` | Product-management permission | Remove a market-price note. |
+| GET | `/admin/audit` | Owner only | Filter the catalog, order-edit, stock and finance audit feed and review handled status. |
+| POST | `/admin/audit/<source>/<int:record_id>/handled` | Owner only | Mark an existing source record handled without altering it. |
+| GET | `/admin/backups` | Owner only | Create/list/download verified snapshots and restore from server or upload with explicit confirmation and a pre-restore safety copy. |
 | GET | `/admin/orders/<int:order_id>` | Admin | Order detail. |
 | POST | `/admin/orders/<int:order_id>/status` | Admin | Change order status. |
 | POST | `/admin/orders/<int:order_id>/delete` | Admin | Delete order and line items. |
@@ -925,13 +972,15 @@ explicit optional GPS capture, date-filtered sales reporting, an
 auditable stock ledger, manual stock receipts/issues, approval-based
 physical stock counts, supplier purchase orders with partial receiving,
 quantity-based partial-delivery stock issue with delivery assignment and
-cash handover verification, and an English/Myanmar/Chinese interface
-language selector with local translations for common UI labels. Still not
-implemented from the prototype
-are supplier returns/settlements and finance approval, general customer
-payment collection, cashbox/expenses/profit,
-configurable role/permission administration, a general audit workflow,
-backup/restore management, and broader analysis/tax/advisory pages.
+cash handover verification, team/department staff labels, role/permission
+administration, money book/cashbox, managed backup/restore, estimated
+margin, outstanding-invoice review, tax estimates, market-price notes, and
+an English/Myanmar/Chinese interface language selector with local
+translations for common UI labels. Still not implemented from the
+prototype are branch/warehouse-specific stock, outlet-facing sign-in,
+general audit/handled notices, and a guided business-advisor interface.
+Expiry is tracked per received purchase batch, not remaining live stock;
+margin and tax numbers are estimates, not accounting/tax compliance.
 
 ## 9. Configuration and operation
 

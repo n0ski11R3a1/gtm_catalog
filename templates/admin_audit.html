@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Audit review{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Audit review</h2>
+        <p class="text-muted mb-0">Review catalog changes, order edits, stock movements, and finance actions.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ staff_landing_url }}"><i class="bi bi-speedometer2"></i> Workspace</a>
+</div>
+
+<div class="alert alert-info">Marking an entry handled records who reviewed it. It does not modify or delete the original business record.</div>
+
+<form method="get" class="dashboard-card row g-3 align-items-end mb-4">
+    <div class="col-sm-6 col-lg-2"><label class="form-label" for="auditFrom">From</label><input class="form-control" id="auditFrom" name="from" type="date" value="{{ start_date }}"></div>
+    <div class="col-sm-6 col-lg-2"><label class="form-label" for="auditTo">To</label><input class="form-control" id="auditTo" name="to" type="date" value="{{ end_date }}"></div>
+    <div class="col-sm-6 col-lg-3"><label class="form-label" for="auditSource">Area</label><select class="form-select" id="auditSource" name="source"><option value="">All areas</option>{% for key, source in sources.items() %}<option value="{{ key }}" {% if selected_source == key %}selected{% endif %}>{{ source[0] }}</option>{% endfor %}</select></div>
+    <div class="col-sm-6 col-lg-3"><label class="form-label" for="auditHandled">Review state</label><select class="form-select" id="auditHandled" name="handled"><option value="pending" {% if handled_filter == 'pending' %}selected{% endif %}>Needs review</option><option value="handled" {% if handled_filter == 'handled' %}selected{% endif %}>Handled</option><option value="all" {% if handled_filter == 'all' %}selected{% endif %}>All entries</option></select></div>
+    <div class="col-lg-2"><button class="btn btn-primary w-100" type="submit">Apply</button></div>
+</form>
+
+<section class="dashboard-card">
+    <div class="d-flex justify-content-between align-items-center mb-3"><h3 class="h5 fw-bold mb-0">Audit entries</h3><span class="text-muted small">{{ rows|length }} shown</span></div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Time</th><th>Area</th><th>Actor</th><th>Record</th><th>Details</th><th>Review</th></tr></thead>
+            <tbody>
+            {% for row in rows %}
+            <tr>
+                <td class="text-nowrap">{{ row.created_at }}</td>
+                <td>{{ row.source_label }}</td>
+                <td>{{ row.actor or "—" }}</td>
+                <td>
+                    {% if row.source == 'order_edit' %}
+                    <a href="{{ url_for('admin_order_detail', order_id=row.subject|int) }}">Order #{{ row.subject }}</a>
+                    {% elif row.source == 'catalog' %}
+                    {{ row.product_id if row.product_id is defined else row.subject }}{% if row.product_name %}<small class="d-block text-muted">{{ row.product_name }}</small>{% endif %}
+                    {% elif row.source == 'stock' %}
+                    {{ row.subject }}<small class="d-block text-muted">{{ row.product_name }}</small>
+                    {% else %}
+                    {{ row.event }}
+                    {% endif %}
+                </td>
+                <td>{{ row.details or row.event }}</td>
+                <td class="text-nowrap">
+                    {% if row.handled_by %}
+                    <span class="badge text-bg-success">Handled</span><small class="d-block text-muted">{{ row.handled_by }} · {{ row.handled_at }}</small>
+                    {% else %}
+                    <form method="post" action="{{ url_for('admin_audit_handled', source=row.source, record_id=row.id) }}">
+                        <input type="hidden" name="handled" value="{{ handled_filter }}">
+                        <input type="hidden" name="source_filter" value="{{ selected_source }}">
+                        <input type="hidden" name="from" value="{{ start_date }}">
+                        <input type="hidden" name="to" value="{{ end_date }}">
+                        <button class="btn btn-sm btn-outline-primary" type="submit">Mark handled</button>
+                    </form>
+                    {% endif %}
+                </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="6" class="text-center text-muted py-4">No audit entries match these filters.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

@@ -290,13 +290,24 @@ def _last_counted(conn, before):
     ).fetchone()
 
 
+def _pending_prior_day(conn, before):
+    return conn.execute(
+        """
+        SELECT cash_date, status FROM cashbox_days
+        WHERE cash_date < ? AND status != 'closed'
+        ORDER BY cash_date DESC LIMIT 1
+        """,
+        (before,),
+    ).fetchone()
+
+
 def _cashbox_day(conn, day, create=False):
     row = conn.execute(
         "SELECT * FROM cashbox_days WHERE cash_date=?", (day,)
     ).fetchone()
     if row is None and create:
         conn.execute(
-            "INSERT INTO cashbox_days (cash_date) VALUES (?)", (day,)
+            "INSERT OR IGNORE INTO cashbox_days (cash_date) VALUES (?)", (day,)
         )
         conn.commit()
         row = conn.execute(
@@ -431,10 +442,18 @@ def money_entry_add():
         return redirect(url_for("cashbook.money_page", d=day))
     conn = _connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         if group == "cash":
             cashbox_day = _cashbox_day(conn, day)
             if cashbox_day and cashbox_day["status"] != "open":
                 flash("Cash movements cannot be changed after counting.", "danger")
+                return redirect(url_for("cashbook.money_page", d=day))
+            pending_previous = _pending_prior_day(conn, day)
+            if pending_previous:
+                flash(
+                    f"Close cashbox day {pending_previous['cash_date']} before adding another day's cash.",
+                    "danger",
+                )
                 return redirect(url_for("cashbook.money_page", d=day))
         conn.execute(
             """
@@ -456,6 +475,7 @@ def money_entry_add():
 def money_entry_delete(entry_id):
     conn = _connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT entry_date, amount, group_key FROM money_entries WHERE id=?",
             (entry_id,),
@@ -466,6 +486,13 @@ def money_entry_delete(entry_id):
             cashbox_day = _cashbox_day(conn, row["entry_date"])
             if cashbox_day and cashbox_day["status"] != "open":
                 flash("Cash movements cannot be changed after counting.", "danger")
+                return redirect(url_for("cashbook.money_page", d=row["entry_date"]))
+            pending_previous = _pending_prior_day(conn, row["entry_date"])
+            if pending_previous:
+                flash(
+                    f"Close cashbox day {pending_previous['cash_date']} before changing another day's cash.",
+                    "danger",
+                )
                 return redirect(url_for("cashbook.money_page", d=row["entry_date"]))
         conn.execute("DELETE FROM money_entries WHERE id=?", (entry_id,))
         _audit(conn, "money_entry_deleted", f"{row['entry_date']}: {row['group_key']} {row['amount']:.2f} Ks")
@@ -483,6 +510,7 @@ def money_opening_set():
         abort(403)
     conn = _connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         for group in MONEY_GROUPS:
             try:
                 amount = _amount(request.form.get(f"opening_{group}", 0))
@@ -550,6 +578,7 @@ def cashbox_day(cash_date):
             row = _cashbox_day(conn, cash_date, create=True)
             figures = _cashbox_figures(conn, cash_date, row)
         previous = _last_counted(conn, cash_date)
+        pending_previous = _pending_prior_day(conn, cash_date)
         entries = conn.execute(
             "SELECT * FROM cashbox_entries WHERE entry_date=? ORDER BY id DESC",
             (cash_date,),
@@ -560,6 +589,7 @@ def cashbox_day(cash_date):
             row=row,
             figures=figures,
             previous=previous,
+            pending_previous=pending_previous,
             auto_lines=[
                 line for line in _cashbox_lines(conn, cash_date)
                 if line["source"] != "cashbox"
@@ -579,8 +609,15 @@ def cashbox_opening_set(cash_date):
     conn = _connection()
     try:
         row = _cashbox_day(conn, cash_date, create=True)
+        conn.execute("BEGIN IMMEDIATE")
+        row = _cashbox_day(conn, cash_date)
         if row["status"] != "open":
             raise ValueError("Opening cash can only be changed before counting.")
+        pending_previous = _pending_prior_day(conn, cash_date)
+        if pending_previous:
+            raise ValueError(
+                f"Close cashbox day {pending_previous['cash_date']} before opening another day."
+            )
         if _last_counted(conn, cash_date):
             raise ValueError("Opening cash is carried forward from the previous closed day.")
         denom_json, total = _denominations(request.form, "denom_")
@@ -622,6 +659,8 @@ def cashbox_entry_add(cash_date):
     elif direction not in {"in", "out"}:
         flash("Choose a valid cash direction.", "danger")
         return redirect(url_for("cashbook.cashbox_day", cash_date=cash_date))
+    else:
+        destination = ""
     try:
         amount = _amount(request.form.get("amount"))
         if amount <= 0:
@@ -639,8 +678,15 @@ def cashbox_entry_add(cash_date):
     conn = _connection()
     try:
         row = _cashbox_day(conn, cash_date, create=True)
+        conn.execute("BEGIN IMMEDIATE")
+        row = _cashbox_day(conn, cash_date)
         if row["status"] != "open":
             raise ValueError("Cashbox entries can only be changed before counting.")
+        pending_previous = _pending_prior_day(conn, cash_date)
+        if pending_previous:
+            raise ValueError(
+                f"Close cashbox day {pending_previous['cash_date']} before adding another day's cash."
+            )
         conn.execute(
             """
             INSERT INTO cashbox_entries
@@ -669,6 +715,7 @@ def cashbox_entry_add(cash_date):
 def cashbox_entry_delete(entry_id):
     conn = _connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT * FROM cashbox_entries WHERE id=?", (entry_id,)
         ).fetchone()
@@ -678,6 +725,11 @@ def cashbox_entry_delete(entry_id):
         state = _cashbox_day(conn, day)
         if state and state["status"] != "open":
             raise ValueError("Cashbox entries can only be changed before counting.")
+        pending_previous = _pending_prior_day(conn, day)
+        if pending_previous:
+            raise ValueError(
+                f"Close cashbox day {pending_previous['cash_date']} before changing another day's cash."
+            )
         conn.execute("DELETE FROM cashbox_entries WHERE id=?", (entry_id,))
         _audit(conn, "cashbox_entry_deleted", f"{day}: {row['amount']:.2f} Ks")
         conn.commit()
@@ -697,8 +749,15 @@ def cashbox_count(cash_date):
     conn = _connection()
     try:
         row = _cashbox_day(conn, cash_date, create=True)
+        conn.execute("BEGIN IMMEDIATE")
+        row = _cashbox_day(conn, cash_date)
         if row["status"] == "closed":
             raise ValueError("Closed cashbox days cannot be changed.")
+        pending_previous = _pending_prior_day(conn, cash_date)
+        if pending_previous:
+            raise ValueError(
+                f"Close cashbox day {pending_previous['cash_date']} before counting another day."
+            )
         figures = _cashbox_figures(conn, cash_date, row)
         if figures["opening"] is None:
             raise ValueError("Set the first-day opening cash before counting.")
@@ -717,12 +776,14 @@ def cashbox_count(cash_date):
         conn.execute(
             """
             UPDATE cashbox_days
-            SET book_closing=?, counted=?, counted_denom=?, difference=?, difference_reason=?,
+            SET opening=?, book_closing=?, counted=?, counted_denom=?,
+                difference=?, difference_reason=?,
                 counted_by=?, status='counted'
             WHERE cash_date=?
             """,
             (
-                figures["book"], amount, denom_json, difference, reason,
+                figures["opening"], figures["book"], amount, denom_json,
+                difference, reason,
                 _actor(), cash_date,
             ),
         )
@@ -743,6 +804,7 @@ def cashbox_verify(cash_date):
     cash_date = _route_date(cash_date)
     conn = _connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         row = _cashbox_day(conn, cash_date)
         if not row or row["status"] != "counted":
             raise ValueError("Count the cashbox before verifying it.")

@@ -9,6 +9,9 @@
 {% if figures.changed_after_close %}
 <div class="alert alert-warning">The source ledgers changed after this day was closed. The saved close is unchanged; review the new source records and post any correction on an open day.</div>
 {% endif %}
+{% if pending_previous %}
+<div class="alert alert-warning">Cashbox day {{ pending_previous.cash_date }} is still {{ pending_previous.status }}. Close it before counting or adding cash for this day.</div>
+{% endif %}
 
 <section class="ops-overview mb-4" aria-label="Cashbox totals">
     <article class="ops-card"><div class="ops-card-icon"><i class="bi bi-box-arrow-in-down"></i></div><div><span>Opening</span><strong>{% if figures.opening is not none %}{{ '{:,.2f}'.format(figures.opening) }} <em>Ks</em>{% else %}Not set{% endif %}</strong></div></article>
@@ -24,7 +27,7 @@
     </div>
 </section>
 
-{% if figures.opening is none and row.status == 'open' %}
+{% if figures.opening is none and row.status == 'open' and not pending_previous %}
 <section class="dashboard-card mb-4">
     <h3 class="h6 fw-bold">Set first opening cash</h3>
     <p class="small text-muted">The first cashbox day needs an opening amount. Later days carry forward the previous counted closing.</p>
@@ -91,7 +94,7 @@
     {% endif %}
 </section>
 
-{% if row.status != 'closed' and figures.book is not none %}
+{% if row.status != 'closed' and figures.book is not none and not pending_previous %}
 <section class="dashboard-card mb-4">
     <h3 class="h6 fw-bold">Count cash</h3>
     <form method="post" action="{{ url_for('cashbook.cashbox_count', cash_date=day) }}" class="row g-2 align-items-end">

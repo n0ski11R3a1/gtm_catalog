@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Backup and restore{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Backup and restore</h2>
+        <p class="text-muted mb-0">Manage verified SQLite snapshots of the catalog database.</p>
+    </div>
+    <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+</div>
+
+<div class="alert alert-warning">
+    Restoring replaces the live database. A verified pre-restore safety copy is created automatically. Keep downloaded backups somewhere separate from this server.
+</div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Create a backup</h3>
+    <form method="post" action="{{ url_for('admin_backup_create') }}">
+        <button class="btn btn-primary" type="submit"><i class="bi bi-database-down"></i> Create verified backup</button>
+    </form>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Available backups</h3>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>File</th><th>Created</th><th>Size</th><th></th></tr></thead>
+            <tbody>
+            {% for backup in backups %}
+                <tr>
+                    <td><strong>{{ backup.name }}</strong>{% if backup.safety %}<span class="badge text-bg-warning ms-2">Safety copy</span>{% endif %}</td>
+                    <td>{{ backup.modified.strftime("%Y-%m-%d %H:%M") }}</td>
+                    <td>{{ "{:,.1f}".format(backup.size / 1024) }} KB</td>
+                    <td><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_backup_download', filename=backup.name) }}">Download</a></td>
+                </tr>
+            {% else %}
+                <tr><td colspan="4" class="text-center text-muted py-4">No managed backups yet.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Restore a server backup</h3>
+    <form method="post" action="{{ url_for('admin_backup_restore') }}" class="row g-3">
+        <div class="col-lg-5">
+            <label class="form-label" for="backupFilename">Backup file</label>
+            <select class="form-select" id="backupFilename" name="filename" required>
+                {% for backup in backups %}
+                <option value="{{ backup.name }}">{{ backup.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-lg-5">
+            <label class="form-label" for="restoreConfirmation">Type RESTORE followed by the exact backup filename</label>
+            <input class="form-control" id="restoreConfirmation" name="confirmation" autocomplete="off" required>
+        </div>
+        <div class="col-lg-2 d-flex align-items-end">
+            <button class="btn btn-danger w-100" type="submit" {% if not backups %}disabled{% endif %}>Restore</button>
+        </div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Restore from a downloaded SQLite backup</h3>
+    <p class="text-muted">Maximum upload size: 100 MB. Only valid catalog database files are accepted.</p>
+    <form method="post" action="{{ url_for('admin_backup_restore_upload') }}" enctype="multipart/form-data" class="row g-3">
+        <div class="col-lg-5">
+            <label class="form-label" for="backupUpload">SQLite backup file</label>
+            <input class="form-control" id="backupUpload" name="backup_file" type="file" accept=".sqlite3,.db" required>
+        </div>
+        <div class="col-lg-5">
+            <label class="form-label" for="uploadConfirmation">Type RESTORE to confirm</label>
+            <input class="form-control" id="uploadConfirmation" name="confirmation" autocomplete="off" required>
+        </div>
+        <div class="col-lg-2 d-flex align-items-end">
+            <button class="btn btn-danger w-100" type="submit">Upload and restore</button>
+        </div>
+    </form>
+</section>
+{% endblock %}

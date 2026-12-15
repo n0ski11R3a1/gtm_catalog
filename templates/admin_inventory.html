@@ -12,6 +12,29 @@
     </div>
 </div>
 
+<div class="dashboard-card mb-4">
+    <div class="row g-3 align-items-end">
+        <form method="get" class="col-md-6">
+            <label class="form-label" for="stockLocation">Stock location</label>
+            <div class="d-flex gap-2">
+                <select class="form-select" id="stockLocation" name="location_id" required>
+                    {% for location in stock_locations %}
+                    <option value="{{ location.id }}" {% if location.id == selected_location_id %}selected{% endif %}>{{ location.name }}{% if location.is_default %} (default){% endif %}</option>
+                    {% endfor %}
+                </select>
+                <button class="btn btn-outline-primary" type="submit">View</button>
+            </div>
+        </form>
+        <form method="post" action="{{ url_for('admin_stock_location_create') }}" class="col-md-6">
+            <label class="form-label" for="newStockLocation">Add location</label>
+            <div class="d-flex gap-2">
+                <input class="form-control" id="newStockLocation" name="name" maxlength="120" placeholder="Branch or warehouse name" required>
+                <button class="btn btn-outline-success" type="submit">Add</button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <div class="row g-3 mb-4">
     <div class="col-sm-6 col-xl-4"><div class="dashboard-card"><div class="text-muted small">Products with stock</div><div class="fs-4 fw-bold">{{ stocked_products }}</div></div></div>
     <div class="col-sm-6 col-xl-4"><div class="dashboard-card"><div class="text-muted small">Total base units on hand</div><div class="fs-4 fw-bold">{{ '%g'|format(total_units) }}</div></div></div>
@@ -22,6 +45,7 @@
     <h3 class="h5 fw-bold">Record a stock movement</h3>
     <p class="text-muted small">Use receipts for stock received and issues for stock physically removed. Issues cannot take a balance below zero. Reconcile counted differences using an approved stock count.</p>
     <form method="post" action="{{ url_for('admin_inventory_movement') }}" class="row g-3">
+        <input type="hidden" name="location_id" value="{{ selected_location_id }}">
         <div class="col-lg-4">
             <label class="form-label" for="movementProduct">Product</label>
             <select class="form-select" id="movementProduct" name="product_pk" required>
@@ -55,6 +79,45 @@
 </section>
 
 <section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Transfer stock between locations</h3>
+    <p class="text-muted small">A transfer records a stock issue at the source and a matching receipt at the destination in one transaction.</p>
+    <form method="post" action="{{ url_for('admin_inventory_transfer') }}" class="row g-3">
+        <input type="hidden" name="from_location_id" value="{{ selected_location_id }}">
+        <div class="col-lg-4">
+            <label class="form-label" for="transferProduct">Product</label>
+            <select class="form-select" id="transferProduct" name="product_pk" required>
+                <option value="">Choose product</option>
+                {% for product in products %}
+                <option value="{{ product.id }}">{{ product.product_id }} — {{ product.product_name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-4 col-lg-3">
+            <label class="form-label" for="transferDestination">Destination</label>
+            <select class="form-select" id="transferDestination" name="to_location_id" required>
+                <option value="">Choose location</option>
+                {% for location in stock_locations if location.id != selected_location_id %}
+                <option value="{{ location.id }}">{{ location.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-4 col-lg-2">
+            <label class="form-label" for="transferQuantity">Quantity</label>
+            <input class="form-control" id="transferQuantity" name="quantity" type="number" min="0.000001" step="any" required>
+        </div>
+        <div class="col-sm-4 col-lg-3">
+            <label class="form-label" for="transferReference">Reference</label>
+            <input class="form-control" id="transferReference" name="reference" maxlength="120">
+        </div>
+        <div class="col-lg-9">
+            <label class="form-label" for="transferNote">Note</label>
+            <input class="form-control" id="transferNote" name="note" maxlength="500">
+        </div>
+        <div class="col-lg-3 d-flex align-items-end"><button class="btn btn-outline-primary w-100" type="submit"><i class="bi bi-arrow-left-right"></i> Transfer stock</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card mb-4">
     <div class="card-header-custom mb-3"><i class="bi bi-boxes"></i> Current balances <span class="text-muted">({{ products|length }})</span></div>
     <div class="table-responsive">
         <table class="table align-middle product-table mb-0">
@@ -68,7 +131,7 @@
                     <td class="text-end fw-semibold">{{ '%g'|format(product.quantity) }}</td>
                     <td>{{ product.unit }}</td>
                     <td>{{ product.updated_at|sqlitedatetime if product.updated_at else '—' }}</td>
-                    <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_inventory', product_id=product.id) }}">Ledger</a></td>
+                    <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_inventory', product_id=product.id, location_id=selected_location_id) }}">Ledger</a></td>
                 </tr>
             {% else %}
                 <tr><td colspan="7" class="text-center text-muted py-4">Add products before recording inventory.</td></tr>

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Business insights{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div><h2 class="fw-bold mb-1">Business insights</h2><p class="text-muted mb-0">Month-to-date view and outstanding delivered invoices.</p></div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_finance') }}">Finance</a>
+</div>
+
+<form method="get" class="dashboard-card row g-3 align-items-end mb-4">
+    <div class="col-sm-6 col-lg-4"><label class="form-label" for="insightMonth">Month</label><input class="form-control" id="insightMonth" name="month" type="month" value="{{ month }}"></div>
+    <div class="col-sm-3 col-lg-2"><button class="btn btn-primary w-100" type="submit">Apply</button></div>
+</form>
+
+<section class="ops-overview mb-4" aria-label="Monthly insights">
+    <article class="ops-card ops-card-primary"><div class="ops-card-icon"><i class="bi bi-cash-stack"></i></div><div><span>Delivered sales</span><strong>{{ "{:,.0f}".format(report.total_sales) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-calculator"></i></div><div><span>Estimated gross margin</span><strong>{{ "{:,.0f}".format(report.estimated_margin) }} <em>Ks</em></strong><small>Based on current product cost data</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-receipt"></i></div><div><span>Operating expenses</span><strong>{{ "{:,.0f}".format(report.expense_total) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-wallet2"></i></div><div><span>Open delivered invoices</span><strong>{{ "{:,.0f}".format(credit_total) }} <em>Ks</em></strong><small>Outstanding balance across up to 100 oldest invoices</small></div></article>
+</section>
+
+{% if report.missing_cost_sales > 0 %}
+<div class="alert alert-warning">Product cost is missing for delivered sales worth {{ "{:,.0f}".format(report.missing_cost_sales) }} Ks. Treat the margin as an estimate.</div>
+{% endif %}
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Delivered invoices with balance due</h3>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Invoice</th><th>Outlet</th><th>Sales rep</th><th>Date</th><th class="text-end">Balance due</th></tr></thead>
+        <tbody>
+        {% for order in credit_rows %}
+            <tr>
+                <td><a href="{{ url_for('admin_order_detail', order_id=order.id) }}">#{{ order.id }}</a></td>
+                <td>{{ order.outlet_name or "—" }}</td><td>{{ order.rep_name }}</td><td>{{ order.created_at[:10] }}</td>
+                <td class="text-end">{{ "{:,.2f}".format(order.balance_due) }} Ks</td>
+            </tr>
+        {% else %}
+            <tr><td colspan="5" class="text-center text-muted py-4">No delivered invoices with an outstanding balance.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Top products by estimated margin</h3>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Product</th><th class="text-end">Qty</th><th class="text-end">Sales</th><th class="text-end">Estimated margin</th></tr></thead>
+        <tbody>
+        {% for product in report.products|sort(attribute="estimated_margin", reverse=true) %}
+            <tr><td><strong>{{ product.product_name }}</strong><small class="d-block text-muted">{{ product.product_id }}</small></td><td class="text-end">{{ "%g"|format(product.quantity) }}</td><td class="text-end">{{ "{:,.0f}".format(product.sales) }} Ks</td><td class="text-end">{{ "{:,.0f}".format(product.estimated_margin) }} Ks</td></tr>
+        {% else %}
+            <tr><td colspan="4" class="text-center text-muted py-4">No fulfilled sales with cost information for this month.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% endblock %}

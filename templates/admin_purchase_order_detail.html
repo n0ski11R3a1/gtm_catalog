@@ -4,7 +4,7 @@
 <div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
     <div>
         <h2 class="fw-bold mb-1">{{ purchase_order.order_code }}</h2>
-        <p class="text-muted mb-0">{{ purchase_order.supplier }} · {{ purchase_order.order_date }} · {{ purchase_order.status|title }}</p>
+        <p class="text-muted mb-0">{{ purchase_order.supplier }} · {{ purchase_order.order_date }} · {{ purchase_order.location_name }} · {{ purchase_order.status|title }}</p>
     </div>
     <a href="{{ url_for('admin_purchases') }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Purchasing</a>
 </div>
@@ -56,7 +56,7 @@
     {% endif %}
     <div class="table-responsive">
         <table class="table align-middle product-table mb-0">
-            <thead><tr><th>Product</th><th class="text-end">Ordered</th><th class="text-end">Received</th><th class="text-end">Remaining</th><th class="text-end">Unit cost</th><th class="text-end">Line cost</th>{% if purchase_order.status in ('open', 'partial') %}<th>Receive now</th>{% endif %}</tr></thead>
+            <thead><tr><th>Product</th><th class="text-end">Ordered</th><th class="text-end">Received</th><th class="text-end">Remaining</th><th class="text-end">Unit cost</th><th class="text-end">Line cost</th>{% if purchase_order.status in ('open', 'partial') %}<th>Receive now</th><th>Expiry date</th>{% endif %}</tr></thead>
             <tbody>
             {% for item in items %}
                 <tr>
@@ -66,10 +66,13 @@
                     <td class="text-end">{{ '%g'|format(item.ordered_quantity - item.received_quantity) }}</td>
                     <td class="text-end">{{ "{:,.2f}".format(item.unit_cost) }} Ks</td>
                     <td class="text-end">{{ "{:,.2f}".format(item.ordered_quantity * item.unit_cost) }} Ks</td>
-                    {% if purchase_order.status in ('open', 'partial') %}<td><input class="form-control form-control-sm" style="max-width:140px" type="number" min="0" max="{{ item.ordered_quantity - item.received_quantity }}" step="any" name="received_{{ item.id }}" aria-label="Quantity received for {{ item.product_name }}"></td>{% endif %}
+                    {% if purchase_order.status in ('open', 'partial') %}
+                    <td><input class="form-control form-control-sm" style="max-width:140px" type="number" min="0" max="{{ item.ordered_quantity - item.received_quantity }}" step="any" name="received_{{ item.id }}" aria-label="Quantity received for {{ item.product_name }}"></td>
+                    <td><input class="form-control form-control-sm" type="date" name="expiry_{{ item.id }}" aria-label="Expiry date for {{ item.product_name }}"><small class="text-muted">Optional, for received batch</small></td>
+                    {% endif %}
                 </tr>
             {% else %}
-                <tr><td colspan="7" class="text-center text-muted py-4">This purchase order has no lines.</td></tr>
+                <tr><td colspan="8" class="text-center text-muted py-4">This purchase order has no lines.</td></tr>
             {% endfor %}
             </tbody>
         </table>

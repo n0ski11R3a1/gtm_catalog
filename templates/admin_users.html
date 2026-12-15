@@ -3,7 +3,8 @@
 {% block content %}
 <div class="admin-page-header mb-4">
     <h2 class="fw-bold mb-1">Staff accounts</h2>
-    <p class="text-muted mb-0">Create staff logins and assign each account a permission role.</p>
+    <p class="text-muted mb-0">Permission roles control access; team and department are organization labels only.</p>
+    <a class="btn btn-sm btn-outline-primary mt-2" href="{{ url_for('admin_departments') }}"><i class="bi bi-diagram-3"></i> Manage departments</a>
 </div>
 
 <section class="dashboard-card mb-4">
@@ -28,6 +29,17 @@
                 {% for role in roles %}<option value="{{ role.id }}">{{ role.label }}</option>{% endfor %}
             </select>
         </div>
+        <div class="col-md-2">
+            <label class="form-label">Team</label>
+            <input class="form-control" name="team" maxlength="80">
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Department</label>
+            <select class="form-select" name="department_id">
+                <option value="">Unassigned</option>
+                {% for department in departments %}<option value="{{ department.id }}">{{ department.name }}</option>{% endfor %}
+            </select>
+        </div>
         <div class="col-md-2 d-flex align-items-end">
             <button class="btn btn-primary w-100" type="submit">Create account</button>
         </div>
@@ -41,7 +53,7 @@
     <div class="card-header-custom mb-3"><i class="bi bi-people"></i> Existing accounts</div>
     <div class="table-responsive">
         <table class="table align-middle product-table mb-0">
-            <thead><tr><th>Username</th><th>Display name</th><th>Role</th><th>Status</th><th>Set new password</th><th></th></tr></thead>
+            <thead><tr><th>Username</th><th>Display name</th><th>Team</th><th>Department</th><th>Role</th><th>Status</th><th>Set new password</th><th></th></tr></thead>
             <tbody>
             {% for staff_user in staff_users %}
                 <tr>
@@ -50,6 +62,13 @@
                         <strong>{{ staff_user.username }}</strong>
                     </td>
                     <td><input form="edit-user-{{ staff_user.id }}" class="form-control form-control-sm" name="display_name" value="{{ staff_user.display_name }}" maxlength="120" required></td>
+                    <td><input form="edit-user-{{ staff_user.id }}" class="form-control form-control-sm" name="team" value="{{ staff_user.team }}" maxlength="80" aria-label="Team for {{ staff_user.username }}"></td>
+                    <td>
+                        <select form="edit-user-{{ staff_user.id }}" class="form-select form-select-sm" name="department_id" aria-label="Department for {{ staff_user.username }}">
+                            <option value="">Unassigned</option>
+                            {% for department in departments %}<option value="{{ department.id }}" {% if department.id == staff_user.department_id %}selected{% endif %}>{{ department.name }}</option>{% endfor %}
+                        </select>
+                    </td>
                     <td>
                         <select form="edit-user-{{ staff_user.id }}" class="form-select form-select-sm" name="role_id">
                             {% for role in roles %}<option value="{{ role.id }}" {% if role.id == staff_user.role_id %}selected{% endif %}>{{ role.label }}</option>{% endfor %}
@@ -65,7 +84,7 @@
                     <td><button form="edit-user-{{ staff_user.id }}" class="btn btn-sm btn-outline-primary" type="submit">Save</button></td>
                 </tr>
             {% else %}
-                <tr><td colspan="6" class="text-center text-muted py-4">No staff accounts have been created.</td></tr>
+                <tr><td colspan="8" class="text-center text-muted py-4">No staff accounts have been created.</td></tr>
             {% endfor %}
             </tbody>
         </table>

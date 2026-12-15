@@ -40,6 +40,11 @@
                                 <option value="{{ rep.id }}" translate="no" {% if order.delivery_rep_id == rep.id %}selected{% endif %}>{{ rep.code }} ({{ rep.name }})</option>
                                 {% endfor %}
                             </select>
+                            <select class="form-select form-select-sm" name="location_id" required aria-label="Stock location for order {{ order.id }}">
+                                {% for location in stock_locations %}
+                                <option value="{{ location.id }}" {% if order.stock_location_id == location.id %}selected{% elif not order.stock_location_id and location.is_default %}selected{% endif %}>{{ location.name }}</option>
+                                {% endfor %}
+                            </select>
                             <button class="btn btn-sm btn-primary" type="submit">{% if order.delivery_rep_id %}Reassign{% else %}Assign{% endif %}</button>
                         </form>
                         {% else %}

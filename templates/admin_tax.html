@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Tax estimate{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div><h2 class="fw-bold mb-1">Tax estimate</h2><p class="text-muted mb-0">Estimate tax on fulfilled sales for the selected month.</p></div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_insights', month=month) }}">Business insights</a>
+</div>
+
+<div class="alert alert-warning">This is an estimate based on fulfilled sales and the rate entered below. It is not tax or filing advice; confirm local rules with your accountant.</div>
+
+<section class="ops-overview mb-4" aria-label="Tax estimate totals">
+    <article class="ops-card ops-card-primary"><div class="ops-card-icon"><i class="bi bi-receipt"></i></div><div><span>Fulfilled sales · {{ month }}</span><strong>{{ "{:,.2f}".format(sales_total) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-percent"></i></div><div><span>Estimated tax · {{ rate }}%</span><strong>{{ "{:,.2f}".format(tax_total) }} <em>Ks</em></strong></div></article>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Tax rate</h3>
+    <form method="post" action="{{ url_for('admin_tax_rate') }}" class="row g-3 align-items-end">
+        <input type="hidden" name="month" value="{{ month }}">
+        <div class="col-sm-6 col-lg-3"><label class="form-label" for="taxRate">Rate (%)</label><input class="form-control" id="taxRate" name="rate" type="number" min="0" max="100" step="0.01" value="{{ rate }}" required></div>
+        <div class="col-sm-3 col-lg-2"><button class="btn btn-primary w-100" type="submit">Save rate</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Daily estimate</h3>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Date</th><th class="text-end">Fulfilled sales</th><th class="text-end">Estimated tax</th></tr></thead>
+        <tbody>
+        {% for row in rows %}
+            <tr><td>{{ row.day }}</td><td class="text-end">{{ "{:,.2f}".format(row.sales) }} Ks</td><td class="text-end">{{ "{:,.2f}".format(row.tax) }} Ks</td></tr>
+        {% else %}
+            <tr><td colspan="3" class="text-center text-muted py-4">No fulfilled sales for this month.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% endblock %}

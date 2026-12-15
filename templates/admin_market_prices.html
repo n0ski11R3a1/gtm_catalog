@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Market prices{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div><h2 class="fw-bold mb-1">Market price notes</h2><p class="text-muted mb-0">Record observed competitor or supplier prices for business review.</p></div>
+    <a class="btn btn-outline-secondary" href="{{ staff_landing_url }}">Workspace</a>
+</div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Add an observation</h3>
+    <form method="post" class="row g-3">
+        <div class="col-lg-4">
+            <label class="form-label" for="marketProduct">Product</label>
+            <select class="form-select" id="marketProduct" name="product_pk" required>
+                <option value="">Choose a product</option>
+                {% for product in products %}
+                <option value="{{ product.id }}">{{ product["Product ID"] }} · {{ product["Product Name"] }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="marketName">Market / supplier</label><input class="form-control" id="marketName" name="market" maxlength="160"></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="marketKind">Price type</label><select class="form-select" id="marketKind" name="kind" required><option value="sell">Sell</option><option value="buy">Buy</option></select></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="marketPrice">Price (Ks)</label><input class="form-control" id="marketPrice" name="price" type="number" min="0.01" step="any" required></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="observedOn">Observed on</label><input class="form-control" id="observedOn" name="observed_on" type="date" value="{{ today }}" required></div>
+        <div class="col-lg-5"><label class="form-label" for="marketSource">Source</label><input class="form-control" id="marketSource" name="source" maxlength="160" placeholder="Store, supplier, or URL"></div>
+        <div class="col-lg-5"><label class="form-label" for="marketNote">Note</label><input class="form-control" id="marketNote" name="note" maxlength="1000"></div>
+        <div class="col-lg-2 d-flex align-items-end"><button class="btn btn-primary w-100" type="submit">Save note</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Recent observations</h3>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Date</th><th>Product</th><th>Market</th><th>Type</th><th class="text-end">Price</th><th>Source / note</th><th></th></tr></thead>
+        <tbody>
+        {% for note in notes %}
+            <tr>
+                <td>{{ note.observed_on }}</td>
+                <td><strong>{{ note.product_name }}</strong><small class="d-block text-muted">{{ note.product_id }}</small></td>
+                <td>{{ note.market or "—" }}</td><td>{{ note.kind|title }}</td>
+                <td class="text-end">{{ "{:,.2f}".format(note.price) }} Ks</td>
+                <td>{{ note.source or "—" }}{% if note.note %}<small class="d-block text-muted">{{ note.note }}</small>{% endif %}<small class="d-block text-muted">by {{ note.created_by or "—" }}</small></td>
+                <td><form method="post" action="{{ url_for('admin_market_price_delete', note_id=note.id) }}" onsubmit="return confirm('Delete this market price note?')"><button class="btn btn-sm btn-outline-danger" type="submit">Delete</button></form></td>
+            </tr>
+        {% else %}
+            <tr><td colspan="7" class="text-center text-muted py-4">No market price notes yet.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% endblock %}

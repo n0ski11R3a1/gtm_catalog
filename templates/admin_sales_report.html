@@ -2,7 +2,7 @@
 {% block title %}Sales report{% endblock %}
 {% block content %}
 <div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
-    <div><h2 class="fw-bold mb-1">Sales performance</h2><p class="text-muted mb-0">Compare order activity across reps and products for a selected period.</p></div>
+    <div><h2 class="fw-bold mb-1">Sales performance</h2><p class="text-muted mb-0">Compare order activity, outlet visits, and product sales for a selected period.</p></div>
     <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
 </div>
 
@@ -19,6 +19,12 @@
     <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-check2-circle"></i></div><div><span>Fulfilled retail value</span><strong>{{ "{:,.0f}".format(report.totals.fulfilled_sales) }} <em>Ks</em></strong><small>{{ report.totals.outlet_count }} distinct outlets</small></div></article>
 </section>
 
+<section class="ops-overview mb-4" aria-label="Field visit totals">
+    <article class="ops-card ops-card-primary"><div class="ops-card-icon"><i class="bi bi-geo-alt"></i></div><div><span>Field visits</span><strong>{{ report.visits.visit_count }}</strong><small>Across the selected date range</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-shop"></i></div><div><span>Outlets visited</span><strong>{{ report.visits.outlet_count }}</strong><small>Distinct outlets</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-link-45deg"></i></div><div><span>Order-linked visits</span><strong>{{ report.visits.order_linked_visit_count }}</strong><small>Visits recorded with an order</small></div></article>
+</section>
+
 <section class="dashboard-card mb-4">
     <div class="card-header-custom mb-3"><i class="bi bi-people"></i> Performance by rep</div>
     <div class="table-responsive"><table class="table align-middle product-table mb-0">
@@ -28,6 +34,31 @@
         {% else %}<tr><td colspan="7" class="text-center text-muted py-4">No orders in this date range.</td></tr>{% endfor %}</tbody>
     </table></div>
 </section>
+
+<div class="row g-3 mb-4">
+    <section class="col-lg-7">
+        <div class="dashboard-card h-100">
+            <div class="card-header-custom mb-3"><i class="bi bi-person-lines-fill"></i> Visits by rep</div>
+            <div class="table-responsive"><table class="table align-middle product-table mb-0">
+                <thead><tr><th>Rep</th><th class="text-end">Visits</th><th class="text-end">Outlets</th><th class="text-end">Order-linked</th></tr></thead>
+                <tbody>{% for rep in report.visits_by_rep %}
+                    <tr><td class="fw-semibold rep-name" translate="no">{{ rep.rep_name }}</td><td class="text-end">{{ rep.visit_count }}</td><td class="text-end">{{ rep.outlet_count }}</td><td class="text-end">{{ rep.order_linked_visit_count }}</td></tr>
+                {% else %}<tr><td colspan="4" class="text-center text-muted py-4">No visits in this date range.</td></tr>{% endfor %}</tbody>
+            </table></div>
+        </div>
+    </section>
+    <section class="col-lg-5">
+        <div class="dashboard-card h-100">
+            <div class="card-header-custom mb-3"><i class="bi bi-list-check"></i> Visits by type</div>
+            <div class="table-responsive"><table class="table align-middle product-table mb-0">
+                <thead><tr><th>Visit type</th><th class="text-end">Visits</th><th class="text-end">Outlets</th></tr></thead>
+                <tbody>{% for visit in report.visits_by_type %}
+                    <tr><td>{{ visit.visit_type|replace('_', ' ')|title }}</td><td class="text-end">{{ visit.visit_count }}</td><td class="text-end">{{ visit.outlet_count }}</td></tr>
+                {% else %}<tr><td colspan="3" class="text-center text-muted py-4">No visit types for this period.</td></tr>{% endfor %}</tbody>
+            </table></div>
+        </div>
+    </section>
+</div>
 
 <div class="row g-3">
     <section class="col-lg-7">
@@ -49,6 +80,13 @@
                 <tbody>{% for day in report.daily %}
                     <tr><td>{{ day.day }}</td><td class="text-end">{{ day.order_count }}</td><td class="text-end">{{ "{:,.0f}".format(day.submitted_sales) }} Ks</td></tr>
                 {% else %}<tr><td colspan="3" class="text-center text-muted py-4">No activity for this period.</td></tr>{% endfor %}</tbody>
+            </table></div>
+            <div class="card-header-custom my-3"><i class="bi bi-geo"></i> Daily visits</div>
+            <div class="table-responsive"><table class="table align-middle product-table mb-0">
+                <thead><tr><th>Date</th><th class="text-end">Visits</th><th class="text-end">Outlets</th></tr></thead>
+                <tbody>{% for day in report.daily_visits %}
+                    <tr><td>{{ day.day }}</td><td class="text-end">{{ day.visit_count }}</td><td class="text-end">{{ day.outlet_count }}</td></tr>
+                {% else %}<tr><td colspan="3" class="text-center text-muted py-4">No visits for this period.</td></tr>{% endfor %}</tbody>
             </table></div>
         </div>
     </section>

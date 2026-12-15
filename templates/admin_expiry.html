@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Expiry watch{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div><h2 class="fw-bold mb-1">Expiry watch</h2><p class="text-muted mb-0">Received purchase batches expiring by {{ cutoff }}. Expiry is recorded per receipt.</p></div>
+    {% if staff_can('purchases.manage') %}<a class="btn btn-outline-primary" href="{{ url_for('admin_purchases') }}"><i class="bi bi-truck"></i> Purchasing</a>{% endif %}
+</div>
+<section class="ops-overview mb-4" aria-label="Expiry summary">
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-hourglass-split"></i></div><div><span>Tracked batches</span><strong>{{ batches|length }}</strong><small>Past or within 60 days</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-red"><i class="bi bi-exclamation-triangle"></i></div><div><span>Already expired</span><strong>{{ batches|selectattr('days_left', 'lt', 0)|list|length }}</strong><small>Review stock and disposition</small></div></article>
+</section>
+<section class="dashboard-card">
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Expiry</th><th>Product</th><th>Location</th><th>Supplier / purchase</th><th>Receipt date</th><th class="text-end">Received</th><th class="text-end">Remaining</th><th>Recorded by</th><th></th></tr></thead>
+            <tbody>
+            {% for batch in batches %}
+            <tr class="{% if batch.days_left < 0 %}table-danger{% elif batch.days_left <= 14 %}table-warning{% endif %}">
+                <td><strong>{{ batch.expiry_date }}</strong><small class="d-block">{% if batch.days_left < 0 %}Expired {{ -batch.days_left }} days ago{% elif batch.days_left == 0 %}Expires today{% else %}{{ batch.days_left }} days left{% endif %}</small></td>
+                <td>{{ batch.product_name }}<small class="d-block text-muted">{{ batch.product_id }} · {{ batch.unit }}</small></td>
+                <td>{{ batch.location_name }}</td>
+                <td>{{ batch.supplier }}<small class="d-block text-muted">{% if staff_can('purchases.manage') %}<a href="{{ url_for('admin_purchase_order_detail', purchase_order_id=batch.purchase_order_id) }}">{{ batch.order_code }}</a>{% else %}{{ batch.order_code }}{% endif %}{% if batch.invoice_number %} · {{ batch.invoice_number }}{% endif %}</small></td>
+                <td>{{ batch.received_at|sqlitedatetime }}</td>
+                <td class="text-end">{{ '%g'|format(batch.received_quantity) }}</td>
+                <td class="text-end fw-semibold">{{ '%g'|format(batch.quantity) }}</td>
+                <td>{{ batch.received_by or '—' }}</td>
+                <td class="text-end">{% if staff_can('purchases.manage') %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_purchase_order_detail', purchase_order_id=batch.purchase_order_id) }}">Open PO</a>{% endif %}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="9" class="text-center text-muted py-4">No remaining stock in receipt batches with expiry dates in the next 60 days or earlier.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <p class="small text-muted mt-3 mb-0">Remaining quantities use earliest-expiry-first allocation for stock issues and transfers. Untagged receipts, positive count adjustments, and good customer returns are not assigned an expiry date.</p>
+</section>
+{% endblock %}

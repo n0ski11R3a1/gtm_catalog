@@ -29,10 +29,11 @@ def settlement_client(tmp_path, monkeypatch):
     return client, product_pk
 
 
-def _checked_purchase(product_pk):
+def _checked_purchase(product_pk, location_id=1):
     purchase_order_id = db.create_purchase_order(
         "Settlement Supplier",
         [{"product_pk": product_pk, "quantity": 5, "unit_cost": 15}],
+        location_id=location_id,
     )
     _purchase, items = db.get_purchase_order(purchase_order_id)
     db.receive_purchase_order(
@@ -166,6 +167,22 @@ def test_draft_supplier_return_can_be_removed_and_stock_restored(settlement_clie
     db.delete_supplier_return(settlement_id, return_id, actor="finance")
     assert db.get_inventory_products()[0]["quantity"] == 5
     assert db.get_supplier_settlement(settlement_id)["figures"]["return_value"] == 0
+
+
+def test_supplier_return_tracks_purchase_location(settlement_client):
+    _client, product_pk = settlement_client
+    branch_id = db.create_stock_location("Supplier branch")
+    purchase_order_id = _checked_purchase(product_pk, location_id=branch_id)
+    settlement_id = db.create_supplier_settlement(purchase_order_id)
+
+    return_id = db.add_supplier_return(
+        settlement_id, product_pk, 1, "Damaged case", actor="finance"
+    )
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 4
+    assert db.get_inventory_products(1)[0]["quantity"] == 0
+
+    db.delete_supplier_return(settlement_id, return_id, actor="finance")
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 5
 
 
 def test_settlement_cannot_be_sent_without_actual_base(settlement_client):

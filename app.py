@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import hashlib
 import math
@@ -242,6 +242,11 @@ _ENDPOINT_PERMISSIONS = {
     "admin_outlet_alias_delete": "outlets.manage",
     "admin_sales_report": "sales_report.view",
     "admin_finance": "finance.manage",
+    "admin_insights": "finance.manage",
+    "admin_tax": "finance.manage",
+    "admin_tax_rate": "finance.manage",
+    "admin_market_prices": "products.manage",
+    "admin_market_price_delete": "products.manage",
     "cashbook.money_page": "finance.manage",
     "cashbook.money_entry_add": "finance.manage",
     "cashbook.money_entry_delete": "finance.manage",
@@ -262,8 +267,16 @@ _ENDPOINT_PERMISSIONS = {
     "admin_chat_member_remove": "communications.manage",
     "admin_attendance": "attendance.view",
     "admin_backup": "backup.manage",
+    "admin_backups": "backup.manage",
+    "admin_backup_create": "backup.manage",
+    "admin_backup_download": "backup.manage",
+    "admin_backup_restore": "backup.manage",
+    "admin_backup_restore_upload": "backup.manage",
     "admin_inventory": "inventory.manage",
     "admin_inventory_movement": "inventory.manage",
+    "admin_inventory_transfer": "inventory.manage",
+    "admin_stock_location_create": "inventory.manage",
+    "admin_expiry": "inventory.manage",
     "admin_stock_counts": "stock_counts.manage",
     "admin_stock_count_create": "stock_counts.manage",
     "admin_stock_count_detail": "stock_counts.manage",
@@ -317,6 +330,8 @@ _ENDPOINT_PERMISSIONS = {
     "admin_users": "user_management.manage",
     "admin_user_add": "user_management.manage",
     "admin_user_edit": "user_management.manage",
+    "admin_departments": "user_management.manage",
+    "admin_department_delete": "user_management.manage",
     "admin_roles": "role_management.manage",
     "admin_role_add": "role_management.manage",
     "admin_role_edit": "role_management.manage",
@@ -1950,6 +1965,7 @@ def admin_users():
         "admin_users.html",
         staff_users=db.get_staff_users(),
         roles=db.get_staff_roles(),
+        departments=db.get_departments(),
     )
 
 
@@ -1980,6 +1996,8 @@ def admin_user_add():
             generate_password_hash(password),
             request.form.get("role_id", ""),
             actor=session.get("admin_username", ADMIN_USERNAME),
+            team=request.form.get("team", ""),
+            department_id=request.form.get("department_id", ""),
         )
     except ValueError as exc:
         flash(str(exc), "danger")
@@ -2038,12 +2056,47 @@ def admin_user_edit(staff_user_id):
             role_id,
             active,
             password_hash=password_hash,
+            team=request.form.get("team", ""),
+            department_id=request.form.get("department_id", ""),
         )
     except ValueError as exc:
         flash(str(exc), "danger")
     else:
         flash("Staff account updated.", "success")
     return redirect(url_for("admin_users"))
+
+
+@app.route("/admin/departments", methods=["GET", "POST"])
+def admin_departments():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if request.method == "POST":
+        try:
+            db.create_department(
+                request.form.get("name", ""),
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash("Department created.", "success")
+        return redirect(url_for("admin_departments"))
+    return render_template("admin_departments.html", departments=db.get_departments())
+
+
+@app.route("/admin/departments/<int:department_id>/delete", methods=["POST"])
+def admin_department_delete(department_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.delete_department(department_id)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Department deleted; staff were left unassigned.", "success")
+    return redirect(url_for("admin_departments"))
 
 
 @app.route("/admin/roles")
@@ -2847,6 +2900,7 @@ def admin_deliveries():
         "admin_deliveries.html",
         orders=orders,
         reps=reps,
+        stock_locations=db.get_stock_locations(),
         handovers=db.get_delivery_handovers(day),
         selected_date=day,
     )
@@ -2859,10 +2913,12 @@ def admin_delivery_assign(order_id):
         return redirect_response
     try:
         rep_id = int(request.form.get("rep_id", ""))
+        location_id = int(request.form.get("location_id", "1"))
         db.assign_delivery_order(
             order_id,
             rep_id,
             actor=session.get("admin_username", ADMIN_USERNAME),
+            location_id=location_id,
         )
     except (TypeError, ValueError) as exc:
         flash(str(exc) or "Choose a valid delivery rep.", "danger")
@@ -3077,9 +3133,9 @@ def admin_sales_report():
         return redirect(url_for("admin_sales_report", **{"from": start_date, "to": end_date}))
 
     rep_name = request.args.get("rep", "").strip()
-    rep_options = db.get_order_rep_names()
+    rep_options = db.get_sales_report_rep_names()
     if rep_name and rep_name not in rep_options:
-        flash("That sales representative is not in the order history.", "danger")
+        flash("That sales representative is not in the sales or visit history.", "danger")
         return redirect(url_for("admin_sales_report", **{"from": start_date, "to": end_date}))
     report = db.get_sales_report(start_date, end_date, rep_name or None)
     return render_template(
@@ -3140,6 +3196,172 @@ def admin_finance():
         end_date=end_date,
         report=db.get_finance_report(start_date, end_date),
     )
+
+
+def _reporting_month(raw_month):
+    month = (raw_month or datetime.now().strftime("%Y-%m")).strip()
+    try:
+        return datetime.strptime(month, "%Y-%m").date().replace(day=1)
+    except ValueError:
+        return datetime.now().date().replace(day=1)
+
+
+@app.route("/admin/insights")
+def admin_insights():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    month_start = _reporting_month(request.args.get("month"))
+    next_month = (
+        month_start.replace(year=month_start.year + 1, month=1)
+        if month_start.month == 12
+        else month_start.replace(month=month_start.month + 1)
+    )
+    end_date = (next_month - timedelta(days=1)).isoformat()
+    start_date = month_start.isoformat()
+    report = db.get_finance_report(start_date, end_date)
+    conn = db.get_db_connection()
+    try:
+        credit_rows = conn.execute(
+            """
+            SELECT o.id, o.outlet_name, o.rep_name, o.created_at,
+                   MAX(COALESCE(o.total_due, o.total_retail, 0)
+                       - COALESCE(SUM(p.amount), 0), 0) AS balance_due
+            FROM orders o
+            LEFT JOIN order_payments p ON p.order_id = o.id
+            WHERE o.status = 'Fulfilled'
+            GROUP BY o.id
+            HAVING balance_due > 0.5
+            ORDER BY o.created_at ASC, o.id ASC
+            LIMIT 100
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+    return render_template(
+        "admin_insights.html",
+        month=month_start.strftime("%Y-%m"),
+        report=report,
+        credit_rows=[dict(row) for row in credit_rows],
+        credit_total=sum(float(row["balance_due"] or 0) for row in credit_rows),
+    )
+
+
+@app.route("/admin/tax")
+def admin_tax():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    month_start = _reporting_month(request.args.get("month"))
+    next_month = (
+        month_start.replace(year=month_start.year + 1, month=1)
+        if month_start.month == 12
+        else month_start.replace(month=month_start.month + 1)
+    )
+    start_date = month_start.isoformat()
+    end_date = (next_month - timedelta(days=1)).isoformat()
+    conn = db.get_db_connection()
+    try:
+        setting = conn.execute(
+            "SELECT setting_value FROM business_settings WHERE setting_key = 'tax_rate'"
+        ).fetchone()
+        rate = float(setting["setting_value"]) if setting else 5.0
+    finally:
+        conn.close()
+    report = db.get_sales_report(start_date, end_date)
+    daily = [
+        {
+            "day": row["day"],
+            "sales": float(row["fulfilled_sales"] or 0),
+            "tax": float(row["fulfilled_sales"] or 0) * rate / 100,
+        }
+        for row in report["daily"]
+        if float(row["fulfilled_sales"] or 0) > 0
+    ]
+    sales_total = float(report["totals"]["fulfilled_sales"] or 0)
+    return render_template(
+        "admin_tax.html",
+        month=month_start.strftime("%Y-%m"),
+        rate=rate,
+        rows=daily,
+        sales_total=sales_total,
+        tax_total=sales_total * rate / 100,
+    )
+
+
+@app.route("/admin/tax/rate", methods=["POST"])
+def admin_tax_rate():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        rate = float((request.form.get("rate") or "").replace(",", ""))
+    except ValueError:
+        flash("Enter a valid tax rate.", "danger")
+        return redirect(url_for("admin_tax", month=request.form.get("month", "")))
+    if not math.isfinite(rate) or not 0 <= rate <= 100:
+        flash("Tax rate must be between 0 and 100 percent.", "danger")
+        return redirect(url_for("admin_tax", month=request.form.get("month", "")))
+    conn = db.get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO business_settings (setting_key, setting_value, updated_by)
+            VALUES ('tax_rate', ?, ?)
+            ON CONFLICT(setting_key) DO UPDATE SET
+                setting_value = excluded.setting_value,
+                updated_by = excluded.updated_by,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (str(rate), session.get("admin_username", ADMIN_USERNAME)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    flash("Tax rate saved. Tax totals are estimates, not filing advice.", "success")
+    return redirect(url_for("admin_tax", month=request.form.get("month", "")))
+
+
+@app.route("/admin/market-prices", methods=["GET", "POST"])
+def admin_market_prices():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if request.method == "POST":
+        try:
+            db.add_market_price_note(
+                request.form.get("product_pk", ""),
+                request.form.get("market", ""),
+                request.form.get("kind", ""),
+                request.form.get("price", ""),
+                request.form.get("observed_on", ""),
+                request.form.get("source", ""),
+                request.form.get("note", ""),
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as error:
+            flash(str(error), "danger")
+        else:
+            flash("Market price note saved.", "success")
+        return redirect(url_for("admin_market_prices"))
+    products = db.get_all_products()
+    return render_template(
+        "admin_market_prices.html",
+        products=products,
+        notes=db.get_market_price_notes(),
+        today=datetime.now().date().isoformat(),
+    )
+
+
+@app.route("/admin/market-prices/<int:note_id>/delete", methods=["POST"])
+def admin_market_price_delete(note_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not db.delete_market_price_note(note_id):
+        abort(404)
+    flash("Market price note deleted.", "success")
+    return redirect(url_for("admin_market_prices"))
 
 
 @app.route("/admin/announcements", methods=["GET", "POST"])
@@ -3308,11 +3530,396 @@ def admin_attendance():
     )
 
 
+_AUDIT_SOURCES = {
+    "catalog": ("Catalog", "activity_log"),
+    "order_edit": ("Order edit", "order_edit_log"),
+    "stock": ("Stock", "stock_movements"),
+    "finance": ("Finance", "finance_audit_log"),
+}
+
+
+@app.route("/admin/audit")
+def admin_audit():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+
+    start_date = (request.args.get("from") or "").strip()
+    end_date = (request.args.get("to") or "").strip()
+    for label, value in (("from", start_date), ("to", end_date)):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                flash(f"The {label} date must use YYYY-MM-DD format.", "danger")
+                return redirect(url_for("admin_audit"))
+    selected_source = (request.args.get("source") or "").strip()
+    if selected_source and selected_source not in _AUDIT_SOURCES:
+        selected_source = ""
+    handled_filter = (request.args.get("handled") or "pending").strip()
+    if handled_filter not in {"pending", "handled", "all"}:
+        handled_filter = "pending"
+
+    cashbook._ensure_schema()
+    conn = db.get_db_connection()
+    try:
+        reviewed = {
+            (row["source"], row["source_id"]): row
+            for row in conn.execute(
+                "SELECT source, source_id, handled_by, handled_at "
+                "FROM audit_review_state"
+            ).fetchall()
+        }
+        source_queries = {
+            "catalog": """
+                SELECT id, event_type AS event, product_id AS subject,
+                       generation, product_name, details, '' AS actor, created_at
+                FROM activity_log
+            """,
+            "order_edit": """
+                SELECT id, 'order_edit' AS event,
+                       CAST(order_id AS TEXT) AS subject, 1 AS generation,
+                       '' AS product_name, 'Order details or pricing were edited.' AS details,
+                       actor, created_at
+                FROM order_edit_log
+            """,
+            "stock": """
+                SELECT id, movement_type AS event, product_id AS subject,
+                       generation, product_name,
+                       TRIM(COALESCE(reference, '') || ' ' || COALESCE(note, '')) ||
+                           ' · delta ' || CAST(delta AS TEXT) AS details,
+                       created_by AS actor, created_at
+                FROM stock_movements
+            """,
+            "finance": """
+                SELECT id, event_type AS event, '' AS subject, 1 AS generation,
+                       '' AS product_name, details, actor, created_at
+                FROM finance_audit_log
+            """,
+        }
+        rows = []
+        sources = [selected_source] if selected_source else list(_AUDIT_SOURCES)
+        date_conditions = []
+        date_params = []
+        if start_date:
+            date_conditions.append("date(created_at) >= ?")
+            date_params.append(start_date)
+        if end_date:
+            date_conditions.append("date(created_at) <= ?")
+            date_params.append(end_date)
+        date_clause = (
+            " WHERE " + " AND ".join(date_conditions) if date_conditions else ""
+        )
+        for source in sources:
+            query_rows = conn.execute(
+                source_queries[source] + date_clause + " ORDER BY created_at DESC LIMIT 300",
+                date_params,
+            ).fetchall()
+            label = _AUDIT_SOURCES[source][0]
+            for row in query_rows:
+                review = reviewed.get((source, row["id"]))
+                if handled_filter == "pending" and review:
+                    continue
+                if handled_filter == "handled" and not review:
+                    continue
+                rows.append(
+                    {
+                        **dict(row),
+                        "source": source,
+                        "source_label": label,
+                        "handled_by": review["handled_by"] if review else "",
+                        "handled_at": review["handled_at"] if review else "",
+                    }
+                )
+        rows.sort(key=lambda row: row["created_at"] or "", reverse=True)
+    finally:
+        conn.close()
+    return render_template(
+        "admin_audit.html",
+        rows=rows[:500],
+        start_date=start_date,
+        end_date=end_date,
+        selected_source=selected_source,
+        handled_filter=handled_filter,
+        sources=_AUDIT_SOURCES,
+    )
+
+
+@app.route(
+    "/admin/audit/<source>/<int:record_id>/handled", methods=["POST"]
+)
+def admin_audit_handled(source, record_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+    source_info = _AUDIT_SOURCES.get(source)
+    if source_info is None:
+        abort(404)
+    cashbook._ensure_schema()
+    conn = db.get_db_connection()
+    try:
+        table_name = source_info[1]
+        if conn.execute(
+            f"SELECT 1 FROM {table_name} WHERE id = ?", (record_id,)
+        ).fetchone() is None:
+            abort(404)
+        user = current_staff_user()
+        actor = (user["display_name"] or user["username"])[:120]
+        cursor = conn.execute(
+            """
+            INSERT OR IGNORE INTO audit_review_state (source, source_id, handled_by)
+            VALUES (?, ?, ?)
+            """,
+            (source, record_id, actor),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    flash(
+        "Audit item marked handled." if cursor.rowcount else "Audit item was already handled.",
+        "success",
+    )
+    return redirect(
+        url_for(
+            "admin_audit",
+            handled=request.form.get("handled", "pending"),
+            source=request.form.get("source_filter", ""),
+            **{
+                "from": request.form.get("from", ""),
+                "to": request.form.get("to", ""),
+            },
+        )
+    )
+
+
+_MANAGED_BACKUP_NAME = re.compile(
+    r"^gtm-catalog-(?:backup|safety)-\d{8}-\d{6}-[a-f0-9]{8}\.sqlite3$"
+)
+_MANAGED_BACKUP_LIMIT = 15
+_MANAGED_BACKUP_MAX_UPLOAD = 100 * 1024 * 1024
+
+
+def _managed_backup_dir():
+    return os.path.join(os.path.dirname(db.DATABASE_FILE), "backups")
+
+
+def _managed_backup_files():
+    backup_dir = _managed_backup_dir()
+    if not os.path.isdir(backup_dir):
+        return []
+    files = []
+    for name in os.listdir(backup_dir):
+        path = os.path.join(backup_dir, name)
+        if _MANAGED_BACKUP_NAME.fullmatch(name) and os.path.isfile(path):
+            files.append(
+                {
+                    "name": name,
+                    "size": os.path.getsize(path),
+                    "modified": datetime.fromtimestamp(
+                        os.path.getmtime(path)
+                    ),
+                    "safety": name.startswith("gtm-catalog-safety-"),
+                }
+            )
+    return sorted(files, key=lambda item: item["modified"], reverse=True)
+
+
+def _validate_managed_backup(path):
+    with sqlite3.connect(path) as connection:
+        integrity = connection.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or integrity[0] != "ok":
+            raise ValueError("The selected file is not a valid SQLite backup.")
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        if not {"products", "orders", "order_items"}.issubset(tables):
+            raise ValueError("The selected backup is missing required catalog tables.")
+
+
+def _create_managed_backup(kind="backup"):
+    backup_dir = _managed_backup_dir()
+    os.makedirs(backup_dir, exist_ok=True)
+    if not os.path.isfile(db.DATABASE_FILE):
+        raise FileNotFoundError("The application database is not available.")
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    suffix = uuid.uuid4().hex[:8]
+    filename = f"gtm-catalog-{kind}-{timestamp}-{suffix}.sqlite3"
+    destination = os.path.join(backup_dir, filename)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix=".backup-", suffix=".sqlite3", dir=backup_dir, delete=False
+        ) as temporary:
+            temporary_path = temporary.name
+        with sqlite3.connect(db.DATABASE_FILE) as source, sqlite3.connect(
+            temporary_path
+        ) as target:
+            source.backup(target)
+        _validate_managed_backup(temporary_path)
+        os.replace(temporary_path, destination)
+    except Exception:
+        if temporary_path and os.path.exists(temporary_path):
+            os.remove(temporary_path)
+        raise
+
+    backups = _managed_backup_files()
+    ordinary = [item for item in backups if not item["safety"]]
+    for item in ordinary[_MANAGED_BACKUP_LIMIT:]:
+        os.remove(os.path.join(backup_dir, item["name"]))
+    safety_copies = [item for item in backups if item["safety"]]
+    for item in safety_copies[5:]:
+        os.remove(os.path.join(backup_dir, item["name"]))
+    return filename
+
+
+def _restore_managed_backup(path):
+    _validate_managed_backup(path)
+    safety_name = _create_managed_backup("safety")
+    safety_path = os.path.join(_managed_backup_dir(), safety_name)
+    try:
+        with sqlite3.connect(path) as source, sqlite3.connect(
+            db.DATABASE_FILE
+        ) as target:
+            source.backup(target)
+        db.init_db()
+    except Exception as restore_error:
+        try:
+            with sqlite3.connect(safety_path) as source, sqlite3.connect(
+                db.DATABASE_FILE
+            ) as target:
+                source.backup(target)
+            db.init_db()
+        except Exception as rollback_error:
+            raise RuntimeError(
+                "Restore failed, and automatic rollback from the safety backup "
+                f"also failed: {rollback_error}"
+            ) from restore_error
+        raise
+    return safety_name
+
+
+@app.route("/admin/backups")
+def admin_backups():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+    return render_template("admin_backups.html", backups=_managed_backup_files())
+
+
+@app.route("/admin/backups/create", methods=["POST"])
+def admin_backup_create():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+    try:
+        filename = _create_managed_backup()
+    except (OSError, sqlite3.Error, ValueError) as error:
+        flash(f"Backup could not be created: {error}", "danger")
+    else:
+        flash(f"Backup created: {filename}", "success")
+    return redirect(url_for("admin_backups"))
+
+
+@app.route("/admin/backups/<filename>/download")
+def admin_backup_download(filename):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+    if not _MANAGED_BACKUP_NAME.fullmatch(filename):
+        abort(404)
+    return send_from_directory(
+        _managed_backup_dir(), filename, as_attachment=True, mimetype="application/vnd.sqlite3"
+    )
+
+
+@app.route("/admin/backups/restore", methods=["POST"])
+def admin_backup_restore():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+    filename = (request.form.get("filename") or "").strip()
+    if (
+        not _MANAGED_BACKUP_NAME.fullmatch(filename)
+        or request.form.get("confirmation", "").strip() != f"RESTORE {filename}"
+    ):
+        flash("Select a valid backup and type its full name to confirm restore.", "danger")
+        return redirect(url_for("admin_backups"))
+    path = os.path.join(_managed_backup_dir(), filename)
+    if not os.path.isfile(path):
+        abort(404)
+    try:
+        safety_name = _restore_managed_backup(path)
+    except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
+        flash(f"Restore failed: {error}", "danger")
+    else:
+        flash(f"Restore completed. Pre-restore safety copy: {safety_name}", "success")
+    return redirect(url_for("admin_backups"))
+
+
+@app.route("/admin/backups/restore-upload", methods=["POST"])
+def admin_backup_restore_upload():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+    if request.content_length and request.content_length > _MANAGED_BACKUP_MAX_UPLOAD:
+        flash("Backup uploads are limited to 100 MB.", "danger")
+        return redirect(url_for("admin_backups"))
+    uploaded = request.files.get("backup_file")
+    if not uploaded or not uploaded.filename:
+        flash("Choose a SQLite backup file to restore.", "danger")
+        return redirect(url_for("admin_backups"))
+
+    os.makedirs(_managed_backup_dir(), exist_ok=True)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix=".restore-upload-",
+            suffix=".sqlite3",
+            dir=_managed_backup_dir(),
+            delete=False,
+        ) as temporary:
+            temporary_path = temporary.name
+        uploaded.save(temporary_path)
+        if os.path.getsize(temporary_path) > _MANAGED_BACKUP_MAX_UPLOAD:
+            raise ValueError("Backup uploads are limited to 100 MB.")
+        if request.form.get("confirmation", "").strip() != "RESTORE":
+            raise ValueError("Type RESTORE to confirm replacing the live database.")
+        safety_name = _restore_managed_backup(temporary_path)
+    except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
+        flash(f"Restore failed: {error}", "danger")
+    else:
+        flash(f"Restore completed. Pre-restore safety copy: {safety_name}", "success")
+    finally:
+        if temporary_path and os.path.exists(temporary_path):
+            os.remove(temporary_path)
+    return redirect(url_for("admin_backups"))
+
+
 @app.route("/admin/backup")
 def admin_backup():
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
     if not os.path.isfile(db.DATABASE_FILE):
         flash("Database file is not available for backup.", "danger")
         return redirect(url_for("admin"))
@@ -3358,7 +3965,16 @@ def admin_inventory():
     if redirect_response is not None:
         return redirect_response
 
-    products = db.get_inventory_products()
+    locations = db.get_stock_locations()
+    try:
+        selected_location_id = int(request.args.get("location_id", "1"))
+    except ValueError:
+        flash("Choose a valid stock location.", "danger")
+        return redirect(url_for("admin_inventory"))
+    if not any(location["id"] == selected_location_id for location in locations):
+        flash("Choose a valid stock location.", "danger")
+        return redirect(url_for("admin_inventory"))
+    products = db.get_inventory_products(selected_location_id)
     raw_product_pk = request.args.get("product_id", "").strip()
     selected_product_pk = None
     if raw_product_pk:
@@ -3366,15 +3982,19 @@ def admin_inventory():
             selected_product_pk = int(raw_product_pk)
         except ValueError:
             flash("Choose a valid product.", "danger")
-            return redirect(url_for("admin_inventory"))
+            return redirect(url_for("admin_inventory", location_id=selected_location_id))
         if not any(product["id"] == selected_product_pk for product in products):
             flash("Product not found.", "danger")
-            return redirect(url_for("admin_inventory"))
+            return redirect(url_for("admin_inventory", location_id=selected_location_id))
 
     return render_template(
         "admin_inventory.html",
         products=products,
-        movements=db.get_stock_movements(selected_product_pk),
+        movements=db.get_stock_movements(
+            selected_product_pk, location_id=selected_location_id
+        ),
+        stock_locations=locations,
+        selected_location_id=selected_location_id,
         selected_product_pk=selected_product_pk,
         total_units=sum(
             product["pool_quantity"] or 0
@@ -3401,12 +4021,68 @@ def admin_inventory_movement():
             reference=request.form.get("reference", ""),
             note=request.form.get("note", ""),
             actor=session.get("admin_username", ADMIN_USERNAME),
+            location_id=int(request.form.get("location_id", "1")),
         )
     except (TypeError, ValueError) as exc:
         flash(str(exc) or "Enter a valid stock movement.", "danger")
-        return redirect(url_for("admin_inventory"))
+        return redirect(url_for(
+            "admin_inventory", location_id=request.form.get("location_id", "1")
+        ))
     flash("Stock movement recorded.", "success")
-    return redirect(url_for("admin_inventory", product_id=product_pk))
+    return redirect(url_for(
+        "admin_inventory",
+        product_id=product_pk,
+        location_id=request.form.get("location_id", "1"),
+    ))
+
+
+@app.route("/admin/inventory/transfer", methods=["POST"])
+def admin_inventory_transfer():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        product_pk = int(request.form.get("product_pk", ""))
+        from_location_id = int(request.form.get("from_location_id", ""))
+        to_location_id = int(request.form.get("to_location_id", ""))
+        db.transfer_stock(
+            product_pk,
+            request.form.get("quantity", ""),
+            from_location_id,
+            to_location_id,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+            reference=request.form.get("reference", ""),
+            note=request.form.get("note", ""),
+        )
+    except (TypeError, ValueError) as exc:
+        flash(str(exc) or "Enter a valid stock transfer.", "danger")
+        return redirect(url_for(
+            "admin_inventory",
+            location_id=request.form.get("from_location_id", "1"),
+        ))
+    flash("Stock transferred; both location ledgers were updated.", "success")
+    return redirect(url_for(
+        "admin_inventory",
+        location_id=from_location_id,
+        product_id=product_pk,
+    ))
+
+
+@app.route("/admin/inventory/locations", methods=["POST"])
+def admin_stock_location_create():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        location_id = db.create_stock_location(
+            request.form.get("name", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("admin_inventory"))
+    flash("Stock location created.", "success")
+    return redirect(url_for("admin_inventory", location_id=location_id))
 
 
 @app.route("/admin/stock-counts")
@@ -3414,7 +4090,11 @@ def admin_stock_counts():
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
-    return render_template("admin_stock_counts.html", counts=db.get_stock_counts())
+    return render_template(
+        "admin_stock_counts.html",
+        counts=db.get_stock_counts(),
+        stock_locations=db.get_stock_locations(),
+    )
 
 
 @app.route("/admin/stock-counts/create", methods=["POST"])
@@ -3424,7 +4104,8 @@ def admin_stock_count_create():
         return redirect_response
     try:
         count_id = db.create_stock_count(
-            actor=session.get("admin_username", ADMIN_USERNAME)
+            actor=session.get("admin_username", ADMIN_USERNAME),
+            location_id=int(request.form.get("location_id", "1")),
         )
     except Exception as exc:
         app.logger.exception("Failed to create stock count")
@@ -3514,6 +4195,7 @@ def _purchase_order_form_context(form_data=None):
     }, key=str.casefold)
     return {
         "products": products,
+        "stock_locations": db.get_stock_locations(),
         "suppliers": suppliers,
         "fx_currencies": PURCHASE_FX_CURRENCIES,
         "form_data": form_data or {
@@ -3526,6 +4208,7 @@ def _purchase_order_form_context(form_data=None):
             "fx_currency": "",
             "fx_amount": "",
             "fx_rate": "",
+            "location_id": "1",
             "lines": [{}],
         },
     }
@@ -3628,6 +4311,7 @@ def admin_purchase_order_new():
                 fx_currency=request.form.get("fx_currency", ""),
                 fx_amount=request.form.get("fx_amount") or None,
                 fx_rate=request.form.get("fx_rate") or None,
+                location_id=int(request.form.get("location_id", "1")),
             )
         except ValueError as exc:
             flash(str(exc), "danger")
@@ -3643,6 +4327,7 @@ def admin_purchase_order_new():
                     "fx_currency": request.form.get("fx_currency", ""),
                     "fx_amount": request.form.get("fx_amount", ""),
                     "fx_rate": request.form.get("fx_rate", ""),
+                    "location_id": request.form.get("location_id", "1"),
                     "lines": form_lines or [{}],
                 }),
             )
@@ -3719,11 +4404,16 @@ def admin_purchase_order_receive(purchase_order_id):
         item["id"]: request.form.get(f"received_{item['id']}", "")
         for item in items
     }
+    expiry_dates = {
+        item["id"]: request.form.get(f"expiry_{item['id']}", "")
+        for item in items
+    }
     try:
         db.receive_purchase_order(
             purchase_order_id,
             quantities,
             actor=session.get("admin_username", ADMIN_USERNAME),
+            expiry_dates=expiry_dates,
         )
     except ValueError as exc:
         flash(str(exc), "danger")
@@ -3731,6 +4421,19 @@ def admin_purchase_order_receive(purchase_order_id):
         flash("Received quantities added to inventory and recorded in the ledger.", "success")
     return redirect(
         url_for("admin_purchase_order_detail", purchase_order_id=purchase_order_id)
+    )
+
+
+@app.route("/admin/expiry")
+def admin_expiry():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    return render_template(
+        "admin_expiry.html",
+        batches=db.get_expiring_purchase_batches(),
+        cutoff=(datetime.now().date() + timedelta(days=60)).isoformat(),
+        today=datetime.now().date().isoformat(),
     )
 
 

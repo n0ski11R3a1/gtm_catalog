@@ -36,6 +36,10 @@ def test_money_page_lists_cash_payment_only_once(cashbook_client):
         outlet_name="Cashbook Test Outlet",
     )
     db.add_order_payment(order_id, 25, day, actor="counting.staff")
+    db.add_operating_expense(
+        day, "Transport", 10, "Bank-paid expense",
+        actor="counting.staff", payment_method="bank",
+    )
     cashbook_client.post(
         f"/admin/cashbox/{day}/opening",
         data={"amount": "100"},
@@ -50,6 +54,7 @@ def test_money_page_lists_cash_payment_only_once(cashbook_client):
     assert response.status_code == 200
     assert response.data.count(b"Customer payment") == 1
     assert b"Manual cash entry" in response.data
+    assert b"-10.00" in response.data
 
 
 def test_cashbox_requires_reason_and_second_person_and_freezes_closed_day(
@@ -81,6 +86,14 @@ def test_cashbox_requires_reason_and_second_person_and_freezes_closed_day(
         f"/admin/cashbox/{day}/entry",
         data={"kind": "manual", "direction": "in", "amount": "25"},
     )
+    next_day = "2026-03-15"
+    cashbook_client.get(f"/admin/cashbox/{next_day}")
+    pending_day = cashbook_client.post(
+        f"/admin/cashbox/{next_day}/opening",
+        data={"amount": "125"},
+        follow_redirects=True,
+    )
+    assert b"Close cashbox day 2026-03-14 before opening another day" in pending_day.data
     cashbook_client.post(
         "/admin/money/entry",
         data={
@@ -147,14 +160,20 @@ def test_cashbox_requires_reason_and_second_person_and_freezes_closed_day(
             (day,),
         ).fetchone()
         entries = conn.execute(
-            "SELECT COUNT(*) FROM cashbox_entries WHERE entry_date=?", (day,)
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS count, MAX(destination) AS destination "
+            "FROM cashbox_entries WHERE entry_date=?",
+            (day,),
+        ).fetchone()
     finally:
         conn.close()
     assert row["status"] == "closed"
     assert row["counted"] == 137
     assert row["book_closing"] == 137
-    assert entries == 1
+    assert entries["count"] == 1
+    assert entries["destination"] is None
+    next_page = cashbook_client.get(f"/admin/cashbox/{next_day}")
+    assert b"Opening cash carried forward from 2026-03-14" in next_page.data
+    assert b"137.00" in next_page.data
 
 
 def test_money_entry_rejects_invalid_date_instead_of_using_today(cashbook_client):
@@ -175,3 +194,22 @@ def test_money_entry_rejects_invalid_date_instead_of_using_today(cashbook_client
         assert conn.execute("SELECT COUNT(*) FROM money_entries").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_cashbox_transfer_updates_cash_and_destination_balances(cashbook_client):
+    day = date.today().isoformat()
+    cashbook_client.post(
+        f"/admin/cashbox/{day}/entry",
+        data={
+            "kind": "topup",
+            "direction": "in",
+            "destination": "digital",
+            "amount": "30",
+        },
+    )
+
+    response = cashbook_client.get(f"/admin/money?d={day}")
+
+    assert response.status_code == 200
+    assert b"-30.00" in response.data
+    assert b"30.00" in response.data
