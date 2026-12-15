@@ -1,7 +1,9 @@
 from io import BytesIO
+import sqlite3
 
 import pandas as pd
 import pytest
+from werkzeug.security import generate_password_hash
 
 import app as app_module
 import db
@@ -48,7 +50,7 @@ def test_stock_export_upload_maps_burmese_headers_and_reconciles_inventory(
         "supplier": "Old supplier",
     })
     db.record_stock_movement(
-        existing_pk, 3, "opening_balance", reference="TEST", actor="test"
+        existing_pk, 3, "receipt", reference="TEST", actor="test"
     )
     workbook = _stock_workbook({
         "index": [1, 2],
@@ -116,4 +118,84 @@ def test_stock_sheet_rejects_non_numeric_stock_values(tmp_path):
 
     assert valid is False
     assert "Stock" in error
-    assert "row 2" in error
+    assert "invalid rows: 2" in error
+
+
+def test_init_db_preserves_and_migrates_replacement_database(tmp_path, monkeypatch):
+    database_path = tmp_path / "replacement.db"
+    conn = sqlite3.connect(database_path)
+    conn.executescript(
+        """
+        CREATE TABLE products (
+            id INTEGER PRIMARY KEY, sku TEXT UNIQUE NOT NULL, category TEXT,
+            name TEXT NOT NULL, unit TEXT, upc REAL, supplier TEXT,
+            base_price REAL, actual_base REAL, retail REAL, wholesale REAL,
+            b2c REAL, image TEXT, active INTEGER, legacy_status TEXT,
+            sellable INTEGER, chain_towns TEXT, chain_note TEXT, pool_id INTEGER,
+            pack_factor REAL, risk_pct REAL
+        );
+        CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT UNIQUE, is_system INTEGER);
+        CREATE TABLE role_permissions (
+            role_id INTEGER, perm_key TEXT, PRIMARY KEY (role_id, perm_key)
+        );
+        CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+        CREATE TABLE stock (product_id INTEGER PRIMARY KEY, qty REAL);
+        CREATE TABLE price_history (
+            id INTEGER PRIMARY KEY, product_id INTEGER, field TEXT,
+            old_price REAL, new_price REAL, by_user INTEGER, created_at TEXT
+        );
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY, username TEXT UNIQUE, pw_hash TEXT, name TEXT,
+            role TEXT, active INTEGER, created_at TEXT, team TEXT,
+            role_id INTEGER, role_id2 INTEGER, department_id INTEGER
+        );
+        CREATE TABLE orders (id INTEGER PRIMARY KEY, code TEXT);
+        INSERT INTO products VALUES
+            (7, 'GTM-9007', 'Tea', 'Test tea', 'Box', 12, 'Supplier A',
+             80, 70, 120, 100, 130, NULL, 1, 'In Stock', 1,
+             '', '', NULL, 1, 0);
+        INSERT INTO roles VALUES (1, 'owner', 1);
+        INSERT INTO departments VALUES (1, 'Operations');
+        INSERT INTO stock VALUES (7, 4);
+        INSERT INTO price_history VALUES (1, 7, 'retail', 100, 120, 1, '2026-01-01');
+        INSERT INTO orders VALUES (23, 'KEEP-ORDER-23');
+        """
+    )
+    conn.execute(
+        "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            1,
+            "owner.test",
+            generate_password_hash("test-password"),
+            "Test Owner",
+            "owner",
+            1,
+            "2026-01-01",
+            "Operations",
+            1,
+            None,
+            1,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(db, "DATABASE_FILE", str(database_path))
+
+    db.init_db()
+
+    product = db.get_product(7, include_internal=True)
+    assert product["Product Name"] == "Test tea"
+    assert product["Retail"] == 120
+    assert product["Base Price"] == 80
+    assert db.get_inventory_products()[0]["quantity"] == 4
+    assert db.get_price_history("GTM-9007")
+    assert db.get_staff_user_by_username("owner.test")["role_name"] == "owner"
+
+    conn = sqlite3.connect(database_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM source_v1_products").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM source_v1_orders").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+    finally:
+        conn.close()

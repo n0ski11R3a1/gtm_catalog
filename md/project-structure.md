@@ -117,7 +117,7 @@ Browser / installed PWA
 | File | Responsibility |
 |---|---|
 | `app.py` | Flask initialization, staff authentication/permission enforcement, request validation, image route helpers, all page/API/admin routes (including the catalog updates page), Excel upload/export, and Jinja filters. Calls `db.py` for SQLite access, `services.py` for reusable image operations, and `push.py` for notifications. |
-| `db.py` | SQLite schema creation/migrations and every database read/write. Returns product dictionaries in the legacy title-case format expected by templates and `/api/prices`. |
+| `db.py` | SQLite schema creation/migrations and every database read/write. On startup, recognizes the alternate SKU/name database schema, backs it up, preserves incompatible source tables under `source_v1_*`, and migrates products, price history, users/roles, outlets, and stock into the catalog schema. Returns product dictionaries in the legacy title-case format expected by templates and `/api/prices`. |
 | `cashbook.py` | Finance-permission Blueprint for money movements, opening balances, daily cash counts, denomination capture, dual verification, and finance audit events. |
 | `services.py` | Shared product-form validation and reusable image validation, WebP conversion, persistence, deletion, and thumbnail generation. |
 | `push.py` | Sends Web Push payloads to stored browser subscriptions; prunes malformed/expired subscriptions and batches multiple changes into one notification. |
@@ -225,6 +225,10 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 - `uploads/sale_price_catalog.xlsx`: most recent uploaded import workbook.
   The `uploads/` directory is ignored by Git.
 - `backups/*.db`: local SQLite snapshots currently present; ignored by Git.
+  A one-time `pre_catalog_schema_migration_*.db` snapshot is made before
+  converting a replacement database with the alternate SKU/name schema.
+  Incompatible order/chat/delivery tables remain preserved as `source_v1_*`
+  tables; they are not yet exposed by this app's legacy order screens.
 - `static/product-images/`: real product images and generated thumbnail
   folder. The whole product-image directory is ignored by Git; deploy and
   back it up separately from tracked code.
@@ -240,7 +244,12 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 ## 4. Database schema and relationships
 
 `db.init_db()` creates tables and applies additive migrations at app
-startup. SQLite access is centralized in `db.py`.
+startup. It also detects the alternate SKU/name database schema, creates a
+local pre-migration backup, retains incompatible tables with a `source_v1_`
+prefix, and migrates its catalog, price changes, user accounts/roles,
+outlets, and main stock balances. The prior order, delivery, chat, count,
+and supplier-return tables stay preserved but are not yet shown in the
+legacy screens. SQLite access is centralized in `db.py`.
 
 | Table | Purpose and important fields |
 |---|---|
@@ -978,7 +987,7 @@ removed.
 
 ### Service-worker cache buckets
 
-- `gtm-catalog-v42`: versioned static assets.
+- `gtm-catalog-v46`: versioned static assets.
   This bucket is refreshed/removed on cache-version changes.
 - `gtm-private-data-v1`: private catalog root and API responses; cleared
   during logout.
@@ -1112,7 +1121,7 @@ These are observations about the checked-out code, not instructions to
 silently change behavior:
 
 - `md/PROJECT_HANDOFF.md` may contain older worker references; the current
-  `static/sw.js` declares `gtm-catalog-v42` and has persistent gallery and
+  `static/sw.js` declares `gtm-catalog-v46` and has persistent gallery and
   product-image caches.
 - The old `md/gtm_catalog_project_path.md` contains unresolved conflict
   markers. Do not use it as a canonical current-state description.

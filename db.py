@@ -46,12 +46,330 @@ def _ensure_column(conn, table, column, definition):
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
+def _table_exists(conn, table):
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table,),
+    ).fetchone() is not None
+
+
+def _prepare_imported_database(conn):
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(products)").fetchall()
+    }
+    if "sku" not in columns or "product_id" in columns:
+        return False
+
+    backup_dir = os.path.join(os.path.dirname(DATABASE_FILE), "backups")
+    os.makedirs(backup_dir, exist_ok=True)
+    backup_path = os.path.join(
+        backup_dir,
+        f"pre_catalog_schema_migration_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.db",
+    )
+    backup = sqlite3.connect(backup_path)
+    try:
+        conn.backup(backup)
+    finally:
+        backup.close()
+
+    source_tables = (
+        "orders",
+        "order_items",
+        "order_payments",
+        "delivery_attempts",
+        "delivery_handovers",
+        "stock_counts",
+        "stock_count_lines",
+        "supplier_returns",
+        "chat_groups",
+        "chat_messages",
+        "push_subscriptions",
+        "products",
+        "price_history",
+    )
+    for table in source_tables:
+        if not _table_exists(conn, table):
+            continue
+        archived_name = f"source_v1_{table}"
+        if _table_exists(conn, archived_name):
+            raise RuntimeError(
+                f"Cannot migrate database: both {table} and {archived_name} exist."
+            )
+        conn.execute(f'ALTER TABLE "{table}" RENAME TO "{archived_name}"')
+
+    if _table_exists(conn, "roles"):
+        for column, definition in (
+            ("label", "TEXT NOT NULL DEFAULT ''"),
+            ("created_at", "TEXT"),
+        ):
+            _ensure_column(conn, "roles", column, definition)
+        conn.execute(
+            "UPDATE roles SET label = REPLACE(name, '_', ' ') WHERE TRIM(label) = ''"
+        )
+    if _table_exists(conn, "departments"):
+        for column, definition in (
+            ("created_by", "TEXT NOT NULL DEFAULT ''"),
+            ("created_at", "TEXT"),
+        ):
+            _ensure_column(conn, "departments", column, definition)
+    if _table_exists(conn, "outlets"):
+        _ensure_column(conn, "outlets", "updated_at", "TEXT")
+        conn.execute(
+            "UPDATE outlets SET updated_at = COALESCE(created_at, CURRENT_TIMESTAMP) "
+            "WHERE updated_at IS NULL"
+        )
+    return True
+
+
+def _migrate_imported_database_data(conn):
+    source_products = conn.execute(
+        "SELECT * FROM source_v1_products ORDER BY id"
+    ).fetchall()
+    source_stock = {}
+    if _table_exists(conn, "stock"):
+        source_stock = {
+            row["product_id"]: float(row["qty"] or 0)
+            for row in conn.execute("SELECT product_id, qty FROM stock").fetchall()
+        }
+
+    products_by_id = {row["id"]: row for row in source_products}
+    quantities_by_base = {}
+    displayed_stock = {}
+    negative_stock = []
+    for row in source_products:
+        raw_quantity = source_stock.get(row["id"], 0.0)
+        if not math.isfinite(raw_quantity):
+            raise ValueError(
+                f"Cannot migrate non-finite stock quantity for SKU {row['sku']}."
+            )
+        if raw_quantity < 0:
+            negative_stock.append((row["sku"], row["name"], raw_quantity))
+            raw_quantity = 0.0
+        pool_id = row["pool_id"]
+        is_pack = pool_id is not None and pool_id != row["id"]
+        base_id = pool_id if is_pack else row["id"]
+        base = products_by_id.get(base_id)
+        if base is None:
+            raise ValueError(
+                f"Cannot migrate SKU {row['sku']}: its stock pool product is missing."
+            )
+        factor = float(row["pack_factor"] or 1) if is_pack else 1.0
+        if not math.isfinite(factor) or factor <= 0:
+            raise ValueError(f"Cannot migrate invalid pack factor for SKU {row['sku']}.")
+        quantities_by_base[base_id] = (
+            quantities_by_base.get(base_id, 0.0) + raw_quantity * factor
+        )
+        displayed_stock[row["id"]] = (
+            max(0.0, source_stock.get(base_id, 0.0)) / factor
+            if is_pack
+            else raw_quantity
+        )
+
+    for row in source_products:
+        stock_quantity = displayed_stock[row["id"]]
+        source_status = str(row["legacy_status"] or "").strip().casefold()
+        try:
+            upc_value = 0 if row["upc"] is None else float(row["upc"])
+        except (TypeError, ValueError):
+            raise ValueError(f"Cannot migrate invalid UPC for SKU {row['sku']}.") from None
+        if (
+            not math.isfinite(upc_value)
+            or upc_value < 0
+            or not upc_value.is_integer()
+        ):
+            raise ValueError(f"Cannot migrate invalid UPC for SKU {row['sku']}.")
+        status = (
+            "In Stock"
+            if source_status == "in stock"
+            else "Out Of Stock"
+            if source_status == "out of stock"
+            else "In Stock"
+            if stock_quantity > 0
+            else "Out Of Stock"
+        )
+        conn.execute(
+            """
+            INSERT INTO products
+                (id, product_id, product_name, upc, unit, retail, wholesale,
+                 category, status, generation, base_price, actual_base, b2c,
+                 sellable, pool_id, pack_factor, risk_pct, description, supplier)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, '', ?)
+            """,
+            (
+                row["id"],
+                row["sku"],
+                row["name"],
+                int(upc_value),
+                row["unit"] or "-",
+                float(row["retail"] or 0),
+                float(row["wholesale"] or 0),
+                row["category"] or "General",
+                status,
+                float(row["base_price"] or 0),
+                row["actual_base"],
+                float(row["b2c"] or 0),
+                int(bool(row["active"]) and bool(row["sellable"])),
+                row["pool_id"],
+                float(row["pack_factor"] or 1),
+                float(row["risk_pct"] or 0),
+                row["supplier"] or "",
+            ),
+        )
+
+    for product_id, product_name, quantity in negative_stock:
+        conn.execute(
+            """
+            INSERT INTO activity_log
+                (event_type, product_id, generation, product_name, details, source)
+            VALUES (?, ?, 1, ?, ?, 'database_migration')
+            """,
+            (
+                "stock_migration_warning",
+                product_id,
+                product_name,
+                f"Source stock was {quantity:g}. The current ledger cannot represent "
+                "negative on-hand inventory, so the active balance starts at 0. "
+                "The source value is preserved in the retained stock records.",
+            ),
+        )
+
+    for product_pk, quantity in quantities_by_base.items():
+        if quantity <= 0:
+            continue
+        product = products_by_id[product_pk]
+        conn.execute(
+            """
+            INSERT INTO stock_balances (product_pk, location_id, quantity)
+            VALUES (?, 1, ?)
+            """,
+            (product_pk, quantity),
+        )
+        conn.execute(
+            """
+            INSERT INTO stock_movements
+                (product_pk, product_id, product_name, unit, generation,
+                 location_id, delta, balance_after, movement_type, reference,
+                 note, created_by)
+            VALUES (?, ?, ?, ?, 1, 1, ?, ?, 'database_migration_opening',
+                    'Source database stock', 'Opening balance imported during schema migration.',
+                    'database migration')
+            """,
+            (
+                product_pk,
+                product["sku"],
+                product["name"],
+                product["unit"] or "",
+                quantity,
+                quantity,
+            ),
+        )
+
+    history_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(source_v1_price_history)").fetchall()
+    } if _table_exists(conn, "source_v1_price_history") else set()
+    if history_columns:
+        price_fields = {
+            "retail": ("old_retail", "new_retail"),
+            "wholesale": ("old_wholesale", "new_wholesale"),
+            "base_price": ("old_base_price", "new_base_price"),
+            "actual_base": ("old_actual_base", "new_actual_base"),
+            "b2c": ("old_b2c", "new_b2c"),
+        }
+        source_rows = conn.execute(
+            "SELECT * FROM source_v1_price_history ORDER BY id"
+        ).fetchall()
+        for history in source_rows:
+            field = str(history["field"] or "").strip().casefold()
+            target_columns = price_fields.get(field)
+            product = products_by_id.get(history["product_id"])
+            if target_columns is None or product is None:
+                continue
+            values = {
+                column: None
+                for pair in price_fields.values()
+                for column in pair
+            }
+            values[target_columns[0]] = history["old_price"]
+            values[target_columns[1]] = history["new_price"]
+            conn.execute(
+                """
+                INSERT INTO price_history
+                    (product_id, generation, product_name, old_retail, new_retail,
+                     old_wholesale, new_wholesale, old_base_price, new_base_price,
+                     old_actual_base, new_actual_base, old_b2c, new_b2c,
+                     changed_at, source)
+                VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'database_migration')
+                """,
+                (
+                    product["sku"],
+                    product["name"],
+                    values["old_retail"],
+                    values["new_retail"],
+                    values["old_wholesale"],
+                    values["new_wholesale"],
+                    values["old_base_price"],
+                    values["new_base_price"],
+                    values["old_actual_base"],
+                    values["new_actual_base"],
+                    values["old_b2c"],
+                    values["new_b2c"],
+                    history["created_at"],
+                ),
+            )
+
+    if _table_exists(conn, "users"):
+        users = conn.execute(
+            """
+            SELECT u.id, u.username, u.pw_hash, u.name, u.active,
+                   u.created_at, u.team, u.department_id,
+                   COALESCE(u.role_id, u.role_id2, r.id) AS mapped_role_id,
+                   LOWER(u.role) AS role_name
+            FROM users u
+            LEFT JOIN roles r ON LOWER(r.name) = LOWER(u.role)
+            """
+        ).fetchall()
+        for user in users:
+            role_id = user["mapped_role_id"]
+            if not role_id or not user["pw_hash"]:
+                continue
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO staff_users
+                    (id, username, display_name, password_hash, role_id, active,
+                     created_by, created_at, team, department_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user["id"],
+                    user["username"],
+                    user["name"] or user["username"],
+                    user["pw_hash"],
+                    role_id,
+                    int(bool(user["active"])),
+                    "database migration",
+                    user["created_at"],
+                    user["team"] or "",
+                    user["department_id"],
+                ),
+            )
+            if user["role_name"] == "sales" and user["active"]:
+                conn.execute(
+                    """
+                    INSERT INTO sales_reps (id, code, name, active)
+                    VALUES (?, ?, ?, 1)
+                    """,
+                    (user["id"], user["username"], user["name"] or user["username"]),
+                )
+
+
 def init_db():
     """Create the products table if it doesn't exist yet, and, on a totally
     fresh database, auto-import the existing uploads/sale_price_catalog.xlsx
     if one is already sitting there (one-time migration, no manual steps)."""
 
     conn = get_db_connection()
+    imported_database = _prepare_imported_database(conn)
 
     conn.execute("""
         CREATE TABLE IF NOT EXISTS products (
@@ -77,6 +395,11 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    _ensure_column(conn, "roles", "label", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "roles", "created_at", "TEXT")
+    conn.execute(
+        "UPDATE roles SET label = REPLACE(name, '_', ' ') WHERE TRIM(label) = ''"
+    )
     conn.execute("""
         CREATE TABLE IF NOT EXISTS business_settings (
             setting_key TEXT PRIMARY KEY,
@@ -130,6 +453,8 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    _ensure_column(conn, "departments", "created_by", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "departments", "created_at", "TEXT")
     staff_user_columns = {
         row["name"] for row in conn.execute(
             "PRAGMA table_info(staff_users)"
@@ -219,6 +544,24 @@ def init_db():
                 "INSERT INTO staff_role_seed_state (role_name) VALUES (?)",
                 (role_name,),
             )
+
+    if imported_database:
+        migrated_role_bundles = {
+            **role_bundles,
+            "delivery": ("dashboard.view", "catalog.view", "deliveries.manage"),
+            "shop": ("catalog.view",),
+            "it": ("dashboard.view", "catalog.view"),
+        }
+        for role_name, permissions in migrated_role_bundles.items():
+            role = conn.execute(
+                "SELECT id FROM roles WHERE LOWER(name) = ?",
+                (role_name,),
+            ).fetchone()
+            if role:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO role_permissions (role_id, perm_key) VALUES (?, ?)",
+                    [(role["id"], key) for key in permissions],
+                )
 
     # Append-only log of every retail/wholesale change. product_id here is
     # the business key ("GTM - 0001"), NOT the products.id autoincrement pk -
@@ -1310,6 +1653,9 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_rep_attendance_date
         ON rep_attendance(work_date, rep_id)
     """)
+
+    if imported_database:
+        _migrate_imported_database_data(conn)
 
     conn.commit()
     conn.close()

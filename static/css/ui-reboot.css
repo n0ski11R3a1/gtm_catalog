@@ -1109,8 +1109,18 @@ body:has(.login-btn) .card { border: 1px solid var(--border) !important; border-
 }
 .public-settings-links a:hover { background: #eff5f0; }
 .glass-settings-menu { position: relative; display: flex; flex: 0 0 auto; align-items: center; }
-.glass-settings-trigger {
+.glass-settings-menu > .glass-settings-trigger {
+    display: flex;
     min-width: 62px;
+    min-height: 40px;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 9px;
+    color: #788179;
+    background: transparent;
+    font: inherit;
     list-style: none;
 }
 .glass-settings-trigger::-webkit-details-marker { display: none; }
@@ -1288,7 +1298,7 @@ body:has(.login-btn) .card { border: 1px solid var(--border) !important; border-
 
 @media (max-width: 767px) {
     .public-settings-control { width: calc(100% - 28px); margin-top: 7px; }
-    .glass-settings-trigger { min-width: 54px; padding-right: 7px; padding-left: 7px; }
+    .glass-settings-menu > .glass-settings-trigger { min-width: 54px; padding-right: 7px; padding-left: 7px; }
     .catalog-search-command .topbar-row { gap: 7px; }
     .catalog-search-command .search-wrap { min-height: 42px; }
     .catalog-search-command .search-box { min-height: 40px; font-size: 12px; }
