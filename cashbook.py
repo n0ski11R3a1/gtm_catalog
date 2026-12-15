@@ -214,6 +214,28 @@ def _auto_lines(conn, day=None):
                     row["paid_by"] if "paid_by" in row.keys() else ""
                 ),
             })
+    capital_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='capital_cashbook_entries'"
+    ).fetchone()
+    if capital_table:
+        sql = "SELECT * FROM capital_cashbook_entries"
+        args = ()
+        if day:
+            sql += " WHERE entry_date=?"
+            args = (day,)
+        sql += " ORDER BY entry_date DESC, id DESC"
+        for row in conn.execute(sql, args).fetchall():
+            lines.append({
+                "date": row["entry_date"],
+                "group": row["group_key"],
+                "direction": row["direction"],
+                "amount": float(row["amount"]),
+                "label": row["label"],
+                "source": row["source_type"],
+                "source_id": row["source_id"],
+                "actor": row["actor"],
+            })
     return lines
 
 

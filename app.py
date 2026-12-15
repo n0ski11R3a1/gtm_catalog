@@ -57,6 +57,7 @@ from config import (
 import db
 import push
 import cashbook
+import capital
 from services import (
     build_product_image_filename,
     delete_product_image_files,
@@ -89,6 +90,7 @@ SHOP_TYPE_KEYS = {key for key, _ in SHOP_TYPE_OPTIONS}
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
 app.register_blueprint(cashbook.bp)
+app.register_blueprint(capital.bp)
 app.config.update(
     SESSION_COOKIE_SECURE=IS_PRODUCTION,
     SESSION_COOKIE_HTTPONLY=True,
@@ -120,6 +122,12 @@ def inject_ui_language():
         "ui_language": selected,
         "ui_languages": UI_LANGUAGES.items(),
     }
+
+
+@app.context_processor
+def inject_app_theme():
+    return {"app_theme": db.get_ui_theme()}
+
 
 # Create the products table (if needed) and, on a brand new database,
 # auto-import whatever Excel file is already sitting in uploads/.
@@ -249,6 +257,7 @@ _ENDPOINT_PERMISSIONS = {
     "admin_delivery_gps_settings": "deliveries.manage",
     "admin_delivery_gps_mismatch_review": "deliveries.manage",
     "admin_notifications": None,
+    "admin_theme": None,
     "admin_returns": "returns.manage",
     "admin_return_check": "returns.manage",
     "admin_outlets": "outlets.manage",
@@ -263,6 +272,11 @@ _ENDPOINT_PERMISSIONS = {
     "admin_outlet_location_settings": "outlets.manage",
     "admin_sales_report": "sales_report.view",
     "admin_finance": "finance.manage",
+    "admin_at_risk": "finance.manage",
+    "admin_at_risk_mark": "finance.manage",
+    "admin_at_risk_unmark": "finance.manage",
+    "admin_at_risk_review_mark": "finance.manage",
+    "admin_at_risk_review_unmark": "finance.manage",
     "admin_insights": "finance.manage",
     "admin_receivables": "finance.manage",
     "admin_receivable_payment_add": "finance.manage",
@@ -284,6 +298,11 @@ _ENDPOINT_PERMISSIONS = {
     "cashbook.cashbox_entry_delete": "finance.manage",
     "cashbook.cashbox_count": "finance.manage",
     "cashbook.cashbox_verify": "finance.manage",
+    "capital.capital_page": "finance.manage",
+    "capital.capital_delete": "finance.manage",
+    "capital.receivables_page": "finance.manage",
+    "capital.payables_page": "finance.manage",
+    "capital.loan_detail": "finance.manage",
     "admin_announcements": "communications.manage",
     "admin_announcement_pin": "communications.manage",
     "admin_announcement_delete": "communications.manage",
@@ -292,6 +311,12 @@ _ENDPOINT_PERMISSIONS = {
     "admin_chat_member_add": "communications.manage",
     "admin_chat_member_remove": "communications.manage",
     "admin_attendance": "attendance.view",
+    "admin_attendance_settings": "attendance.view",
+    "admin_attendance_holiday_add": "attendance.view",
+    "admin_attendance_holiday_delete": "attendance.view",
+    "admin_attendance_note_add": "attendance.view",
+    "admin_attendance_note_edit": "attendance.view",
+    "admin_attendance_note_delete": "attendance.view",
     "admin_backup": "backup.manage",
     "admin_backups": "backup.manage",
     "admin_backup_create": "backup.manage",
@@ -1349,6 +1374,8 @@ def api_mobile_attendance():
         return jsonify({
             "attendance": db.get_rep_attendance_record(rep["id"], work_date),
             "work_date": work_date,
+            "holiday": db.get_rep_attendance_holiday(work_date),
+            "office_hours": db.get_attendance_settings(),
         })
     try:
         attendance = db.record_rep_attendance(rep["id"], work_date)
@@ -3455,7 +3482,119 @@ def admin_finance():
         start_date=start_date,
         end_date=end_date,
         report=db.get_finance_report(start_date, end_date),
+        interest_summary=capital.get_interest_summary(start_date, end_date),
     )
+
+
+def _at_risk_redirect(*, anchor=None):
+    values = {}
+    if request.form.get("all") == "1":
+        values["all"] = "1"
+    else:
+        day = (request.form.get("day") or "").strip()
+        try:
+            if datetime.strptime(day, "%Y-%m-%d").date().isoformat() == day:
+                values["day"] = day
+        except ValueError:
+            pass
+    target = url_for("admin_at_risk", **values)
+    return redirect(f"{target}#{anchor}" if anchor else target)
+
+
+@app.route("/admin/at-risk")
+def admin_at_risk():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    today = datetime.now().date()
+    show_all = request.args.get("all") == "1"
+    day = (request.args.get("day") or today.isoformat()).strip()
+    try:
+        parsed_day = datetime.strptime(day, "%Y-%m-%d").date()
+    except ValueError:
+        flash("Choose a valid date.", "danger")
+        return redirect(url_for("admin_at_risk"))
+    if parsed_day.isoformat() != day:
+        flash("Choose a valid date.", "danger")
+        return redirect(url_for("admin_at_risk"))
+    return render_template(
+        "admin_at_risk.html",
+        report=db.get_at_risk_report(day, show_all=show_all),
+        day=day,
+        show_all=show_all,
+    )
+
+
+@app.route("/admin/at-risk/mark", methods=["POST"])
+def admin_at_risk_mark():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    order_id = request.form.get("order_id", type=int)
+    if order_id is None:
+        flash("Choose a valid order.", "danger")
+        return _at_risk_redirect()
+    try:
+        db.mark_at_risk_order(
+            order_id, actor=session.get("admin_username", ADMIN_USERNAME)
+        )
+    except ValueError as exc:
+        flash(str(exc), "warning")
+    else:
+        flash("Order risk marked as handled.", "success")
+    return _at_risk_redirect()
+
+
+@app.route("/admin/at-risk/unmark", methods=["POST"])
+def admin_at_risk_unmark():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    order_id = request.form.get("order_id", type=int)
+    if order_id is None:
+        flash("Choose a valid order.", "danger")
+        return _at_risk_redirect()
+    db.unmark_at_risk_order(order_id)
+    flash("Order risk marked for review again.", "success")
+    return _at_risk_redirect()
+
+
+@app.route("/admin/at-risk/review/mark", methods=["POST"])
+def admin_at_risk_review_mark():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    product_pk = request.form.get("product_pk", type=int)
+    generation = request.form.get("generation", type=int)
+    if product_pk is None or generation is None:
+        flash("Choose a valid product.", "danger")
+        return _at_risk_redirect(anchor="price-review")
+    try:
+        db.mark_price_review(
+            product_pk,
+            generation,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "warning")
+    else:
+        flash("Product price review marked as handled.", "success")
+    return _at_risk_redirect(anchor="price-review")
+
+
+@app.route("/admin/at-risk/review/unmark", methods=["POST"])
+def admin_at_risk_review_unmark():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    product_pk = request.form.get("product_pk", type=int)
+    generation = request.form.get("generation", type=int)
+    if product_pk is None or generation is None:
+        flash("Choose a valid product.", "danger")
+        return _at_risk_redirect(anchor="price-review")
+    db.unmark_price_review(product_pk, generation)
+    flash("Product price review reopened.", "success")
+    return _at_risk_redirect(anchor="price-review")
 
 
 def _reporting_month(raw_month):
@@ -3668,6 +3807,34 @@ def admin_tax_rate():
     return redirect(url_for("admin_tax", month=request.form.get("month", "")))
 
 
+@app.route("/admin/theme", methods=["GET", "POST"])
+def admin_theme():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    staff_user = current_staff_user()
+    if not _can_manage_owner_accounts(staff_user):
+        abort(403)
+
+    if request.method == "POST":
+        try:
+            db.save_ui_theme(
+                request.form.get("theme", ""),
+                actor=staff_user["username"],
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash("Theme saved for the whole workspace.", "success")
+        return redirect(url_for("admin_theme"))
+
+    return render_template(
+        "admin_theme.html",
+        themes=db.THEME_PRESETS,
+        selected_theme=db.get_ui_theme()["id"],
+    )
+
+
 @app.route("/admin/market-prices", methods=["GET", "POST"])
 def admin_market_prices():
     redirect_response = require_admin()
@@ -3863,8 +4030,11 @@ def admin_attendance():
         "date", datetime.now().date().isoformat()
     ).strip()
     try:
-        datetime.strptime(selected_date, "%Y-%m-%d")
+        parsed_date = datetime.strptime(selected_date, "%Y-%m-%d").date()
     except ValueError:
+        flash("Date must use YYYY-MM-DD format.", "danger")
+        return redirect(url_for("admin_attendance"))
+    if parsed_date.isoformat() != selected_date:
         flash("Date must use YYYY-MM-DD format.", "danger")
         return redirect(url_for("admin_attendance"))
     roster = db.get_rep_attendance_roster(selected_date)
@@ -3873,7 +4043,140 @@ def admin_attendance():
         selected_date=selected_date,
         roster=roster,
         checked_in=sum(bool(rep["checked_in_at"]) for rep in roster),
+        holidays=db.get_rep_attendance_holidays(),
+        selected_holiday=db.get_rep_attendance_holiday(selected_date),
+        notes=db.get_rep_attendance_notes(selected_date),
+        attendance_settings=db.get_attendance_settings(),
+        can_manage_attendance=_can_manage_owner_accounts(current_staff_user()),
     )
+
+
+def _attendance_admin_redirect():
+    selected_date = (request.form.get("date") or "").strip()
+    try:
+        parsed_date = datetime.strptime(selected_date, "%Y-%m-%d").date()
+    except ValueError:
+        flash("Date must use YYYY-MM-DD format.", "danger")
+        return redirect(url_for("admin_attendance"))
+    if parsed_date.isoformat() != selected_date:
+        flash("Date must use YYYY-MM-DD format.", "danger")
+        return redirect(url_for("admin_attendance"))
+    return redirect(url_for("admin_attendance", date=selected_date))
+
+
+def _require_attendance_owner():
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+
+
+@app.route("/admin/attendance/settings", methods=["GET", "POST"])
+def admin_attendance_settings():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    _require_attendance_owner()
+    if request.method == "POST":
+        try:
+            db.save_attendance_settings(
+                request.form.get("start", ""),
+                request.form.get("end", ""),
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash("Attendance office hours saved.", "success")
+        return redirect(url_for("admin_attendance_settings"))
+    return render_template(
+        "admin_attendance_settings.html",
+        settings=db.get_attendance_settings(),
+    )
+
+
+@app.route("/admin/attendance/holidays", methods=["POST"])
+def admin_attendance_holiday_add():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    _require_attendance_owner()
+    try:
+        db.add_rep_attendance_holiday(
+            request.form.get("work_date", ""),
+            request.form.get("name", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Attendance holiday added.", "success")
+    return _attendance_admin_redirect()
+
+
+@app.route("/admin/attendance/holidays/<int:holiday_id>/delete", methods=["POST"])
+def admin_attendance_holiday_delete(holiday_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    _require_attendance_owner()
+    if db.delete_rep_attendance_holiday(holiday_id):
+        flash("Attendance holiday removed.", "success")
+    else:
+        flash("Attendance holiday was not found.", "warning")
+    return _attendance_admin_redirect()
+
+
+@app.route("/admin/attendance/notes", methods=["POST"])
+def admin_attendance_note_add():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    _require_attendance_owner()
+    rep_id = request.form.get("rep_id", type=int)
+    if rep_id is None:
+        flash("Choose a valid sales rep.", "danger")
+        return _attendance_admin_redirect()
+    try:
+        db.add_rep_attendance_note(
+            rep_id,
+            request.form.get("date", ""),
+            request.form.get("note", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Attendance note recorded.", "success")
+    return _attendance_admin_redirect()
+
+
+@app.route("/admin/attendance/notes/<int:note_id>/edit", methods=["POST"])
+def admin_attendance_note_edit(note_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    _require_attendance_owner()
+    try:
+        db.update_rep_attendance_note(
+            note_id, request.form.get("note", "")
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Attendance note updated.", "success")
+    return _attendance_admin_redirect()
+
+
+@app.route("/admin/attendance/notes/<int:note_id>/delete", methods=["POST"])
+def admin_attendance_note_delete(note_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    _require_attendance_owner()
+    if db.delete_rep_attendance_note(note_id):
+        flash("Attendance note deleted.", "success")
+    else:
+        flash("Attendance note was not found.", "warning")
+    return _attendance_admin_redirect()
 
 
 _AUDIT_SOURCES = {

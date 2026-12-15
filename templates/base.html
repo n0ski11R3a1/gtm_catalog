@@ -9,7 +9,7 @@
 
     <!-- PWA -->
     <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}">
-    <meta name="theme-color" content="#173d32">
+    <meta name="theme-color" content="{{ app_theme.accent }}">
 
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -43,9 +43,27 @@
 
     {% block extra_css %}{% endblock %}
     {% if admin_ui %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v='35') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v='36') }}">
     {% endif %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-reboot.css', v='14') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-reboot.css', v='15') }}">
+    <style>
+        :root {
+            --ocean: {{ app_theme.accent }};
+            --leaf: {{ app_theme.accent_light }};
+            --aqua: {{ app_theme.accent_light }};
+            --mint: {{ app_theme.accent_soft }};
+            --forest: {{ app_theme.accent_dark }};
+            --primary: {{ app_theme.accent }};
+            --primary-dark: {{ app_theme.accent_dark }};
+            --primary-soft: {{ app_theme.accent_soft }};
+            --primary-border: {{ app_theme.accent_border }};
+            --primary-rgb: {{ app_theme.accent_rgb }};
+            --soft-blue: rgba(var(--primary-rgb), .08);
+            --admin-accent: {{ app_theme.accent }};
+            --admin-accent-dark: {{ app_theme.accent_dark }};
+            --admin-accent-soft: {{ app_theme.accent_soft }};
+        }
+    </style>
 </head>
 
 <body>
@@ -94,7 +112,11 @@
             <a class="{% if request.endpoint == 'admin_finance' %}active{% endif %}" href="{{ url_for('admin_finance') }}"><i class="bi bi-cash-coin"></i><span>Finance</span></a>
             <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('cashbook.money_') %}active{% endif %}" href="{{ url_for('cashbook.money_page') }}"><i class="bi bi-journal-text"></i><span>Money book</span></a>
             <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('cashbook.cashbox_') %}active{% endif %}" href="{{ url_for('cashbook.cashbox_list') }}"><i class="bi bi-safe2"></i><span>Daily cashbox</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint == 'capital.capital_page' %}active{% endif %}" href="{{ url_for('capital.capital_page') }}"><i class="bi bi-piggy-bank"></i><span>Capital</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint == 'capital.receivables_page' or request.endpoint == 'capital.loan_detail' and loan is defined and loan.direction == 'receivable' %}active{% endif %}" href="{{ url_for('capital.receivables_page') }}"><i class="bi bi-arrow-up-right-circle"></i><span>Receivables / loans given</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint == 'capital.payables_page' or request.endpoint == 'capital.loan_detail' and loan is defined and loan.direction == 'payable' %}active{% endif %}" href="{{ url_for('capital.payables_page') }}"><i class="bi bi-arrow-down-left-circle"></i><span>Payables / loans taken</span></a>
             <a class="admin-side-nav-child {% if request.endpoint == 'admin_insights' %}active{% endif %}" href="{{ url_for('admin_insights') }}"><i class="bi bi-lightbulb"></i><span>Business insights</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('admin_at_risk') %}active{% endif %}" href="{{ url_for('admin_at_risk') }}"><i class="bi bi-exclamation-triangle"></i><span>At-risk review</span></a>
             <a class="admin-side-nav-child {% if request.endpoint in ('admin_receivables', 'admin_receivable_payment_add', 'admin_receivable_due_date_set', 'admin_receivable_promise_add', 'admin_receivable_reminder_add') %}active{% endif %}" href="{{ url_for('admin_receivables') }}"><i class="bi bi-wallet2"></i><span>Receivables</span></a>
             <a class="admin-side-nav-child {% if request.endpoint in ('admin_tax', 'admin_tax_rate') %}active{% endif %}" href="{{ url_for('admin_tax') }}"><i class="bi bi-receipt-cutoff"></i><span>Tax estimate</span></a>
             {% endif %}
@@ -151,6 +173,12 @@
                             {% endfor %}
                         </select>
                     </label>
+                    {% if current_staff and (current_staff.is_legacy_admin or current_staff.role_name == 'owner') %}
+                    <a class="admin-theme-settings-link {% if request.endpoint == 'admin_theme' %}active{% endif %}"
+                       href="{{ url_for('admin_theme') }}">
+                        <i class="bi bi-palette"></i><span>Theme &amp; appearance</span>
+                    </a>
+                    {% endif %}
                 </div>
             </details>
             <div class="admin-sidebar-footer-actions">

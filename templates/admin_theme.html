@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Theme &amp; appearance{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Theme &amp; appearance</h2>
+        <p class="text-muted mb-0">Choose the accent color used across the catalog and staff workspace.</p>
+    </div>
+    <a href="{{ url_for('admin') }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Workspace</a>
+</div>
+
+<section class="dashboard-card">
+    <form method="post">
+        <fieldset class="border-0 p-0 m-0">
+            <legend class="h5 fw-bold mb-1">Color style</legend>
+            <p class="small text-muted mb-3">This choice applies to buttons, links, highlights, and other accent details for all staff.</p>
+            <div class="theme-options">
+                {% for theme_id, theme in themes.items() %}
+                <label class="theme-option">
+                    <input type="radio" name="theme" value="{{ theme_id }}"
+                           {% if selected_theme == theme_id %}checked{% endif %} required>
+                    <span class="theme-option-card"
+                          style="--theme-accent: {{ theme.accent }}; --theme-accent-dark: {{ theme.accent_dark }}; --theme-accent-soft: {{ theme.accent_soft }}; --theme-accent-rgb: {{ theme.accent_rgb }};">
+                        <span class="theme-option-title">{{ theme.label }}</span>
+                        <span class="theme-option-description">{{ theme.description }}</span>
+                        <span class="theme-option-preview" aria-hidden="true">
+                            <span class="theme-preview-button">Button</span>
+                            <span class="theme-preview-pill">Selected</span>
+                            <span class="theme-preview-dot"></span>
+                        </span>
+                    </span>
+                </label>
+                {% endfor %}
+            </div>
+        </fieldset>
+        <div class="mt-4">
+            <button class="btn btn-primary" type="submit"><i class="bi bi-palette"></i> Save theme</button>
+        </div>
+    </form>
+</section>
+{% endblock %}

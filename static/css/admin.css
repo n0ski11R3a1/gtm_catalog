@@ -1,3 +1,51 @@
+.theme-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+    gap: 14px;
+}
+
+.theme-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    cursor: pointer;
+}
+
+.theme-option > input {
+    flex: 0 0 auto;
+    margin-top: 20px;
+    accent-color: var(--admin-accent);
+}
+
+.theme-option-card {
+    display: grid;
+    flex: 1;
+    gap: 8px;
+    min-height: 108px;
+    padding: 14px;
+    border: 1px solid #dfe4e8;
+    border-radius: 12px;
+    background: #fff;
+    transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.theme-option > input:checked + .theme-option-card {
+    border-color: var(--theme-accent);
+    box-shadow: 0 0 0 3px rgba(var(--theme-accent-rgb), .15);
+}
+
+.theme-option > input:focus-visible + .theme-option-card {
+    outline: 3px solid rgba(var(--theme-accent-rgb), .28);
+    outline-offset: 2px;
+}
+
+.theme-option-title { color: #23382d; font-weight: 800; }
+.theme-option-description { color: #707a73; font-size: 12px; }
+.theme-option-preview { display: flex; align-items: center; gap: 7px; }
+.theme-preview-button { padding: 4px 8px; border-radius: 6px; color: #fff; background: var(--theme-accent); font-size: 10px; font-weight: 700; }
+.theme-preview-pill { padding: 4px 8px; border-radius: 999px; color: var(--theme-accent-dark); background: var(--theme-accent-soft); font-size: 10px; font-weight: 700; }
+.theme-preview-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--theme-accent); }
+
 /* =====================================================
    GTM ADMIN DASHBOARD
 ===================================================== */

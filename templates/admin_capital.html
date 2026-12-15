@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Capital{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Capital contributions</h2>
+        <p class="text-muted mb-0">Record owner or share capital separately from operating income and profit.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_finance') }}">Finance</a>
+</div>
+
+<nav class="d-flex flex-wrap gap-2 mb-4" aria-label="Capital and loan pages">
+    <a class="btn btn-primary" href="{{ url_for('capital.capital_page') }}">Capital</a>
+    <a class="btn btn-outline-primary" href="{{ url_for('capital.receivables_page') }}">Loans given</a>
+    <a class="btn btn-outline-primary" href="{{ url_for('capital.payables_page') }}">Loans taken</a>
+</nav>
+
+<section class="ops-overview mb-4" aria-label="Capital total">
+    <article class="ops-card ops-card-primary">
+        <div class="ops-card-icon"><i class="bi bi-piggy-bank"></i></div>
+        <div><span>Total recorded capital</span><strong>{{ "{:,.2f}".format(total) }} <em>Ks</em></strong><small>Contributions linked to payable loans remain listed as capital records.</small></div>
+    </article>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Record a capital contribution</h3>
+    <form method="post" class="row g-3">
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="capitalDate">Date</label><input id="capitalDate" class="form-control" type="date" name="entry_date" value="{{ today }}" max="{{ today }}" required></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="capitalAmount">Amount (Ks)</label><input id="capitalAmount" class="form-control" type="number" name="amount" min="0.01" max="1000000000000" step="0.01" required></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="capitalKind">Type</label><select id="capitalKind" class="form-select" name="kind">{% for key, label in capital_kinds %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="capitalPerson">Contributor</label><input id="capitalPerson" class="form-control" name="person" maxlength="120"></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="capitalMethod">Received by</label><select id="capitalMethod" class="form-select" name="payment_method">{% for key, label in payment_methods %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="capitalReason">Reason</label><input id="capitalReason" class="form-control" name="reason" maxlength="250" required></div>
+        <div class="col-sm-9"><label class="form-label" for="capitalNote">Note</label><input id="capitalNote" class="form-control" name="note" maxlength="500"></div>
+        <div class="col-sm-3 d-flex align-items-end"><button class="btn btn-primary w-100" type="submit">Record capital</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-clock-history"></i> Capital history</div>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Date</th><th>Type / contributor</th><th>Reason / note</th><th>Received by</th><th>Recorded by</th><th class="text-end">Amount</th><th></th></tr></thead>
+        <tbody>
+        {% for row in rows %}
+            <tr>
+                <td>{{ row.entry_date }}</td>
+                <td><strong>{{ dict(capital_kinds).get(row.kind, row.kind) }}</strong>{% if row.person %}<small class="d-block text-muted">{{ row.person }}</small>{% endif %}</td>
+                <td>{{ row.reason }}{% if row.note %}<small class="d-block text-muted">{{ row.note }}</small>{% endif %}</td>
+                <td>{{ dict(payment_methods).get(row.payment_method, row.payment_method) }}</td>
+                <td>{{ row.created_by or "—" }}</td>
+                <td class="text-end">{{ "{:,.2f}".format(row.amount) }} Ks</td>
+                <td><form method="post" action="{{ url_for('capital.capital_delete', capital_id=row.id) }}" onsubmit="return confirm('Delete this capital contribution?')"><button class="btn btn-sm btn-outline-danger" type="submit">Delete</button></form></td>
+            </tr>
+        {% else %}
+            <tr><td colspan="7" class="text-center text-muted py-4">No capital contributions recorded.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% endblock %}

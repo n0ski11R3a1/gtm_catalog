@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Attendance settings{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Attendance settings</h2>
+        <p class="text-muted mb-0">Set office hours used to classify new mobile check-ins.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_attendance') }}">Back to attendance</a>
+</div>
+
+<section class="dashboard-card">
+    <form method="post" class="row g-3 align-items-end">
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="officeStart">Office start</label>
+            <input id="officeStart" class="form-control" type="time" name="start" value="{{ settings.start }}" required>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="officeEnd">Office end</label>
+            <input id="officeEnd" class="form-control" type="time" name="end" value="{{ settings.end }}" required>
+        </div>
+        <div class="col-lg-3">
+            <button class="btn btn-primary w-100" type="submit">Save office hours</button>
+        </div>
+    </form>
+    <p class="text-muted small mt-3 mb-0">A check-in after the start time is marked late. Changing these hours affects future check-ins only; recorded attendance stays unchanged. End time is informational and does not prevent check-in.</p>
+</section>
+{% endblock %}

@@ -60,7 +60,20 @@ Browser / installed PWA
   visits by rep/type, distinct outlets visited, and order-linked visits.
 - **Admin (`/admin/...`)**: permission-gated catalog, inventory, order,
   finance, delivery GPS discrepancy review, staff-account, and
-  role/permission management.
+  role/permission management. Owners can set the shared workspace accent
+  palette at `/admin/theme`; the selection is stored in `business_settings`.
+  Finance staff can review open orders affected by rising Actual Base costs
+  and mark product cost changes for selling-price review at `/admin/at-risk`.
+- **Capital and loans (`/admin/capital/...`)**: finance-permission-gated
+  owner/share capital records, receivables (loans given), payables (loans
+  taken), simple-interest tracking, repayment history, and optional payable
+  links to matching capital contributions. Their dated cash movements also
+  appear in the Money book and daily cashbox.
+- **Sales-team attendance (`/admin/attendance`)**: staff with attendance-view
+  access can review daily mobile check-ins. Owners can configure office hours,
+  add/remove holidays that block check-in, and add/edit/delete rep attendance
+  notes. Late minutes are snapshotted at check-in and are not recalculated
+  when office hours later change.
 - **Updates & Status**: private catalog modal showing the activity feed,
   service-worker version, last offline sync, push subscription toggle,
   and a force-refresh action.
@@ -117,8 +130,9 @@ Browser / installed PWA
 | File | Responsibility |
 |---|---|
 | `app.py` | Flask initialization, staff authentication/permission enforcement, request validation, image route helpers, all page/API/admin routes (including the catalog updates page), Excel upload/export, and Jinja filters. Calls `db.py` for SQLite access, `services.py` for reusable image operations, and `push.py` for notifications. |
-| `db.py` | SQLite schema creation/migrations and every database read/write. On startup, recognizes the alternate SKU/name database schema, backs it up, preserves incompatible source tables under `source_v1_*`, and migrates products, price history, users/roles, outlets, and stock into the catalog schema. Returns product dictionaries in the legacy title-case format expected by templates and `/api/prices`. |
+| `db.py` | SQLite schema creation/migrations and every database read/write. On startup, recognizes the alternate SKU/name database schema, backs it up, preserves incompatible source tables under `source_v1_*`, and migrates products, price history, users/roles, outlets, and stock into the catalog schema. Stores the owner-selected UI theme in `business_settings`. Returns product dictionaries in the legacy title-case format expected by templates and `/api/prices`. |
 | `cashbook.py` | Finance-permission Blueprint for money movements, opening balances, daily cash counts, denomination capture, dual verification, and finance audit events. |
+| `capital.py` | Finance-permission Blueprint for capital contributions, loans given/taken, simple-interest repayment tracking, finance audit events, and cashbook movement records. |
 | `services.py` | Shared product-form validation and reusable image validation, WebP conversion, persistence, deletion, and thumbnail generation. |
 | `push.py` | Sends Web Push payloads to stored browser subscriptions; prunes malformed/expired subscriptions and batches multiple changes into one notification. |
 | `config.py` | Resolves app paths, upload/image limits, database path, required Excel headers, and authentication/VAPID configuration. It reads `GTM_*` environment variables where supported. **Do not copy credential/key values into this document or source-control.** Configure secrets for the deployment environment. |
@@ -150,6 +164,7 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `logout.html` | Clears private PWA caches before redirecting to sign-in. |
 | `admin_users.html` | Create, edit, disable, and reset passwords for staff accounts. |
 | `admin_roles.html` | Create roles and edit permission assignments. |
+| `admin_theme.html` | Owner-only selection of the shared workspace accent-color palette. |
 | `access_denied.html` | Signed-in state for accounts with no enabled workspace permission. |
 | `admin.html` | Admin overview: today's order stats, catalog health, quick links, recent orders, source-file status, exports/audit/bulk-image actions, and thumbnail-cache clearing. |
 | `admin_products.html` | Product table with client-side search/status filtering and Edit/Image/Delete actions. |
@@ -161,6 +176,8 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `admin_catalog_audit.html` | Duplicate Product ID checks for SQLite and an uploaded workbook, cleaned preview, and cleaned-workbook download. |
 | `admin_reps.html` | Managed sales-rep list with active status, mobile-account configured state, and edit/delete actions. |
 | `rep_form.html` | Add/edit sales rep code/name, active toggle, and optional mobile username/password. |
+| `admin_attendance.html` | Daily rep check-in roster with late status, holiday management, and owner-managed attendance notes. |
+| `admin_attendance_settings.html` | Owner-only office-hour configuration for classifying future mobile check-ins. |
 | `admin_orders.html` | Order list, date filter, summary statistics, per-rep totals, view/delete actions, and mobile price-review flags. |
 | `admin_order_detail.html` | One order's rep/outlet/time/status, line snapshots/totals, mobile price-review metadata, and status update form. |
 | `admin_deliveries.html` | Delivery assignment board, per-line stock-aware assignment, cash-handover verification, and GPS review link/count. |
@@ -182,6 +199,9 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `admin_cashbox_day.html` | Daily movements, cash count/denominations, discrepancy reason and second-person verification. |
 | `admin_insights.html` | Monthly estimated margin/expenses, top-margin products, and outstanding delivered invoices. |
 | `admin_receivables.html` | Outlet-grouped fulfilled-invoice balances, aging from the due date when set (otherwise order date), payment collection, due-date management, payment promises, and manually logged contact reminders. |
+| `admin_capital.html` | Finance-only owner/share contribution register with contributor, purpose, payment-method, deletion checks, and audit attribution. |
+| `admin_loans.html` | Finance-only receivable/payable registers with simple-interest balances, due dates, loan source, and optional payable-to-capital links. |
+| `admin_loan_detail.html` | Loan terms and repayment history, principal/interest validation, chronological repayment controls, and audit attribution. |
 | `admin_tax.html` | Configurable monthly sales-tax estimate; informational estimate only. |
 | `admin_market_prices.html` | Product-linked market/supplier buy or sell price notes with date, source, and author. |
 | `admin_backups.html` | Owner-only backup list, verified backup creation/download, and confirmed restore flows. |
@@ -259,7 +279,8 @@ legacy screens. SQLite access is centralized in `db.py`.
 | `id_counter` | One-row, monotonically increasing `next_number` for auto-generated GTM IDs. |
 | `sales_reps` | Admin-managed rep `code`, `name`, and active flag. Mobile login adds nullable `mobile_username`, Werkzeug `mobile_password_hash`, and SHA-256 `mobile_token_hash`; API reads do not return password/token hashes. Active reps with mobile credentials can be assigned delivery work. |
 | `orders` | Order header: rep label, outlet name and optional `outlet_id`, status, retail/wholesale totals, timestamp, optional payment `due_date`, browser `idempotency_key`, mobile `rep_id`, `client_order_id`, `catalog_snapshot_id`, `price_mismatch`, `sync_received_at`, and optional `delivery_rep_id`. |
-| `order_items` | Order line snapshots: order ID, product identity/name, unit retail/wholesale, quantity, line totals, and the internal `product_pk`/generation snapshot used to post delivery stock safely. Legacy lines are linked only when a generation-1 product identity is unambiguous. |
+| `order_items` | Order line snapshots: order ID, product identity/name, unit retail/wholesale, Actual Base at order time, quantity, line totals, and the internal `product_pk`/generation snapshot used to post delivery stock safely. Legacy lines are linked only when a generation-1 product identity is unambiguous; historical cost is backfilled only from recorded price history. |
+| `order_risk_marks` / `price_review_marks` | Finance review acknowledgements for order-line cost risk and product cost changes. Acknowledgements retain the Actual Base value they reviewed, so a later cost increase reopens the item. |
 | `order_payments` | Appendable customer payment records attached to an order, including amount, paid date, method, reference, note and staff actor; the cashbook derives customer-payment lines from these records. |
 | `order_payment_promises` | Collection promises attached to fulfilled invoices, with promised date/amount, note, and staff actor. |
 | `order_collection_reminders` | Manually logged collection contacts with date, channel, note, and staff actor; records activity but does not send SMS/email. |
@@ -805,6 +826,11 @@ their documented bearer-token authentication.
 | GET | `/api/mobile/deliveries` | Mobile bearer | Returns only the caller's assigned open deliveries (no supplier or cost fields) and cash collections not yet included in a handover. |
 | POST | `/api/mobile/deliveries/sync` | Mobile bearer | Accepts up to 50 retry-safe delivery-quantity or failed-delivery outcomes. Each successful attempt posts only its delivered quantities atomically; the order stays open until complete, while failure cancels the remaining balance. |
 | POST | `/api/mobile/handovers/sync` | Mobile bearer | Records rep-declared cash handovers linked to exact, unhanded delivery cash records. |
+| GET/POST | `/api/mobile/attendance` | Mobile bearer | Returns today's check-in, holiday, and office hours; records one daily check-in and snapshots whether/how many minutes late. |
+| GET | `/admin/attendance` | `attendance.view` | Review daily check-ins, current holiday, and notes. |
+| GET/POST | `/admin/attendance/settings` | Owner only | View/save office start and end times used for future check-ins. |
+| POST | `/admin/attendance/holidays`, `/admin/attendance/holidays/<id>/delete` | Owner only | Add/remove a date that blocks mobile attendance check-ins. |
+| POST | `/admin/attendance/notes`, `/admin/attendance/notes/<id>/edit`, `/admin/attendance/notes/<id>/delete` | Owner only | Manage dated notes linked to a sales rep. |
 | GET | `/sw.js` | Public | Serves worker with root scope header. |
 | GET/POST | `/login` | Public | Configured owner or active staff username/password login. |
 | GET | `/logout` | Session | Clears session and private PWA caches before sign-in. |
@@ -880,6 +906,9 @@ their documented bearer-token authentication.
 | GET/POST | `/admin/departments` | Staff-management permission | Create/list department labels; deleting a department unassigns staff without changing roles. |
 | POST | `/admin/departments/<int:department_id>/delete` | Staff-management permission | Delete a department label and leave its staff unassigned. |
 | GET | `/admin/insights` | Finance permission | Monthly margin/expense estimates and outstanding delivered-invoice review. |
+| GET | `/admin/at-risk` | Finance permission | Review open orders affected by rising Actual Base costs and products whose Actual Base changed after their latest Retail/Wholesale update. |
+| POST | `/admin/at-risk/mark`, `/admin/at-risk/unmark` | Finance permission | Mark an order's cost-risk lines handled or reopen them for review. |
+| POST | `/admin/at-risk/review/mark`, `/admin/at-risk/review/unmark` | Finance permission | Acknowledge a product price review until Actual Base changes again. |
 | GET | `/admin/receivables` | Finance permission | Review all fulfilled invoices with balances, outlet totals, and invoice-age buckets. |
 | POST | `/admin/receivables/<int:order_id>/payments` | Finance permission | Record a capped partial/full collection only against a fulfilled invoice using the order-payment ledger. |
 | POST | `/admin/receivables/<int:order_id>/due-date` | Finance permission | Set or clear an open fulfilled invoice's payment due date. |

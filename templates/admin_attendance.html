@@ -6,7 +6,10 @@
         <h2 class="fw-bold mb-1">Sales team attendance</h2>
         <p class="text-muted mb-0">Daily check-ins submitted by authenticated mobile reps. No GPS location is collected.</p>
     </div>
-    <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+    <div class="d-flex gap-2">
+        {% if can_manage_attendance %}<a href="{{ url_for('admin_attendance_settings') }}" class="btn btn-outline-primary"><i class="bi bi-clock"></i> Office hours</a>{% endif %}
+        <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+    </div>
 </div>
 
 <form method="get" class="dashboard-card row g-3 align-items-end mb-4">
@@ -15,16 +18,85 @@
     <div class="col-lg-4 text-muted"><strong>{{ checked_in }}</strong> of <strong>{{ roster|length }}</strong> active reps checked in</div>
 </form>
 
+{% if selected_holiday %}
+<div class="alert alert-warning"><strong>{{ selected_holiday.name }}</strong> is set as an attendance holiday. Mobile check-ins are disabled for this date.</div>
+{% endif %}
+
 <section class="dashboard-card">
     <div class="table-responsive"><table class="table align-middle product-table mb-0">
         <thead><tr><th>Rep code</th><th>Name</th><th>Status</th><th>Checked in</th></tr></thead>
         <tbody>
         {% for rep in roster %}
-            <tr><td class="fw-semibold">{{ rep.code }}</td><td>{{ rep.name }}</td><td>{% if rep.checked_in_at %}<span class="badge bg-success">Checked in</span>{% else %}<span class="badge bg-secondary">No check-in record</span>{% endif %}</td><td>{{ rep.checked_in_at|sqlitedatetime if rep.checked_in_at else '—' }}</td></tr>
+            <tr>
+                <td class="fw-semibold">{{ rep.code }}</td>
+                <td>{{ rep.name }}</td>
+                <td>{% if rep.checked_in_at %}{% if rep.is_late %}<span class="badge text-bg-warning">Late · {{ rep.minutes_late }} min</span>{% else %}<span class="badge text-bg-success">On time</span>{% endif %}{% else %}<span class="badge text-bg-secondary">No check-in record</span>{% endif %}</td>
+                <td>{{ rep.checked_in_at|sqlitedatetime if rep.checked_in_at else '—' }}</td>
+            </tr>
         {% else %}
             <tr><td colspan="4" class="text-center text-muted py-4">No active sales reps.</td></tr>
         {% endfor %}
         </tbody>
     </table></div>
 </section>
+
+{% if can_manage_attendance %}
+<div class="row g-4 mt-1">
+    <section class="col-lg-5">
+        <div class="dashboard-card h-100">
+            <h3 class="h5 fw-bold">Add attendance holiday</h3>
+            <p class="text-muted small">Check-ins are blocked for reps on dates listed here.</p>
+            <form method="post" action="{{ url_for('admin_attendance_holiday_add') }}" class="row g-3 mb-4">
+                <input type="hidden" name="date" value="{{ selected_date }}">
+                <div class="col-sm-6"><label class="form-label" for="holidayDate">Date</label><input id="holidayDate" class="form-control" type="date" name="work_date" value="{{ selected_date }}" required></div>
+                <div class="col-sm-6"><label class="form-label" for="holidayName">Name</label><input id="holidayName" class="form-control" name="name" maxlength="120" required></div>
+                <div class="col-12"><button class="btn btn-primary" type="submit">Add holiday</button></div>
+            </form>
+            <h4 class="h6 fw-bold">Recorded holidays</h4>
+            <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+                <tbody>
+                {% for holiday in holidays %}
+                    <tr>
+                        <td>{{ holiday.work_date }}</td><td>{{ holiday.name }}</td>
+                        <td class="text-end"><form method="post" action="{{ url_for('admin_attendance_holiday_delete', holiday_id=holiday.id) }}"><input type="hidden" name="date" value="{{ selected_date }}"><button class="btn btn-sm btn-outline-danger" type="submit">Remove</button></form></td>
+                    </tr>
+                {% else %}
+                    <tr><td class="text-muted py-3">No holidays recorded.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table></div>
+        </div>
+    </section>
+
+    <section class="col-lg-7">
+        <div class="dashboard-card h-100">
+            <h3 class="h5 fw-bold">Attendance notes · {{ selected_date }}</h3>
+            <form method="post" action="{{ url_for('admin_attendance_note_add') }}" class="row g-3 mb-4">
+                <input type="hidden" name="date" value="{{ selected_date }}">
+                <div class="col-sm-5"><label class="form-label" for="noteRep">Sales rep</label><select id="noteRep" class="form-select" name="rep_id" required><option value="">Choose a rep</option>{% for rep in roster %}<option value="{{ rep.rep_id }}">{{ rep.code }} · {{ rep.name }}</option>{% endfor %}</select></div>
+                <div class="col-sm-7"><label class="form-label" for="attendanceNote">Note</label><input id="attendanceNote" class="form-control" name="note" maxlength="500" required></div>
+                <div class="col-12"><button class="btn btn-primary" type="submit">Add note</button></div>
+            </form>
+            <div class="d-grid gap-3">
+                {% for note in notes %}
+                <article class="border rounded-3 p-3">
+                    <div class="d-flex justify-content-between gap-2 mb-2"><strong>{{ note.code }} · {{ note.rep_name }}</strong><small class="text-muted">{{ note.created_by }} · {{ note.created_at|sqlitedatetime }}</small></div>
+                    <form method="post" action="{{ url_for('admin_attendance_note_edit', note_id=note.id) }}" class="d-flex flex-wrap gap-2">
+                        <input type="hidden" name="date" value="{{ selected_date }}">
+                        <input class="form-control flex-grow-1" name="note" value="{{ note.note }}" maxlength="500" required aria-label="Edit attendance note">
+                        <button class="btn btn-sm btn-outline-primary" type="submit">Save</button>
+                    </form>
+                    <form method="post" action="{{ url_for('admin_attendance_note_delete', note_id=note.id) }}" class="mt-2">
+                        <input type="hidden" name="date" value="{{ selected_date }}">
+                        <button class="btn btn-sm btn-outline-danger" type="submit">Delete note</button>
+                    </form>
+                </article>
+                {% else %}
+                <p class="text-muted mb-0">No attendance notes for this date.</p>
+                {% endfor %}
+            </div>
+        </div>
+    </section>
+</div>
+{% endif %}
 {% endblock %}

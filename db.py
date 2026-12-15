@@ -28,6 +28,61 @@ import pandas as pd
 from config import DATABASE_FILE, EXCEL_FILE
 
 
+THEME_PRESETS = {
+    "evergreen": {
+        "label": "Evergreen",
+        "description": "The catalog's current green accent.",
+        "accent": "#176b52",
+        "accent_dark": "#145640",
+        "accent_light": "#39825e",
+        "accent_soft": "#eaf2ed",
+        "accent_border": "#c6d9cb",
+        "accent_rgb": "23, 107, 82",
+    },
+    "ocean": {
+        "label": "Ocean blue",
+        "description": "A calm blue accent.",
+        "accent": "#2563eb",
+        "accent_dark": "#1d4ed8",
+        "accent_light": "#3b82f6",
+        "accent_soft": "#eff6ff",
+        "accent_border": "#bfdbfe",
+        "accent_rgb": "37, 99, 235",
+    },
+    "violet": {
+        "label": "Violet",
+        "description": "A vivid purple accent.",
+        "accent": "#7c3aed",
+        "accent_dark": "#6d28d9",
+        "accent_light": "#8b5cf6",
+        "accent_soft": "#f5f3ff",
+        "accent_border": "#ddd6fe",
+        "accent_rgb": "124, 58, 237",
+    },
+    "amber": {
+        "label": "Amber",
+        "description": "A warm amber accent.",
+        "accent": "#b45309",
+        "accent_dark": "#92400e",
+        "accent_light": "#d97706",
+        "accent_soft": "#fffbeb",
+        "accent_border": "#fde68a",
+        "accent_rgb": "180, 83, 9",
+    },
+    "rose": {
+        "label": "Rose",
+        "description": "A bright rose accent.",
+        "accent": "#be123c",
+        "accent_dark": "#9f1239",
+        "accent_light": "#e11d48",
+        "accent_soft": "#fff1f2",
+        "accent_border": "#fecdd3",
+        "accent_rgb": "190, 18, 60",
+    },
+}
+DEFAULT_THEME = "evergreen"
+
+
 # ------------------------
 # Connection / schema
 # ------------------------
@@ -965,6 +1020,7 @@ def init_db():
         ("selected_tier", "TEXT NOT NULL DEFAULT 'retail'"),
         ("unit_price", "REAL NOT NULL DEFAULT 0"),
         ("line_discount", "REAL NOT NULL DEFAULT 0"),
+        ("actual_base_snapshot", "REAL"),
     ):
         if column not in order_item_columns:
             conn.execute(f"ALTER TABLE order_items ADD COLUMN {column} {definition}")
@@ -988,6 +1044,75 @@ def init_db():
               WHERE p.product_id = order_items.product_id
                 AND p.generation = 1
           )
+    """)
+    conn.execute("""
+        UPDATE order_items
+        SET actual_base_snapshot = (
+            SELECT CASE
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM price_history ph
+                    JOIN orders o ON o.id = order_items.order_id
+                    WHERE ph.product_id = order_items.product_id
+                      AND ph.generation = COALESCE(order_items.product_generation, 1)
+                      AND datetime(ph.changed_at) = datetime(o.created_at)
+                ) THEN NULL
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM price_history ph
+                    JOIN orders o ON o.id = order_items.order_id
+                    WHERE ph.product_id = order_items.product_id
+                      AND ph.generation = COALESCE(order_items.product_generation, 1)
+                      AND datetime(ph.changed_at) < datetime(o.created_at)
+                ) THEN (
+                    SELECT ph.new_actual_base
+                    FROM price_history ph
+                    JOIN orders o ON o.id = order_items.order_id
+                    WHERE ph.product_id = order_items.product_id
+                      AND ph.generation = COALESCE(order_items.product_generation, 1)
+                      AND datetime(ph.changed_at) < datetime(o.created_at)
+                    ORDER BY datetime(ph.changed_at) DESC, ph.id DESC
+                    LIMIT 1
+                )
+                ELSE (
+                    SELECT ph.old_actual_base
+                    FROM price_history ph
+                    JOIN orders o ON o.id = order_items.order_id
+                    WHERE ph.product_id = order_items.product_id
+                      AND ph.generation = COALESCE(order_items.product_generation, 1)
+                      AND datetime(ph.changed_at) > datetime(o.created_at)
+                    ORDER BY datetime(ph.changed_at), ph.id
+                    LIMIT 1
+                )
+            END
+        )
+        WHERE actual_base_snapshot IS NULL
+          AND EXISTS (
+              SELECT 1 FROM price_history ph
+              WHERE ph.product_id = order_items.product_id
+                AND ph.generation = COALESCE(order_items.product_generation, 1)
+                AND (ph.old_actual_base IS NOT NULL OR ph.new_actual_base IS NOT NULL)
+          )
+    """)
+
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS order_risk_marks (
+            order_item_id INTEGER PRIMARY KEY,
+            order_id INTEGER NOT NULL,
+            actual_base REAL NOT NULL,
+            marked_by TEXT NOT NULL DEFAULT '',
+            marked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_order_risk_marks_order
+            ON order_risk_marks(order_id);
+        CREATE TABLE IF NOT EXISTS price_review_marks (
+            product_pk INTEGER NOT NULL,
+            generation INTEGER NOT NULL,
+            actual_base REAL,
+            marked_by TEXT NOT NULL DEFAULT '',
+            marked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(product_pk, generation)
+        );
     """)
 
     conn.execute("""
@@ -1645,13 +1770,42 @@ def init_db():
             rep_id INTEGER NOT NULL,
             work_date TEXT NOT NULL,
             checked_in_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            is_late INTEGER NOT NULL DEFAULT 0,
+            minutes_late INTEGER NOT NULL DEFAULT 0,
             UNIQUE (rep_id, work_date),
             FOREIGN KEY (rep_id) REFERENCES sales_reps(id)
         )
     """)
+    _ensure_column(
+        conn, "rep_attendance", "is_late", "INTEGER NOT NULL DEFAULT 0"
+    )
+    _ensure_column(
+        conn, "rep_attendance", "minutes_late", "INTEGER NOT NULL DEFAULT 0"
+    )
     conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_rep_attendance_date
         ON rep_attendance(work_date, rep_id)
+    """)
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS rep_attendance_holidays (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            work_date TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS rep_attendance_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            rep_id INTEGER NOT NULL,
+            work_date TEXT NOT NULL,
+            note TEXT NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (rep_id) REFERENCES sales_reps(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_rep_attendance_notes_date_rep
+            ON rep_attendance_notes(work_date, rep_id, id);
     """)
 
     if imported_database:
@@ -3032,6 +3186,47 @@ def save_outlet_location_settings(
         conn.close()
 
 
+def get_ui_theme():
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT setting_value FROM business_settings
+            WHERE setting_key = 'ui_theme'
+            """
+        ).fetchone()
+    finally:
+        conn.close()
+
+    theme_id = row["setting_value"] if row else DEFAULT_THEME
+    theme = THEME_PRESETS.get(theme_id)
+    if theme is None:
+        raise RuntimeError(f"Unknown saved UI theme: {theme_id!r}.")
+    return {"id": theme_id, **theme}
+
+
+def save_ui_theme(theme_id, *, actor=""):
+    if not isinstance(theme_id, str) or theme_id not in THEME_PRESETS:
+        raise ValueError("Choose one of the available color themes.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO business_settings (setting_key, setting_value, updated_by)
+            VALUES ('ui_theme', ?, ?)
+            ON CONFLICT(setting_key) DO UPDATE SET
+                setting_value = excluded.setting_value,
+                updated_by = excluded.updated_by,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (theme_id, str(actor or "")[:120]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def get_delivery_gps_settings():
     conn = get_db_connection()
     try:
@@ -3647,7 +3842,7 @@ def create_mobile_order(
         for pk, tier, discount, quantity in quantities:
             saved_product = snapshot_by_pk[pk]
             current = conn.execute(
-                "SELECT product_id, product_name, retail, wholesale, status, generation FROM products WHERE id = ?",
+                "SELECT product_id, product_name, retail, wholesale, status, generation, actual_base FROM products WHERE id = ?",
                 (pk,),
             ).fetchone()
             if (
@@ -3681,6 +3876,9 @@ def create_mobile_order(
                 "selected_tier": tier,
                 "unit_price": unit_price,
                 "line_discount": discount,
+                "actual_base_snapshot": (
+                    current["actual_base"] if current is not None else None
+                ),
             })
             total_retail += line_retail
             total_wholesale += line_wholesale
@@ -3769,8 +3967,8 @@ def create_mobile_order(
                 INSERT INTO order_items
                     (order_id, product_pk, product_generation, product_id, product_name,
                      unit_retail, unit_wholesale, quantity, line_retail, line_wholesale,
-                     selected_tier, unit_price, line_discount)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     selected_tier, unit_price, line_discount, actual_base_snapshot)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     order_id, item["product_pk"], item["product_generation"],
@@ -3778,6 +3976,7 @@ def create_mobile_order(
                     item["unit_retail"], item["unit_wholesale"], item["quantity"],
                     item["line_retail"], item["line_wholesale"],
                     item["selected_tier"], item["unit_price"], item["line_discount"],
+                    item["actual_base_snapshot"],
                 ),
             )
         conn.commit()
@@ -5151,6 +5350,7 @@ def create_order(
             "selected_tier": tier,
             "unit_price": unit_price,
             "line_discount": line_discount,
+            "actual_base_snapshot": product["actual_base"],
         })
 
         total_retail += line_retail
@@ -5221,8 +5421,8 @@ def create_order(
             INSERT INTO order_items
                 (order_id, product_pk, product_generation, product_id, product_name,
                  unit_retail, unit_wholesale, quantity, line_retail, line_wholesale,
-                 selected_tier, unit_price, line_discount)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 selected_tier, unit_price, line_discount, actual_base_snapshot)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 order_id,
@@ -5238,6 +5438,7 @@ def create_order(
                 item["selected_tier"],
                 item["unit_price"],
                 item["line_discount"],
+                item["actual_base_snapshot"],
             ),
         )
 
@@ -5872,13 +6073,237 @@ def get_mobile_chat_messages(rep_id, group_id, after_id=0, limit=100):
         conn.close()
 
 
-def record_rep_attendance(rep_id, work_date):
+def _validated_attendance_date(work_date):
     try:
         parsed_date = date.fromisoformat(str(work_date))
     except (TypeError, ValueError):
         raise ValueError("Attendance date must use YYYY-MM-DD format.") from None
     if parsed_date.isoformat() != work_date:
         raise ValueError("Attendance date must use YYYY-MM-DD format.")
+    return parsed_date.isoformat()
+
+
+def _attendance_settings(conn):
+    rows = {
+        row["setting_key"]: row["setting_value"]
+        for row in conn.execute(
+            """
+            SELECT setting_key, setting_value FROM business_settings
+            WHERE setting_key IN ('attendance_start', 'attendance_end')
+            """
+        ).fetchall()
+    }
+    start = rows.get("attendance_start", "08:30")
+    end = rows.get("attendance_end", "17:30")
+    if (
+        not re.fullmatch(r"\d{2}:\d{2}", start)
+        or not re.fullmatch(r"\d{2}:\d{2}", end)
+    ):
+        raise ValueError("Saved attendance hours are invalid; update them in settings.")
+    try:
+        start_time = datetime.strptime(start, "%H:%M").time()
+        end_time = datetime.strptime(end, "%H:%M").time()
+    except ValueError:
+        raise ValueError(
+            "Saved attendance hours are invalid; update them in settings."
+        ) from None
+    if end_time <= start_time:
+        raise ValueError("Saved attendance hours are invalid; update them in settings.")
+    return {"start": start, "end": end}
+
+
+def get_attendance_settings():
+    conn = get_db_connection()
+    try:
+        return _attendance_settings(conn)
+    finally:
+        conn.close()
+
+
+def save_attendance_settings(start, end, *, actor=""):
+    start = str(start or "").strip()
+    end = str(end or "").strip()
+    if not re.fullmatch(r"\d{2}:\d{2}", start) or not re.fullmatch(
+        r"\d{2}:\d{2}", end
+    ):
+        raise ValueError("Use 24-hour HH:MM format for office hours.")
+    try:
+        start_time = datetime.strptime(start, "%H:%M").time()
+        end_time = datetime.strptime(end, "%H:%M").time()
+    except ValueError:
+        raise ValueError("Enter valid office hours.") from None
+    if end_time <= start_time:
+        raise ValueError("Office end time must be later than the start time.")
+    conn = get_db_connection()
+    try:
+        with conn:
+            for key, value in (
+                ("attendance_start", start),
+                ("attendance_end", end),
+            ):
+                conn.execute(
+                    """
+                    INSERT INTO business_settings
+                        (setting_key, setting_value, updated_by)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(setting_key) DO UPDATE SET
+                        setting_value=excluded.setting_value,
+                        updated_by=excluded.updated_by,
+                        updated_at=CURRENT_TIMESTAMP
+                    """,
+                    (key, value, str(actor or "")[:120]),
+                )
+    finally:
+        conn.close()
+
+
+def get_rep_attendance_holidays():
+    conn = get_db_connection()
+    try:
+        return [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT id, work_date, name, created_by, created_at
+                FROM rep_attendance_holidays
+                ORDER BY work_date, id
+                """
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def get_rep_attendance_holiday(work_date):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT id, work_date, name FROM rep_attendance_holidays WHERE work_date=?",
+            (work_date,),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def add_rep_attendance_holiday(work_date, name, *, actor=""):
+    work_date = _validated_attendance_date(work_date)
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("Holiday name is required.")
+    if len(name) > 120:
+        raise ValueError("Holiday name must be 120 characters or fewer.")
+    conn = get_db_connection()
+    try:
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO rep_attendance_holidays
+                        (work_date, name, created_by)
+                    VALUES (?, ?, ?)
+                    """,
+                    (work_date, name, str(actor or "")[:120]),
+                )
+        except sqlite3.IntegrityError:
+            raise ValueError("A holiday is already recorded for that date.") from None
+    finally:
+        conn.close()
+
+
+def delete_rep_attendance_holiday(holiday_id):
+    conn = get_db_connection()
+    try:
+        with conn:
+            cursor = conn.execute(
+                "DELETE FROM rep_attendance_holidays WHERE id=?", (holiday_id,)
+            )
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def get_rep_attendance_notes(work_date):
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT n.*, r.code, r.name AS rep_name
+            FROM rep_attendance_notes n
+            JOIN sales_reps r ON r.id=n.rep_id
+            WHERE n.work_date=?
+            ORDER BY r.name COLLATE NOCASE, n.id
+            """,
+            (work_date,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def add_rep_attendance_note(rep_id, work_date, note, *, actor=""):
+    work_date = _validated_attendance_date(work_date)
+    note = str(note or "").strip()
+    if not note:
+        raise ValueError("Attendance note is required.")
+    if len(note) > 500:
+        raise ValueError("Attendance note must be 500 characters or fewer.")
+    conn = get_db_connection()
+    try:
+        rep = conn.execute(
+            "SELECT id FROM sales_reps WHERE id=?", (rep_id,)
+        ).fetchone()
+        if rep is None:
+            raise ValueError("Choose a valid sales rep.")
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO rep_attendance_notes
+                    (rep_id, work_date, note, created_by)
+                VALUES (?, ?, ?, ?)
+                """,
+                (rep_id, work_date, note, str(actor or "")[:120]),
+            )
+    finally:
+        conn.close()
+
+
+def update_rep_attendance_note(note_id, note):
+    note = str(note or "").strip()
+    if not note:
+        raise ValueError("Attendance note is required.")
+    if len(note) > 500:
+        raise ValueError("Attendance note must be 500 characters or fewer.")
+    conn = get_db_connection()
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE rep_attendance_notes
+                SET note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?
+                """,
+                (note, note_id),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError("Attendance note not found.")
+    finally:
+        conn.close()
+
+
+def delete_rep_attendance_note(note_id):
+    conn = get_db_connection()
+    try:
+        with conn:
+            cursor = conn.execute(
+                "DELETE FROM rep_attendance_notes WHERE id=?", (note_id,)
+            )
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def record_rep_attendance(rep_id, work_date):
+    work_date = _validated_attendance_date(work_date)
     conn = get_db_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -5887,9 +6312,16 @@ def record_rep_attendance(rep_id, work_date):
         ).fetchone()
         if rep is None or not rep["active"]:
             raise ValueError("Active sales rep not found.")
+        holiday = conn.execute(
+            "SELECT name FROM rep_attendance_holidays WHERE work_date=?",
+            (work_date,),
+        ).fetchone()
+        if holiday:
+            raise ValueError(f"Check-in is unavailable on {holiday['name']}.")
         existing = conn.execute(
             """
-            SELECT id, work_date, checked_in_at FROM rep_attendance
+            SELECT id, work_date, checked_in_at, is_late, minutes_late
+            FROM rep_attendance
             WHERE rep_id = ? AND work_date = ?
             """,
             (rep_id, work_date),
@@ -5897,13 +6329,24 @@ def record_rep_attendance(rep_id, work_date):
         if existing:
             conn.commit()
             return {**dict(existing), "already_checked_in": True}
+        now = datetime.now()
+        office_hours = _attendance_settings(conn)
+        start_hour, start_minute = map(int, office_hours["start"].split(":"))
+        start_minutes = start_hour * 60 + start_minute
+        current_minutes = now.hour * 60 + now.minute
+        minutes_late = max(0, current_minutes - start_minutes)
         cursor = conn.execute(
-            "INSERT INTO rep_attendance (rep_id, work_date) VALUES (?, ?)",
-            (rep_id, work_date),
+            """
+            INSERT INTO rep_attendance
+                (rep_id, work_date, is_late, minutes_late)
+            VALUES (?, ?, ?, ?)
+            """,
+            (rep_id, work_date, int(minutes_late > 0), minutes_late),
         )
         row = conn.execute(
             """
-            SELECT id, work_date, checked_in_at FROM rep_attendance
+            SELECT id, work_date, checked_in_at, is_late, minutes_late
+            FROM rep_attendance
             WHERE id = ?
             """,
             (cursor.lastrowid,),
@@ -5922,7 +6365,7 @@ def get_rep_attendance_record(rep_id, work_date):
     try:
         row = conn.execute(
             """
-            SELECT id, work_date, checked_in_at
+            SELECT id, work_date, checked_in_at, is_late, minutes_late
             FROM rep_attendance WHERE rep_id = ? AND work_date = ?
             """,
             (rep_id, work_date),
@@ -5938,7 +6381,7 @@ def get_rep_attendance_roster(work_date):
         rows = conn.execute(
             """
             SELECT r.id AS rep_id, r.code, r.name, r.active,
-                   a.checked_in_at
+                   a.checked_in_at, a.is_late, a.minutes_late
             FROM sales_reps r
             LEFT JOIN rep_attendance a
               ON a.rep_id = r.id AND a.work_date = ?
@@ -6033,6 +6476,349 @@ def get_finance_report(start_date, end_date):
             "products": sold_products,
             "expenses": [dict(row) for row in expense_rows],
         }
+    finally:
+        conn.close()
+
+
+def get_at_risk_report(day=None, *, show_all=False):
+    conn = get_db_connection()
+    try:
+        sql = """
+            SELECT o.id AS order_id, o.rep_name, o.outlet_name, o.status,
+                   o.created_at, COALESCE(o.invoice_discount, 0) AS invoice_discount,
+                   oi.id AS order_item_id, oi.product_pk, oi.product_generation,
+                   oi.product_id, oi.product_name, oi.quantity, oi.unit_price,
+                   oi.line_discount, oi.actual_base_snapshot,
+                   p.actual_base AS current_actual_base
+            FROM orders o
+            JOIN order_items oi ON oi.order_id = o.id
+            LEFT JOIN products p
+              ON p.id = oi.product_pk
+             AND p.generation = oi.product_generation
+            WHERE o.status = 'New'
+        """
+        args = []
+        if not show_all:
+            sql += " AND date(o.created_at) = ?"
+            args.append(day)
+        sql += " ORDER BY o.created_at, o.id, oi.id"
+        rows = conn.execute(sql, args).fetchall()
+        marks = {
+            row["order_item_id"]: dict(row)
+            for row in conn.execute(
+                "SELECT * FROM order_risk_marks"
+            ).fetchall()
+        }
+
+        grouped = {}
+        for row in rows:
+            item = dict(row)
+            grouped.setdefault(item["order_id"], []).append(item)
+
+        active_orders = []
+        handled_by_order = {}
+        total_red = 0.0
+        total_yellow = 0.0
+        for order_id, items in grouped.items():
+            discountable_total = sum(
+                max(
+                    float(item["unit_price"] or 0) * float(item["quantity"] or 0)
+                    - float(item["line_discount"] or 0),
+                    0.0,
+                )
+                for item in items
+            )
+            order_discount = min(
+                float(items[0]["invoice_discount"] or 0),
+                discountable_total,
+            )
+            risk_lines = []
+            handled_lines = []
+            for item in items:
+                current = item["current_actual_base"]
+                snapshot = item["actual_base_snapshot"]
+                quantity = float(item["quantity"] or 0)
+                if (
+                    current is None
+                    or snapshot is None
+                    or quantity <= 0
+                    or float(current) <= float(snapshot)
+                ):
+                    continue
+                subtotal = float(item["unit_price"] or 0) * quantity
+                line_discount = float(item["line_discount"] or 0)
+                before_invoice_discount = max(subtotal - line_discount, 0.0)
+                allocated_invoice_discount = (
+                    order_discount * before_invoice_discount / discountable_total
+                    if discountable_total
+                    else 0.0
+                )
+                net_unit = (
+                    before_invoice_discount - allocated_invoice_discount
+                ) / quantity
+                severity = "red" if net_unit < float(current) else "yellow"
+                exposure = (
+                    quantity * (float(current) - net_unit)
+                    if severity == "red"
+                    else quantity * (float(current) - float(snapshot))
+                )
+                line = {
+                    "order_item_id": item["order_item_id"],
+                    "product_id": item["product_id"],
+                    "product_name": item["product_name"],
+                    "quantity": quantity,
+                    "net_unit": net_unit,
+                    "snapshot_actual_base": float(snapshot),
+                    "current_actual_base": float(current),
+                    "severity": severity,
+                    "exposure": round(exposure, 2),
+                }
+                mark = marks.get(item["order_item_id"])
+                if mark and float(current) <= float(mark["actual_base"]) + 0.005:
+                    line["marked_by"] = mark["marked_by"]
+                    line["marked_at"] = mark["marked_at"]
+                    handled_lines.append(line)
+                    continue
+                risk_lines.append(line)
+
+            if risk_lines:
+                red = round(sum(
+                    line["exposure"]
+                    for line in risk_lines
+                    if line["severity"] == "red"
+                ), 2)
+                yellow = round(sum(
+                    line["exposure"]
+                    for line in risk_lines
+                    if line["severity"] == "yellow"
+                ), 2)
+                total_red += red
+                total_yellow += yellow
+                first = items[0]
+                active_orders.append({
+                    "order_id": order_id,
+                    "rep_name": first["rep_name"],
+                    "outlet_name": first["outlet_name"],
+                    "created_at": first["created_at"],
+                    "lines": risk_lines,
+                    "red": red,
+                    "yellow": yellow,
+                    "exposure": round(red + yellow, 2),
+                })
+            if handled_lines:
+                first = items[0]
+                handled_by_order[order_id] = {
+                    "order_id": order_id,
+                    "rep_name": first["rep_name"],
+                    "outlet_name": first["outlet_name"],
+                    "created_at": first["created_at"],
+                    "lines": handled_lines,
+                }
+
+        history_by_product = {}
+        for row in conn.execute(
+            """
+            SELECT id, product_id, generation, old_retail, new_retail,
+                   old_wholesale, new_wholesale, old_actual_base, new_actual_base,
+                   changed_at
+            FROM price_history
+            ORDER BY id
+            """
+        ).fetchall():
+            history_by_product.setdefault(
+                (row["product_id"], row["generation"]), []
+            ).append(dict(row))
+
+        review_marks = {
+            (row["product_pk"], row["generation"]): dict(row)
+            for row in conn.execute("SELECT * FROM price_review_marks").fetchall()
+        }
+        open_reviews = []
+        handled_reviews = []
+        products = conn.execute(
+            """
+            SELECT id, generation, product_id, product_name, actual_base,
+                   retail, wholesale, sellable
+            FROM products
+            WHERE COALESCE(sellable, 1) = 1
+            ORDER BY product_name COLLATE NOCASE
+            """
+        ).fetchall()
+        for product in products:
+            history = history_by_product.get(
+                (product["product_id"], product["generation"]), []
+            )
+            actual_changes = [
+                event for event in history
+                if event["old_actual_base"] != event["new_actual_base"]
+            ]
+            if not actual_changes:
+                continue
+            selling_changes = [
+                event for event in history
+                if (
+                    event["old_retail"] != event["new_retail"]
+                    or event["old_wholesale"] != event["new_wholesale"]
+                )
+            ]
+            latest_actual = actual_changes[-1]
+            latest_selling_id = selling_changes[-1]["id"] if selling_changes else 0
+            if latest_selling_id > latest_actual["id"]:
+                continue
+            previous_actual_changes = [
+                event for event in actual_changes
+                if event["id"] < latest_selling_id
+            ]
+            baseline = (
+                previous_actual_changes[-1]["new_actual_base"]
+                if previous_actual_changes
+                else actual_changes[0]["old_actual_base"]
+            )
+            current = product["actual_base"]
+            if baseline is None or current is None:
+                continue
+            change = float(current) - float(baseline)
+            review = {
+                "product_pk": product["id"],
+                "generation": product["generation"],
+                "product_id": product["product_id"],
+                "product_name": product["product_name"],
+                "old_actual_base": float(baseline),
+                "current_actual_base": float(current),
+                "change": change,
+                "change_pct": (
+                    change / float(baseline) * 100 if float(baseline) else None
+                ),
+                "change_date": (latest_actual["changed_at"] or "")[:10],
+                "retail": float(product["retail"] or 0),
+                "wholesale": float(product["wholesale"] or 0),
+            }
+            mark = review_marks.get((product["id"], product["generation"]))
+            if (
+                mark
+                and mark["actual_base"] is not None
+                and abs(float(mark["actual_base"]) - float(current)) <= 0.005
+            ):
+                review["marked_by"] = mark["marked_by"]
+                review["marked_at"] = mark["marked_at"]
+                handled_reviews.append(review)
+            else:
+                open_reviews.append(review)
+
+        active_orders.sort(key=lambda order: -order["exposure"])
+        handled = sorted(
+            handled_by_order.values(),
+            key=lambda order: order["created_at"],
+            reverse=True,
+        )
+        open_reviews.sort(
+            key=lambda item: (
+                item["wholesale"] <= 0,
+                item["wholesale"] - item["current_actual_base"]
+                if item["wholesale"] > 0
+                else 0,
+            )
+        )
+        handled_reviews.sort(
+            key=lambda item: item["marked_at"] or "",
+            reverse=True,
+        )
+        return {
+            "orders": active_orders,
+            "handled": handled,
+            "red_exposure": round(total_red, 2),
+            "yellow_exposure": round(total_yellow, 2),
+            "review": open_reviews,
+            "review_handled": handled_reviews,
+        }
+    finally:
+        conn.close()
+
+
+def mark_at_risk_order(order_id, *, actor=""):
+    report = get_at_risk_report(show_all=True)
+    order = next(
+        (item for item in report["orders"] if item["order_id"] == order_id),
+        None,
+    )
+    if order is None:
+        raise ValueError("This order has no current cost-risk lines.")
+    conn = get_db_connection()
+    try:
+        with conn:
+            for line in order["lines"]:
+                conn.execute(
+                    """
+                    INSERT INTO order_risk_marks
+                        (order_item_id, order_id, actual_base, marked_by)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(order_item_id) DO UPDATE SET
+                        order_id=excluded.order_id,
+                        actual_base=excluded.actual_base,
+                        marked_by=excluded.marked_by,
+                        marked_at=CURRENT_TIMESTAMP
+                    """,
+                    (
+                        line["order_item_id"],
+                        order_id,
+                        line["current_actual_base"],
+                        str(actor or "")[:120],
+                    ),
+                )
+    finally:
+        conn.close()
+
+
+def unmark_at_risk_order(order_id):
+    conn = get_db_connection()
+    try:
+        with conn:
+            conn.execute(
+                "DELETE FROM order_risk_marks WHERE order_id = ?", (order_id,)
+            )
+    finally:
+        conn.close()
+
+
+def mark_price_review(product_pk, generation, *, actor=""):
+    conn = get_db_connection()
+    try:
+        product = conn.execute(
+            "SELECT actual_base FROM products WHERE id=? AND generation=?",
+            (product_pk, generation),
+        ).fetchone()
+        if product is None or product["actual_base"] is None:
+            raise ValueError("Product cost is no longer available for review.")
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO price_review_marks
+                    (product_pk, generation, actual_base, marked_by)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(product_pk, generation) DO UPDATE SET
+                    actual_base=excluded.actual_base,
+                    marked_by=excluded.marked_by,
+                    marked_at=CURRENT_TIMESTAMP
+                """,
+                (
+                    product_pk,
+                    generation,
+                    product["actual_base"],
+                    str(actor or "")[:120],
+                ),
+            )
+    finally:
+        conn.close()
+
+
+def unmark_price_review(product_pk, generation):
+    conn = get_db_connection()
+    try:
+        with conn:
+            conn.execute(
+                "DELETE FROM price_review_marks WHERE product_pk=? AND generation=?",
+                (product_pk, generation),
+            )
     finally:
         conn.close()
 
@@ -6637,6 +7423,10 @@ def update_order_pricing(order_id, line_updates, invoice_discount=0, *, actor=""
                 for item in updated
             ],
         }
+        if before != after:
+            conn.execute(
+                "DELETE FROM order_risk_marks WHERE order_id = ?", (order_id,)
+            )
         for item in updated:
             conn.execute(
                 """
@@ -6747,6 +7537,7 @@ def delete_order(order_id):
             "DELETE FROM delivery_assignments WHERE order_id = ?", (order_id,)
         )
         conn.execute("DELETE FROM order_edit_log WHERE order_id = ?", (order_id,))
+        conn.execute("DELETE FROM order_risk_marks WHERE order_id = ?", (order_id,))
         conn.execute("DELETE FROM order_items WHERE order_id = ?", (order_id,))
         conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
         conn.commit()

@@ -178,6 +178,19 @@ reference data, not the live catalog DB.
   the first valid visit coordinate can populate an outlet location only
   when no location was previously set.
 
+### Sales-team attendance
+
+- Authenticated reps can submit one mobile check-in per work date. The
+  attendance API returns that date's office hours and any holiday; a
+  configured holiday blocks new check-ins.
+- Owners configure office start/end times, manage holiday dates, and add,
+  edit, or delete dated attendance notes. Staff with attendance-view
+  permission can review the daily roster.
+- Lateness is calculated from the server's local check-in time against the
+  configured office start and stored with the check-in. Later office-hour
+  changes do not rewrite historical late status or minutes. End time is
+  informational and does not prevent check-in.
+
 ### 2.5 Delivery and cash handover
 
 - Admins assign/reassign new orders to active reps configured for mobile
@@ -799,9 +812,12 @@ readiness**; workflows should be tested and reviewed before migration.
   sales/cost/expense data. Validate the calculation and included order
   statuses before using as an accounting statement.
 - At-risk view surfaces actionable orders whose sale price is below
-  relevant wholesale or Actual Base thresholds, grouped by severity.
-  Users can mark an order handled and separately mark product price
-  reviews complete.
+  relevant cost thresholds, grouped by severity. In the live app, `/admin/at-risk`
+  flags New orders when current Actual Base exceeds the per-line cost snapshot,
+  distinguishes below-cost orders from reduced-margin orders, and lets finance
+  users mark lines handled until cost rises again. A separate product review
+  list flags Actual Base changes made after the last Retail/Wholesale update;
+  its handled mark expires when Actual Base changes again.
 - Sales dashboard and daily-file export provide quick operational
   summaries/downloads.
 
@@ -989,7 +1005,7 @@ history, and accounting meaning explicitly.
 | Supplier purchasing | POs/partial receiving, demand buy list, supplier requests, settlements and supplier returns | Purchase checking, costs/FX, buy planning, requests/settlements |
 | Customer payments/credit | Partial payments, outlet credit limits, due-date aging, payment promises and manually logged collection contacts | Automated reminder delivery and richer money/at-risk views |
 | Cashbox/expenses/profit | Money book, cashbox count/dual verification, expenses by payment method, estimated margin | Cashbook, expenses, cashbox, profit |
-| Reporting/analysis | Date/rep-filtered sales, product and field-visit analysis; monthly margin/expense insight and outstanding delivered-invoice review | Sales/visit/product analysis, profit and at-risk views |
+| Reporting/analysis | Date/rep-filtered sales, product and field-visit analysis; monthly margin/expense insight, outstanding delivered-invoice review, and cost-change at-risk review | Sales/visit/product analysis, profit and at-risk views |
 | Audit/notifications | Owner-only review feed aggregates catalog, order-edit, stock and finance records; handled markers are separate from source events | Broader audit/handled notices and order-edit notifications |
 | Backup/restore UI | Owner-only verified snapshots, download, local/upload restore, safety snapshot and retention | Backup/download/restore routes and UI |
 | Tax/advisor/market prices | Configurable sales-tax estimate and market-price notes; no guided advisor | Tax page, market-price data, guided Ask center |

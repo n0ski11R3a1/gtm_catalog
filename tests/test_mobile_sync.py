@@ -19,6 +19,7 @@ def mobile_client(tmp_path, monkeypatch):
         "unit": "Box",
         "retail": 100,
         "wholesale": 80,
+        "actual_base": 60,
         "category": "Test",
         "status": "In Stock",
         "description": "",
@@ -123,7 +124,7 @@ def test_mobile_order_sync_preserves_snapshot_price_and_is_idempotent(mobile_cli
             (result["order_id"],),
         ).fetchone()
         line = conn.execute(
-            "SELECT unit_retail, quantity FROM order_items WHERE order_id = ?",
+            "SELECT unit_retail, quantity, actual_base_snapshot FROM order_items WHERE order_id = ?",
             (result["order_id"],),
         ).fetchone()
         order_count = conn.execute("SELECT COUNT(*) AS count FROM orders").fetchone()["count"]
@@ -133,6 +134,7 @@ def test_mobile_order_sync_preserves_snapshot_price_and_is_idempotent(mobile_cli
     assert saved["price_mismatch"] == 1
     assert line["unit_retail"] == 100
     assert line["quantity"] == 2
+    assert line["actual_base_snapshot"] == 60
     assert order_count == 1
 
 

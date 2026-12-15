@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+{% block title %}At-risk review{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">At-risk review</h2>
+        <p class="text-muted mb-0">Review open orders affected by rising Actual Base costs and products whose selling prices have not been revisited.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_finance') }}">Finance</a>
+</div>
+
+<div class="alert alert-info">
+    This page flags New orders only. A line appears when its current Actual Base is higher than the value saved with the order. The review does not change order prices or product prices.
+</div>
+
+<form method="get" class="dashboard-card row g-3 align-items-end mb-4">
+    <div class="col-sm-6 col-lg-4">
+        <label class="form-label" for="riskDay">Order date</label>
+        <input id="riskDay" class="form-control" type="date" name="day" value="{{ day }}" {% if show_all %}disabled{% endif %}>
+    </div>
+    <div class="col-sm-3 col-lg-2">
+        <button class="btn btn-primary w-100" type="submit">Show date</button>
+    </div>
+    <div class="col-sm-3 col-lg-3">
+        {% if show_all %}
+        <a class="btn btn-outline-secondary w-100" href="{{ url_for('admin_at_risk', day=day) }}">Show selected date</a>
+        {% else %}
+        <a class="btn btn-outline-secondary w-100" href="{{ url_for('admin_at_risk', all=1) }}">Show all dates</a>
+        {% endif %}
+    </div>
+</form>
+
+<section class="ops-overview mb-4" aria-label="At-risk totals">
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-exclamation-circle"></i></div><div><span>Below current Actual Base</span><strong>{{ "{:,.2f}".format(report.red_exposure) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-graph-down-arrow"></i></div><div><span>Margin reduced</span><strong>{{ "{:,.2f}".format(report.yellow_exposure) }} <em>Ks</em></strong></div></article>
+</section>
+
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-receipt"></i> Orders needing attention</div>
+    {% for order in report.orders %}
+    <article class="border rounded-3 p-3 mb-3">
+        <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+            <div>
+                <strong>Order #{{ order.order_id }} · {{ order.outlet_name or "No outlet" }}</strong>
+                <small class="d-block text-muted">{{ order.created_at }} · {{ order.rep_name }}</small>
+            </div>
+            <div class="text-end">
+                <strong>{{ "{:,.2f}".format(order.exposure) }} Ks exposure</strong>
+                <small class="d-block text-muted">{{ "{:,.2f}".format(order.red) }} Ks below cost · {{ "{:,.2f}".format(order.yellow) }} Ks margin reduced</small>
+            </div>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-3">
+                <thead><tr><th>Product</th><th class="text-end">Qty</th><th class="text-end">Net unit price</th><th class="text-end">Actual Base at order</th><th class="text-end">Current Actual Base</th><th>Risk</th><th class="text-end">Exposure</th></tr></thead>
+                <tbody>
+                {% for line in order.lines %}
+                    <tr>
+                        <td>{{ line.product_name }}<small class="d-block text-muted">{{ line.product_id }}</small></td>
+                        <td class="text-end">{{ "%g"|format(line.quantity) }}</td>
+                        <td class="text-end">{{ "{:,.2f}".format(line.net_unit) }} Ks</td>
+                        <td class="text-end">{{ "{:,.2f}".format(line.snapshot_actual_base) }} Ks</td>
+                        <td class="text-end">{{ "{:,.2f}".format(line.current_actual_base) }} Ks</td>
+                        <td><span class="badge {{ 'text-bg-danger' if line.severity == 'red' else 'text-bg-warning' }}">{{ "Below cost" if line.severity == "red" else "Margin reduced" }}</span></td>
+                        <td class="text-end">{{ "{:,.2f}".format(line.exposure) }} Ks</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <form method="post" action="{{ url_for('admin_at_risk_mark') }}">
+            <input type="hidden" name="order_id" value="{{ order.order_id }}">
+            <input type="hidden" name="day" value="{{ day }}">
+            <input type="hidden" name="all" value="{{ '1' if show_all else '0' }}">
+            <button class="btn btn-sm btn-outline-primary" type="submit">Mark order handled</button>
+        </form>
+    </article>
+    {% else %}
+    <p class="text-muted mb-0">No open orders are flagged for this period.</p>
+    {% endfor %}
+</section>
+
+{% if report.handled %}
+<details class="dashboard-card mb-4">
+    <summary class="fw-bold">Handled order risks ({{ report.handled|length }})</summary>
+    <div class="table-responsive mt-3">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Order</th><th>Outlet / rep</th><th>Product</th><th>Marked at Actual Base</th><th>Marked by</th><th>Marked on</th><th></th></tr></thead>
+            <tbody>
+            {% for order in report.handled %}
+                {% for line in order.lines %}
+                <tr>
+                    <td>#{{ order.order_id }}</td>
+                    <td>{{ order.outlet_name or "No outlet" }}<small class="d-block text-muted">{{ order.rep_name }}</small></td>
+                    <td>{{ line.product_name }}<small class="d-block text-muted">{{ line.product_id }}</small></td>
+                    <td>{{ "{:,.2f}".format(line.current_actual_base) }} Ks</td>
+                    <td>{{ line.marked_by or "—" }}</td>
+                    <td>{{ line.marked_at or "—" }}</td>
+                    <td>
+                        <form method="post" action="{{ url_for('admin_at_risk_unmark') }}">
+                            <input type="hidden" name="order_id" value="{{ order.order_id }}">
+                            <input type="hidden" name="day" value="{{ day }}">
+                            <input type="hidden" name="all" value="{{ '1' if show_all else '0' }}">
+                            <button class="btn btn-sm btn-outline-secondary" type="submit">Reopen</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</details>
+{% endif %}
+
+<section id="price-review" class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-tags"></i> Product price review</div>
+    <p class="text-muted small">Actual Base changed after the latest Retail/Wholesale price update. Review whether the selling prices still provide the intended margin.</p>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Product</th><th class="text-end">Earlier Actual Base</th><th class="text-end">Current Actual Base</th><th class="text-end">Change</th><th class="text-end">Wholesale</th><th>Last cost change</th><th></th></tr></thead>
+            <tbody>
+            {% for item in report.review %}
+                <tr>
+                    <td><strong>{{ item.product_name }}</strong><small class="d-block text-muted">{{ item.product_id }}</small></td>
+                    <td class="text-end">{{ "{:,.2f}".format(item.old_actual_base) }} Ks</td>
+                    <td class="text-end">{{ "{:,.2f}".format(item.current_actual_base) }} Ks</td>
+                    <td class="text-end">{{ "{:,.2f}".format(item.change) }} Ks{% if item.change_pct is not none %}<small class="d-block text-muted">{{ "{:.1f}".format(item.change_pct) }}%</small>{% endif %}</td>
+                    <td class="text-end">{{ "{:,.2f}".format(item.wholesale) }} Ks</td>
+                    <td>{{ item.change_date or "—" }}</td>
+                    <td>
+                        <form method="post" action="{{ url_for('admin_at_risk_review_mark') }}">
+                            <input type="hidden" name="product_pk" value="{{ item.product_pk }}">
+                            <input type="hidden" name="generation" value="{{ item.generation }}">
+                            <input type="hidden" name="day" value="{{ day }}">
+                            <input type="hidden" name="all" value="{{ '1' if show_all else '0' }}">
+                            <button class="btn btn-sm btn-outline-primary" type="submit">Mark reviewed</button>
+                        </form>
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="7" class="text-center text-muted py-4">No products currently need a selling-price review.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+{% if report.review_handled %}
+<details class="dashboard-card" id="reviewed-prices">
+    <summary class="fw-bold">Reviewed product prices ({{ report.review_handled|length }})</summary>
+    <div class="table-responsive mt-3">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Product</th><th class="text-end">Current Actual Base</th><th>Marked by</th><th>Marked on</th><th></th></tr></thead>
+            <tbody>
+            {% for item in report.review_handled %}
+                <tr>
+                    <td>{{ item.product_name }}<small class="d-block text-muted">{{ item.product_id }}</small></td>
+                    <td class="text-end">{{ "{:,.2f}".format(item.current_actual_base) }} Ks</td>
+                    <td>{{ item.marked_by or "—" }}</td>
+                    <td>{{ item.marked_at or "—" }}</td>
+                    <td>
+                        <form method="post" action="{{ url_for('admin_at_risk_review_unmark') }}">
+                            <input type="hidden" name="product_pk" value="{{ item.product_pk }}">
+                            <input type="hidden" name="generation" value="{{ item.generation }}">
+                            <input type="hidden" name="day" value="{{ day }}">
+                            <input type="hidden" name="all" value="{{ '1' if show_all else '0' }}">
+                            <button class="btn btn-sm btn-outline-secondary" type="submit">Reopen</button>
+                        </form>
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</details>
+{% endif %}
+{% endblock %}

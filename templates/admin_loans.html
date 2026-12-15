@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}{{ "Receivables" if direction == "receivable" else "Payables" }}{% endblock %}
+{% block content %}
+{% set is_receivable = direction == "receivable" %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">{{ "Loans given · receivables" if is_receivable else "Loans taken · payables" }}</h2>
+        <p class="text-muted mb-0">Simple interest accrues on the outstanding principal: principal × rate × elapsed days ÷ 30 (monthly rate) or ÷ 365 (annual rate). Principal is tracked separately from interest.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_finance') }}">Finance</a>
+</div>
+
+<nav class="d-flex flex-wrap gap-2 mb-4" aria-label="Capital and loan pages">
+    <a class="btn btn-outline-primary" href="{{ url_for('capital.capital_page') }}">Capital</a>
+    <a class="btn {{ 'btn-primary' if is_receivable else 'btn-outline-primary' }}" href="{{ url_for('capital.receivables_page') }}">Loans given</a>
+    <a class="btn {{ 'btn-primary' if not is_receivable else 'btn-outline-primary' }}" href="{{ url_for('capital.payables_page') }}">Loans taken</a>
+</nav>
+
+<section class="ops-overview mb-4" aria-label="Loan balances">
+    <article class="ops-card ops-card-primary"><div class="ops-card-icon"><i class="bi bi-wallet2"></i></div><div><span>Outstanding principal</span><strong>{{ "{:,.2f}".format(total_outstanding) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-percent"></i></div><div><span>Accrued unpaid interest</span><strong>{{ "{:,.2f}".format(total_interest) }} <em>Ks</em></strong></div></article>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Record a loan</h3>
+    <form method="post" class="row g-3">
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="loanPerson">Name / counterparty</label><input id="loanPerson" class="form-control" name="person" maxlength="120" required></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="loanSource">Source type</label><select id="loanSource" class="form-select" name="source_type">{% for key, label in loan_sources %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></div>
+        {% if not is_receivable %}
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="capitalLink">Matching capital record</label><select id="capitalLink" class="form-select" name="capital_id"><option value="">None</option>{% for capital in capital_rows %}<option value="{{ capital.id }}">{{ capital.entry_date }} · {{ capital.person or capital.reason }} · {{ "{:,.2f}".format(capital.amount) }} Ks</option>{% endfor %}</select><small class="text-muted">When linked, amount, date and method must match.</small></div>
+        {% endif %}
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="loanPrincipal">Principal (Ks)</label><input id="loanPrincipal" class="form-control" type="number" name="principal" min="0.01" max="1000000000000" step="0.01" required></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="loanRate">Interest (%)</label><input id="loanRate" class="form-control" type="number" name="rate_pct" min="0" max="1000" step="0.0001" required></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="loanPeriod">Rate period</label><select id="loanPeriod" class="form-select" name="rate_period"><option value="month">Per month</option><option value="year">Per year</option></select></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="loanStart">Start date</label><input id="loanStart" class="form-control" type="date" name="start_date" value="{{ today }}" max="{{ today }}" required></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="loanDue">Due date</label><input id="loanDue" class="form-control" type="date" name="due_date"></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="loanMethod">Payment method</label><select id="loanMethod" class="form-select" name="payment_method">{% for key, label in payment_methods %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></div>
+        <div class="col-sm-9 col-lg-6"><label class="form-label" for="loanNote">Note</label><input id="loanNote" class="form-control" name="note" maxlength="500"></div>
+        <div class="col-sm-3 col-lg-2 d-flex align-items-end"><button class="btn btn-primary w-100" type="submit">Record loan</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-clock-history"></i> {{ "Receivable" if is_receivable else "Payable" }} history</div>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Counterparty</th><th>Source</th><th>Start / due</th><th>Rate</th><th>Method</th><th class="text-end">Principal</th><th class="text-end">Outstanding</th><th class="text-end">Unpaid interest</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+        {% for item in loans %}
+            {% set loan = item.loan %}{% set calc = item.calculation %}
+            <tr>
+                <td><strong>{{ loan.person }}</strong>{% if loan.capital_id %}<small class="d-block text-muted">Linked to capital #{{ loan.capital_id }}</small>{% endif %}</td>
+                <td>{{ dict(loan_sources).get(loan.source_type, loan.source_type) }}</td>
+                <td>{{ loan.start_date }}{% if loan.due_date %}<small class="d-block text-muted">Due {{ loan.due_date }}</small>{% endif %}</td>
+                <td>{{ loan.rate_pct }}% / {{ "month" if loan.rate_period == "month" else "year" }}</td>
+                <td>{{ dict(payment_methods).get(loan.payment_method, loan.payment_method) }}</td>
+                <td class="text-end">{{ "{:,.2f}".format(loan.principal) }} Ks</td>
+                <td class="text-end"><strong>{{ "{:,.2f}".format(calc.outstanding) }} Ks</strong></td>
+                <td class="text-end"><strong>{{ "{:,.2f}".format(calc.remaining_interest) }} Ks</strong></td>
+                <td>{{ "Closed" if calc.closed else "Open" }}{% if loan.due_date and loan.due_date < today and not calc.closed %}<small class="d-block text-danger">Overdue</small>{% endif %}</td>
+                <td><a class="btn btn-sm btn-outline-primary" href="{{ url_for('capital.loan_detail', loan_id=loan.id) }}">Details</a></td>
+            </tr>
+        {% else %}
+            <tr><td colspan="10" class="text-center text-muted py-4">No {{ "receivables" if is_receivable else "payables" }} recorded.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% endblock %}

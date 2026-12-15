@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}{{ loan.person }} · Loan details{% endblock %}
+{% block content %}
+{% set is_receivable = loan.direction == "receivable" %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">{{ "Loan given" if is_receivable else "Loan taken" }} · {{ loan.person }}</h2>
+        <p class="text-muted mb-0">{{ loan.start_date }} · {{ loan.rate_pct }}% per {{ "month" if loan.rate_period == "month" else "year" }} · {{ dict(payment_methods).get(loan.payment_method, loan.payment_method) }}</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('capital.receivables_page' if is_receivable else 'capital.payables_page') }}">Back to {{ "receivables" if is_receivable else "payables" }}</a>
+</div>
+
+<div class="alert alert-info">Interest is simple interest on the remaining principal, calculated between the start date and each repayment. Interest is tracked separately from principal.</div>
+<section class="ops-overview mb-4" aria-label="Loan balances">
+    <article class="ops-card ops-card-primary"><div class="ops-card-icon"><i class="bi bi-wallet2"></i></div><div><span>Original principal</span><strong>{{ "{:,.2f}".format(loan.principal) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-arrow-left-right"></i></div><div><span>Outstanding principal</span><strong>{{ "{:,.2f}".format(calculation.outstanding) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-percent"></i></div><div><span>Accrued unpaid interest</span><strong>{{ "{:,.2f}".format(calculation.remaining_interest) }} <em>Ks</em></strong></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-check2-circle"></i></div><div><span>Paid so far</span><strong>{{ "{:,.2f}".format(calculation.principal_paid + calculation.interest_paid) }} <em>Ks</em></strong></div></article>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Record a repayment</h3>
+    <form method="post" class="row g-3">
+        <input type="hidden" name="action" value="repay">
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="repaymentDate">Date</label><input id="repaymentDate" class="form-control" type="date" name="payment_date" value="{{ today }}" min="{{ loan.start_date }}" max="{{ today }}" required></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="repaymentPrincipal">Principal paid (Ks)</label><input id="repaymentPrincipal" class="form-control" type="number" name="principal_amount" min="0" max="1000000000000" step="0.01" value="0"></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="repaymentInterest">Interest paid (Ks)</label><input id="repaymentInterest" class="form-control" type="number" name="interest_amount" min="0" max="1000000000000" step="0.01" value="0"></div>
+        <div class="col-sm-6 col-lg-2"><label class="form-label" for="repaymentMethod">Payment method</label><select id="repaymentMethod" class="form-select" name="payment_method">{% for key, label in payment_methods %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></div>
+        <div class="col-sm-9 col-lg-3"><label class="form-label" for="repaymentNote">Note</label><input id="repaymentNote" class="form-control" name="note" maxlength="500"></div>
+        <div class="col-sm-3 col-lg-1 d-flex align-items-end"><button class="btn btn-primary w-100" type="submit">Record</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-clock-history"></i> Repayment history</div>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Date</th><th>Method</th><th class="text-end">Principal paid</th><th class="text-end">Interest paid</th><th class="text-end">Interest accrued in period</th><th class="text-end">Principal remaining</th><th>Note / recorded by</th><th></th></tr></thead>
+        <tbody>
+        {% for item in calculation.payments %}
+            {% set payment = item.payment %}
+            <tr>
+                <td>{{ payment.payment_date }}</td>
+                <td>{{ dict(payment_methods).get(payment.payment_method, payment.payment_method) }}</td>
+                <td class="text-end">{{ "{:,.2f}".format(payment.principal_amount) }} Ks</td>
+                <td class="text-end">{{ "{:,.2f}".format(payment.interest_amount) }} Ks</td>
+                <td class="text-end">{{ "{:,.2f}".format(item.segment_interest) }} Ks</td>
+                <td class="text-end">{{ "{:,.2f}".format(item.outstanding_after) }} Ks</td>
+                <td>{{ payment.note or "—" }}<small class="d-block text-muted">{{ payment.created_by or "—" }}</small></td>
+                <td>{% if payment.id == latest_payment_id %}<form method="post" onsubmit="return confirm('Remove this latest repayment?')"><input type="hidden" name="action" value="delete_repayment"><input type="hidden" name="payment_id" value="{{ payment.id }}"><button class="btn btn-sm btn-outline-danger" type="submit">Remove</button></form>{% endif %}</td>
+            </tr>
+        {% else %}
+            <tr><td colspan="8" class="text-center text-muted py-4">No repayments recorded.</td></tr>
+        {% endfor %}
+        <tr class="fw-bold"><td>Total</td><td></td><td class="text-end">{{ "{:,.2f}".format(calculation.principal_paid) }} Ks</td><td class="text-end">{{ "{:,.2f}".format(calculation.interest_paid) }} Ks</td><td class="text-end">{{ "{:,.2f}".format(calculation.accrued_interest) }} Ks</td><td></td><td></td><td></td></tr>
+        </tbody>
+    </table></div>
+</section>
+
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Loan details</h3>
+    <form method="post" class="row g-3">
+        <input type="hidden" name="action" value="edit">
+        {% if calculation.payments %}
+            <input type="hidden" name="person" value="{{ loan.person }}">
+            <input type="hidden" name="source_type" value="{{ loan.source_type }}">
+            <input type="hidden" name="principal" value="{{ loan.principal }}">
+            <input type="hidden" name="rate_pct" value="{{ loan.rate_pct }}">
+            <input type="hidden" name="rate_period" value="{{ loan.rate_period }}">
+            <input type="hidden" name="start_date" value="{{ loan.start_date }}">
+            <input type="hidden" name="capital_id" value="{{ loan.capital_id or '' }}">
+            <input type="hidden" name="payment_method" value="{{ loan.payment_method }}">
+            <div class="col-12"><p class="text-muted mb-0">Principal, counterparty, interest terms, start date, and method are locked after a repayment is recorded.</p></div>
+        {% else %}
+            <div class="col-sm-6 col-lg-3"><label class="form-label" for="editPerson">Name / counterparty</label><input id="editPerson" class="form-control" name="person" value="{{ loan.person }}" maxlength="120" required></div>
+            <div class="col-sm-6 col-lg-3"><label class="form-label" for="editSource">Source type</label><select id="editSource" class="form-select" name="source_type">{% for key, label in loan_sources %}<option value="{{ key }}" {% if key == loan.source_type %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+            {% if not is_receivable %}<div class="col-sm-6 col-lg-3"><label class="form-label" for="editCapital">Matching capital record</label><select id="editCapital" class="form-select" name="capital_id"><option value="">None</option>{% for capital in capital_rows %}<option value="{{ capital.id }}" {% if capital.id == loan.capital_id %}selected{% endif %}>{{ capital.entry_date }} · {{ capital.person or capital.reason }} · {{ "{:,.2f}".format(capital.amount) }} Ks</option>{% endfor %}</select></div>{% endif %}
+            <div class="col-sm-6 col-lg-3"><label class="form-label" for="editPrincipal">Principal (Ks)</label><input id="editPrincipal" class="form-control" type="number" name="principal" min="0.01" max="1000000000000" step="0.01" value="{{ loan.principal }}" required></div>
+            <div class="col-sm-6 col-lg-3"><label class="form-label" for="editRate">Interest (%)</label><input id="editRate" class="form-control" type="number" name="rate_pct" min="0" max="1000" step="0.0001" value="{{ loan.rate_pct }}" required></div>
+            <div class="col-sm-6 col-lg-3"><label class="form-label" for="editPeriod">Rate period</label><select id="editPeriod" class="form-select" name="rate_period"><option value="month" {% if loan.rate_period == "month" %}selected{% endif %}>Per month</option><option value="year" {% if loan.rate_period == "year" %}selected{% endif %}>Per year</option></select></div>
+            <div class="col-sm-6 col-lg-3"><label class="form-label" for="editStart">Start date</label><input id="editStart" class="form-control" type="date" name="start_date" value="{{ loan.start_date }}" max="{{ today }}" required></div>
+            <div class="col-sm-6 col-lg-3"><label class="form-label" for="editMethod">Payment method</label><select id="editMethod" class="form-select" name="payment_method">{% for key, label in payment_methods %}<option value="{{ key }}" {% if key == loan.payment_method %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+        {% endif %}
+        <div class="col-sm-6 col-lg-3"><label class="form-label" for="editDue">Due date</label><input id="editDue" class="form-control" type="date" name="due_date" value="{{ loan.due_date or '' }}"></div>
+        <div class="col-sm-9 col-lg-6"><label class="form-label" for="editNote">Note</label><input id="editNote" class="form-control" name="note" value="{{ loan.note }}" maxlength="500"></div>
+        <div class="col-sm-3 d-flex align-items-end"><button class="btn btn-primary w-100" type="submit">Save changes</button></div>
+    </form>
+    {% if not calculation.payments %}
+    <form method="post" class="mt-3" onsubmit="return confirm('Delete this loan record?')"><input type="hidden" name="action" value="delete"><button class="btn btn-outline-danger" type="submit">Delete loan</button></form>
+    {% else %}
+    <p class="text-muted mt-3 mb-0">This loan cannot be deleted while repayment history exists.</p>
+    {% endif %}
+</section>
+{% endblock %}

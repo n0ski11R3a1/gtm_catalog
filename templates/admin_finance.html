@@ -13,6 +13,15 @@
     Margin is an estimate using each product’s current Actual Base and Risk %; these are not historical cost snapshots. Sales without an Actual Base are excluded from estimated margin and listed separately.
 </div>
 
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-bank"></i> Capital and loans</div>
+    <div class="d-flex flex-wrap gap-2">
+        <a class="btn btn-outline-primary" href="{{ url_for('capital.capital_page') }}">Capital contributions</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('capital.receivables_page') }}">Loans given · receivables</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('capital.payables_page') }}">Loans taken · payables</a>
+    </div>
+</section>
+
 <form method="get" class="dashboard-card row g-3 align-items-end mb-4">
     <div class="col-sm-5 col-lg-4"><label class="form-label" for="financeFrom">From</label><input id="financeFrom" class="form-control" type="date" name="from" value="{{ start_date }}" required></div>
     <div class="col-sm-5 col-lg-4"><label class="form-label" for="financeTo">To</label><input id="financeTo" class="form-control" type="date" name="to" value="{{ end_date }}" required></div>
@@ -43,6 +52,12 @@
         </tbody>
     </table></div>
 </section>
+
+<section class="ops-overview mb-4" aria-label="Loan interest">
+    <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-arrow-down-left-circle"></i></div><div><span>Interest received</span><strong>{{ "{:,.2f}".format(interest_summary.received) }} <em>Ks</em></strong><small>Collected from receivable loans · {{ start_date }} – {{ end_date }}</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-arrow-up-right-circle"></i></div><div><span>Interest paid</span><strong>{{ "{:,.2f}".format(interest_summary.paid) }} <em>Ks</em></strong><small>Paid on payable loans · {{ start_date }} – {{ end_date }}</small></div></article>
+</section>
+<p class="text-muted small mb-4">Loan interest is shown separately from the estimated product margin and operating-expense totals. Loan principal movements are not treated as income or expense.</p>
 
 <section class="dashboard-card mb-4">
     <h3 class="h5 fw-bold">Record operating expense</h3>

@@ -92,7 +92,7 @@
 // v30->v31: moved the price status below the product name as the quieter
 // option 3 card placement.
 // v40->v41: precache persistent three-language UI support for existing PWAs.
-const CACHE_NAME = 'gtm-catalog-v46';
+const CACHE_NAME = 'gtm-catalog-v47';
 const PRIVATE_DATA_CACHE = 'gtm-private-data-v1';
 const PRODUCT_PAGES_CACHE = 'gtm-product-pages-v2';
 const PRODUCT_IMAGES_CACHE = 'gtm-product-images-v2';
