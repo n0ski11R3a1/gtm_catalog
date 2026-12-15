@@ -31,11 +31,11 @@
                 <div class="mb-3">
                     <label class="form-label fw-semibold">Excel File</label>
                     <input type="file" name="excel" accept=".xlsx" class="form-control" required id="excelInput">
-                    <div class="form-text">Select a .xlsx file with the <strong>Product Catalog</strong> sheet.</div>
+                    <div class="form-text">Supported formats: Product Catalog workbooks and the Stock sheet from a GTM stock-price export.</div>
                 </div>
 
                 <div class="alert alert-light border mb-3 small">
-                    <strong>Required columns (exact names):</strong>
+                    <strong>Product Catalog sheet columns (exact names):</strong>
                     <ul class="mb-0 mt-2 ps-3 columns-2">
                         <li>Product ID</li>
                         <li>Product Name</li>
@@ -58,6 +58,12 @@
                             <li>Upload replaces the entire catalog</li>
                         </ul>
                     </div>
+                </div>
+
+                <div class="alert alert-info border mb-3 small">
+                    <strong>GTM Stock sheet format:</strong>
+                    <span>SKU, ပစ္စည်း, အမျိုးအစား, ယူနစ်, Supplier, Stock, လက်လီ (Retail), and လက်ကား (Wholesale). An extra index column is ignored.</span>
+                    <p class="mb-0 mt-2">Stock quantities reconcile the Main warehouse through logged adjustments. For linked pack products, include the base SKU; pack quantities are derived from it. Existing UPC, Base Price, and B2C values are preserved; new products default those fields to 0.</p>
                 </div>
 
                 <div class="d-flex gap-2">
@@ -86,16 +92,12 @@
 
                 {% if upload_result.reused_warnings %}
                 <div class="alert alert-warning small">
-                    <strong>Product ID Reuse Detected:</strong>
+                    <strong>Import warnings:</strong>
                     <ul class="mb-0 mt-2 ps-3">
                         {% for warning in upload_result.reused_warnings %}
                         <li>{{ warning }}</li>
                         {% endfor %}
                     </ul>
-                    <div class="mt-2 text-muted small">
-                        These Product IDs were previously assigned to different (now discontinued) products.
-                        Their history (notifications, price changes) will now display under the new products.
-                    </div>
                 </div>
                 {% endif %}
             </div>
@@ -126,8 +128,9 @@
             </div>
             <hr>
             <ul class="list-unstyled small text-muted mb-0">
-                <li class="mb-2"><i class="bi bi-check-circle text-success me-2"></i>Use <strong>Product Catalog</strong> sheet name</li>
-                <li class="mb-2"><i class="bi bi-check-circle text-success me-2"></i>Keep column headers exactly as shown</li>
+                <li class="mb-2"><i class="bi bi-check-circle text-success me-2"></i>Use the standard <strong>Product Catalog</strong> or supported <strong>Stock</strong> sheet</li>
+                <li class="mb-2"><i class="bi bi-check-circle text-success me-2"></i>Stock quantities update the Main warehouse with an audit trail</li>
+                <li class="mb-2"><i class="bi bi-check-circle text-success me-2"></i>Include base SKUs when importing linked pack products</li>
                 <li class="mb-2"><i class="bi bi-check-circle text-success me-2"></i>Product IDs auto-trim spaces & normalize case</li>
                 <li class="mb-2"><i class="bi bi-check-circle text-success me-2"></i>Use "In Stock" or "Out Of Stock" for Status</li>
                 <li class="mb-2"><i class="bi bi-check-circle text-success me-2"></i>Upload replaces entire catalog (not incremental)</li>

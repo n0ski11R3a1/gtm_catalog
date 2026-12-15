@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+
+{% block title %}Catalog updates{% endblock %}
+
+{% block content %}
+<main class="catalog-updates-page" id="catalogUpdatesPage">
+    <a class="updates-back-link" href="{{ url_for('home') }}">
+        <i class="bi bi-arrow-left"></i>
+        Back to catalog
+    </a>
+
+    <header class="updates-page-header">
+        <span class="updates-page-kicker">GTM CATALOG</span>
+        <h1>Catalog updates</h1>
+        <p>Recent changes to products, prices, and stock for your team.</p>
+    </header>
+
+    <section class="updates-panel" aria-labelledby="updatesSummaryTitle">
+        <div class="updates-panel-heading">
+            <div>
+                <span>Quick summary</span>
+                <h2 id="updatesSummaryTitle">Recent changes</h2>
+            </div>
+        </div>
+        <div id="activitySummary" class="activity-summary" aria-live="polite">
+            <p class="updates-loading" id="updatesLoading">Loading catalog updates...</p>
+        </div>
+        <div id="activitySummaryEmpty" class="updates-empty" style="display:none;">
+            No recent changes.
+        </div>
+        <button type="button" id="summarySeeMoreBtn" class="btn-hard-refresh" style="display:none;">
+            Load More
+        </button>
+    </section>
+
+    <section class="updates-panel" aria-labelledby="updatesActivityTitle">
+        <div class="updates-panel-heading">
+            <div>
+                <span>Full feed</span>
+                <h2 id="updatesActivityTitle">Recent Activity</h2>
+            </div>
+        </div>
+        <div id="activityLoadError" class="alert alert-warning" role="status" hidden>
+            Couldn't load catalog updates. Please retry.
+        </div>
+        <div id="activityList" aria-live="polite"></div>
+        <div id="activityEmpty" class="updates-empty" style="display:none;">
+            No recent activity yet.
+        </div>
+        <button type="button" id="activitySeeMoreBtn" class="btn-hard-refresh" style="display:none;">
+            See More
+        </button>
+    </section>
+
+    <details class="updates-device-settings">
+        <summary><i class="bi bi-gear"></i> Device and app settings</summary>
+        <div class="updates-device-content">
+            <div class="status-info-row">
+                <span class="status-label">App Version</span>
+                <span id="statusVersion" class="status-value">—</span>
+            </div>
+            <div class="status-info-row">
+                <span class="status-label">Last Offline Sync</span>
+                <span id="statusLastSync" class="status-value">—</span>
+            </div>
+            <div class="status-info-row">
+                <label class="status-label" for="pushToggle">Notify Me on This Device</label>
+                <div class="form-check form-switch mb-0">
+                    <input class="form-check-input" type="checkbox" id="pushToggle" role="switch">
+                </div>
+            </div>
+            <button type="button" id="hardRefreshBtn" class="btn-hard-refresh">
+                <i class="bi bi-arrow-clockwise"></i>
+                Force Refresh
+            </button>
+        </div>
+    </details>
+</main>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/status.js', v='2') }}"></script>
+{% endblock %}

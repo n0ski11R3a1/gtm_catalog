@@ -23,4 +23,7 @@
         <span class="tab-label">Workspace</span>
     </a>
     {% endif %}
+
+    {% from "_public_settings_menu.html" import render_public_settings_menu with context %}
+    {{ render_public_settings_menu("glass-settings-menu", "tab-item glass-settings-trigger") }}
 </nav>

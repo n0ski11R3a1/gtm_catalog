@@ -53,6 +53,21 @@ def _create_order_and_assign(product_pk):
     return rep["id"], order_id
 
 
+def _set_order_outlet_pin(order_id, latitude, longitude):
+    conn = db.get_db_connection()
+    try:
+        outlet_id = conn.execute(
+            "SELECT outlet_id FROM orders WHERE id = ?", (order_id,)
+        ).fetchone()["outlet_id"]
+        conn.execute(
+            "UPDATE outlets SET lat = ?, lng = ? WHERE id = ?",
+            (latitude, longitude, outlet_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def test_admin_delivery_assignment_requires_mobile_rep_and_admin(delivery_client):
     client, product_pk = delivery_client
     _rep_id, order_id = _create_order_and_assign(product_pk)
@@ -64,6 +79,7 @@ def test_admin_delivery_assignment_requires_mobile_rep_and_admin(delivery_client
     assert page.status_code == 200
     assert b"Delivery Outlet" in page.data
     assert b"Delivery Rep" in page.data
+    assert b"GPS review" in page.data
     assert client.get(f"/admin/orders/{order_id}").status_code == 200
     invoice = client.get(f"/admin/orders/{order_id}/invoice")
     assert invoice.status_code == 200
@@ -204,6 +220,201 @@ def test_delivery_stock_failure_rolls_back_order_and_attempt(delivery_client):
         ).fetchone()["count"] == 0
     finally:
         conn.close()
+
+
+def test_delivery_gps_mismatch_review_and_threshold_settings(delivery_client):
+    client, product_pk = delivery_client
+    rep_id, order_id = _create_order_and_assign(product_pk)
+    _set_order_outlet_pin(order_id, 16.8, 96.2)
+    db.record_stock_movement(product_pk, 2, "receipt", reference="GPS review stock")
+    auth = _login(client)
+    attempt_id = str(uuid.uuid4())
+    response = client.post(
+        "/api/mobile/deliveries/sync",
+        headers=auth,
+        json={"attempts": [{
+            "client_attempt_id": attempt_id,
+            "order_id": order_id,
+            "result": "delivered",
+            "visit_location": {
+                "latitude": 16.81,
+                "longitude": 96.2,
+                "accuracy": 8,
+            },
+        }]},
+    )
+    result = response.get_json()["results"][0]
+
+    assert result["ok"] is True
+    mismatches = db.get_delivery_gps_mismatches()
+    assert len(mismatches) == 1
+    mismatch = mismatches[0]
+    assert mismatch["order_id"] == order_id
+    assert mismatch["threshold_m"] == 200
+    assert mismatch["distance_m"] > 1000
+    assert mismatch["sale_lat"] == 16.8
+    assert mismatch["delivery_lat"] == 16.81
+    assert client.get("/admin/deliveries/gps-review").status_code == 302
+
+    with client.session_transaction() as session:
+        session["admin"] = True
+    page = client.get("/admin/deliveries/gps-review")
+    assert b"Delivery GPS review" in page.data
+    assert b"Order/outlet pin" in page.data
+    filtered_page = client.get(f"/admin/deliveries/gps-review?rep_id={rep_id}")
+    assert f"Order #{order_id}".encode() in filtered_page.data
+    reviewed = client.post(
+        f"/admin/deliveries/gps-review/{mismatch['attempt_id']}/review",
+        follow_redirects=True,
+    )
+    assert reviewed.status_code == 200
+    assert b"Reviewed" in reviewed.data
+    assert db.get_delivery_gps_mismatches() == []
+    assert db.get_delivery_gps_mismatches(include_reviewed=True)[0]["reviewed_at"]
+
+    saved_threshold = client.post(
+        "/admin/deliveries/gps-settings",
+        data={"mismatch_threshold_m": "2000"},
+    )
+    assert saved_threshold.status_code == 302
+    assert db.get_delivery_gps_settings()["mismatch_threshold_m"] == 2000
+    assert db.get_delivery_gps_mismatches(include_reviewed=True) == []
+
+    invalid_threshold = client.post(
+        "/admin/deliveries/gps-settings",
+        data={"mismatch_threshold_m": "10"},
+    )
+    assert invalid_threshold.status_code == 302
+    assert db.get_delivery_gps_settings()["mismatch_threshold_m"] == 2000
+    lower_bound = client.post(
+        "/admin/deliveries/gps-settings",
+        data={"mismatch_threshold_m": "20"},
+    )
+    assert lower_bound.status_code == 302
+    assert db.get_delivery_gps_settings()["mismatch_threshold_m"] == 20
+
+
+def test_delivery_gps_prefers_order_visit_pin_over_stale_outlet_pin(delivery_client):
+    client, product_pk = delivery_client
+    _rep_id, order_id = _create_order_and_assign(product_pk)
+    _set_order_outlet_pin(order_id, 16.8, 96.2)
+    db.record_stock_movement(product_pk, 2, "receipt", reference="GPS review stock")
+    conn = db.get_db_connection()
+    try:
+        conn.execute(
+            """
+            UPDATE outlet_visits
+            SET latitude = 16.81, longitude = 96.2, accuracy = 8
+            WHERE order_id = ?
+            """,
+            (order_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    response = client.post(
+        "/api/mobile/deliveries/sync",
+        headers=_login(client),
+        json={"attempts": [{
+            "client_attempt_id": str(uuid.uuid4()),
+            "order_id": order_id,
+            "result": "delivered",
+            "visit_location": {
+                "latitude": 16.81,
+                "longitude": 96.2,
+                "accuracy": 8,
+            },
+        }]},
+    )
+
+    assert response.get_json()["results"][0]["ok"] is True
+    assert db.get_delivery_gps_mismatches() == []
+
+
+def test_delivery_gps_accuracy_is_subtracted_before_alerting(delivery_client):
+    client, product_pk = delivery_client
+    _rep_id, order_id = _create_order_and_assign(product_pk)
+    _set_order_outlet_pin(order_id, 16.8, 96.2)
+    db.record_stock_movement(product_pk, 2, "receipt", reference="GPS review stock")
+    conn = db.get_db_connection()
+    try:
+        conn.execute(
+            """
+            UPDATE outlet_visits SET latitude = 16.8, longitude = 96.2, accuracy = 15
+            WHERE order_id = ?
+            """,
+            (order_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    response = client.post(
+        "/api/mobile/deliveries/sync",
+        headers=_login(client),
+        json={"attempts": [{
+            "client_attempt_id": str(uuid.uuid4()),
+            "order_id": order_id,
+            "result": "delivered",
+            "visit_location": {
+                "latitude": 16.802,
+                "longitude": 96.2,
+                "accuracy": 15,
+            },
+        }]},
+    )
+
+    assert response.get_json()["results"][0]["ok"] is True
+    assert db.get_delivery_gps_mismatches() == []
+
+
+def test_notifications_include_order_changes_and_open_delivery_gps_reviews(
+    delivery_client,
+):
+    client, product_pk = delivery_client
+    _rep_id, order_id = _create_order_and_assign(product_pk)
+    _set_order_outlet_pin(order_id, 16.8, 96.2)
+    db.record_stock_movement(product_pk, 2, "receipt", reference="Notification test")
+    response = client.post(
+        "/api/mobile/deliveries/sync",
+        headers=_login(client),
+        json={"attempts": [{
+            "client_attempt_id": str(uuid.uuid4()),
+            "order_id": order_id,
+            "result": "delivered",
+            "visit_location": {
+                "latitude": 16.81,
+                "longitude": 96.2,
+                "accuracy": 8,
+            },
+        }]},
+    )
+    assert response.get_json()["results"][0]["ok"] is True
+    conn = db.get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO order_edit_log (order_id, actor, before_json, after_json)
+            VALUES (?, ?, ?, ?)
+            """,
+            (order_id, "Notification test", '{"invoice_discount":0,"items":[]}',
+             '{"invoice_discount":5,"items":[]}'),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    with client.session_transaction() as session:
+        session["admin"] = True
+
+    before_opening_center = client.get("/admin")
+    assert b"1 unread order changes" in before_opening_center.data
+    page = client.get("/admin/notifications")
+
+    assert page.status_code == 200
+    assert b"Delivery GPS review" in page.data
+    assert b"Recent order changes" in page.data
+    assert f"Order #{order_id}".encode() in page.data
+    assert b"Invoice discount updated" in page.data
+    assert b"1 unread order changes" not in client.get("/admin").data
 
 
 def test_pack_delivery_consumes_shared_base_units(delivery_client):

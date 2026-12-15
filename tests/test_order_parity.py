@@ -222,6 +222,9 @@ def test_receivables_page_records_collection_only_for_fulfilled_invoices(order_c
     assert page.status_code == 200
     assert b"Collection Outlet" in page.data
     assert b"Record collection" in page.data
+    assert b"Follow up" in page.data
+    assert b"Payment promise date" in page.data
+    assert b"Log contact" in page.data
     assert b"Pending Outlet" not in page.data
 
     response = client.post(
@@ -240,6 +243,44 @@ def test_receivables_page_records_collection_only_for_fulfilled_invoices(order_c
     assert saved["payments"][0]["method"] == "bank"
     assert saved["payments"][0]["reference"] == "BANK-REC-1"
 
+    due_date = (date.today() + timedelta(days=14)).isoformat()
+    due_response = client.post(
+        f"/admin/receivables/{fulfilled_id}/due-date",
+        data={"due_date": due_date},
+    )
+    promise_response = client.post(
+        f"/admin/receivables/{fulfilled_id}/promises",
+        data={
+            "promised_on": (date.today() + timedelta(days=5)).isoformat(),
+            "amount": "30",
+            "note": "Will pay next week",
+        },
+    )
+    reminder_response = client.post(
+        f"/admin/receivables/{fulfilled_id}/reminders",
+        data={
+            "reminded_on": date.today().isoformat(),
+            "method": "phone",
+            "note": "Called outlet",
+        },
+    )
+    assert due_response.status_code == 302
+    assert promise_response.status_code == 302
+    assert reminder_response.status_code == 302
+    follow_up = next(
+        row for row in db.get_receivables_report()["orders"]
+        if row["id"] == fulfilled_id
+    )
+    assert follow_up["due_date"] == due_date
+    assert follow_up["latest_promise_amount"] == 30
+    assert follow_up["last_reminder_method"] == "phone"
+    assert b"Payment due date" in client.get(
+        f"/admin/orders/{fulfilled_id}"
+    ).data
+    assert b"Payment due date" in client.get(
+        f"/admin/orders/{fulfilled_id}/invoice"
+    ).data
+
     client.post(
         f"/admin/receivables/{pending_id}/payments",
         data={
@@ -250,3 +291,67 @@ def test_receivables_page_records_collection_only_for_fulfilled_invoices(order_c
     )
     pending, _items = db.get_order(pending_id)
     assert pending["paid_amount"] == 0
+
+
+def test_receivable_due_dates_payment_promises_and_reminders(order_client):
+    _client, product_pk = order_client
+    order_id, _retail, _wholesale = db.create_order(
+        "T-1 (Test Rep)",
+        [{"product_pk": product_pk, "quantity": 1}],
+        outlet_name="Follow-up Outlet",
+    )
+    db.update_order_status(order_id, "Fulfilled")
+    today = date.today()
+    due_date = (today - timedelta(days=40)).isoformat()
+    promise_date = (today + timedelta(days=5)).isoformat()
+    db.set_receivable_due_date(order_id, due_date)
+    db.add_order_payment_promise(
+        order_id, promise_date, 35, "Will pay after delivery", actor="finance"
+    )
+    db.add_order_collection_reminder(
+        order_id, today.isoformat(), "phone", "Called outlet", actor="finance"
+    )
+
+    report = db.get_receivables_report(today)
+    order = next(row for row in report["orders"] if row["id"] == order_id)
+    assert order["due_date"] == due_date
+    assert order["due_status"] == "overdue"
+    assert order["days_until_due"] == -40
+    assert order["aging_days"] == 40
+    assert order["latest_promise_on"] == promise_date
+    assert order["latest_promise_amount"] == 35
+    assert order["latest_promise_note"] == "Will pay after delivery"
+    assert order["last_reminder_on"] == today.isoformat()
+    assert order["last_reminder_method"] == "phone"
+    assert report["summary"]["aging"]["31-60"]["count"] == 1
+    with pytest.raises(ValueError, match="follow-up history"):
+        db.delete_order(order_id)
+
+    due_soon_date = (today + timedelta(days=3)).isoformat()
+    db.set_receivable_due_date(order_id, due_soon_date)
+    updated = next(
+        row for row in db.get_receivables_report(today)["orders"]
+        if row["id"] == order_id
+    )
+    assert updated["due_status"] == "due_soon"
+    assert updated["aging_days"] == 0
+
+
+def test_receivable_follow_up_rejects_invalid_and_excessive_values(order_client):
+    _client, product_pk = order_client
+    order_id, _retail, _wholesale = db.create_order(
+        "T-1 (Test Rep)",
+        [{"product_pk": product_pk, "quantity": 1}],
+    )
+    db.update_order_status(order_id, "Fulfilled")
+
+    with pytest.raises(ValueError, match="Due date"):
+        db.set_receivable_due_date(order_id, "not-a-date")
+    with pytest.raises(ValueError, match="Promise date"):
+        db.add_order_payment_promise(order_id, "not-a-date", 10)
+    with pytest.raises(ValueError, match="exceeds the outstanding balance"):
+        db.add_order_payment_promise(order_id, date.today().isoformat(), 101)
+    with pytest.raises(ValueError, match="reminder method"):
+        db.add_order_collection_reminder(
+            order_id, date.today().isoformat(), "carrier pigeon"
+        )

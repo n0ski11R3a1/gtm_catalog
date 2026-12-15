@@ -43,7 +43,8 @@ def test_language_selector_renders_on_public_and_admin_surfaces():
 
     public_page = client.get("/login")
     assert public_page.status_code == 200
-    assert b'class="public-language-control"' in public_page.data
+    assert b'<details class="public-settings-menu">' in public_page.data
+    assert b'class="public-settings-panel"' in public_page.data
     assert b'value="en" selected' in public_page.data
     assert b'value="my"' in public_page.data
     assert b'value="zh"' in public_page.data
@@ -52,5 +53,19 @@ def test_language_selector_renders_on_public_and_admin_surfaces():
         session["admin"] = True
     admin_page = client.get("/admin")
     assert admin_page.status_code == 200
+    assert b'<details class="admin-settings-menu">' in admin_page.data
     assert b'class="ui-language-control"' in admin_page.data
     assert b'id="uiLanguage"' in admin_page.data
+
+
+def test_catalog_settings_menu_is_in_bottom_navigation():
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["admin"] = True
+        session["admin_username"] = "catalog.owner"
+
+    page = client.get("/")
+
+    assert page.status_code == 200
+    assert b'class="public-settings-menu glass-settings-menu"' in page.data
+    assert b'class="public-settings-control"' not in page.data

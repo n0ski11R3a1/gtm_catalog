@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Notifications{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Notifications</h2>
+        <p class="text-muted mb-0">Actionable alerts and recent order changes available to your account.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ staff_landing_url }}"><i class="bi bi-speedometer2"></i> Workspace</a>
+</div>
+
+<section class="dashboard-card mb-4">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <h3 class="h5 fw-bold mb-0">Needs attention</h3>
+        <span class="text-muted small">{{ alerts|length }} open</span>
+    </div>
+    {% if alerts %}
+    <div class="list-group list-group-flush">
+        {% for alert in alerts %}
+        <a class="list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-3 px-0"
+           href="{{ alert.href }}">
+            <span><strong class="d-block">{{ alert.title }}</strong><span class="text-muted">{{ alert.text }}</span></span>
+            <i class="bi bi-arrow-right-short fs-4" aria-hidden="true"></i>
+        </a>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-center text-muted py-3 mb-0">There are no open alerts for the sections you can access.</p>
+    {% endif %}
+</section>
+
+{% if show_order_edits %}
+<section class="dashboard-card">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <h3 class="h5 fw-bold mb-0">Recent order changes</h3>
+        <span class="text-muted small">{{ order_edits|length }} shown</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Time</th><th>Order / outlet</th><th>Changed by</th><th>Change</th></tr></thead>
+            <tbody>
+            {% for edit in order_edits %}
+            <tr>
+                <td class="text-nowrap">{{ edit.created_at|sqlitedatetime }}</td>
+                <td><a href="{{ url_for('admin_order_detail', order_id=edit.order_id) }}">Order #{{ edit.order_id }}</a><small class="d-block text-muted">{{ edit.outlet_name or 'Outlet not set' }}</small></td>
+                <td>{{ edit.actor or 'Staff' }}{% if edit.rep_name %}<small class="d-block text-muted">{{ edit.rep_name }}</small>{% endif %}</td>
+                <td>{{ edit.summary }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="4" class="text-center text-muted py-4">No order changes have been recorded.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endif %}
+{% endblock %}

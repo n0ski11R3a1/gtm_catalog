@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from werkzeug.security import generate_password_hash
@@ -31,6 +31,9 @@ def test_catalog_and_price_api_require_staff_login(staff_auth_client):
     home = anonymous.get("/")
     assert home.status_code == 302
     assert home.headers["Location"].startswith("/login?")
+    updates = anonymous.get("/updates")
+    assert updates.status_code == 302
+    assert updates.headers["Location"].startswith("/login?")
     assert anonymous.get("/api/prices").status_code == 401
     assert anonymous.get("/api/price-history").status_code == 401
     assert anonymous.get("/static/product-images/GTM-9999.jpg").status_code == 401
@@ -47,15 +50,26 @@ def test_staff_role_controls_catalog_and_admin_access(staff_auth_client):
     assert response.status_code == 200
     assert b"Sales User" in response.data
     assert client.get("/").status_code == 200
+    updates = client.get("/updates")
+    assert updates.status_code == 200
+    assert b"Catalog updates" in updates.data
+    assert b'id="activitySummary"' in updates.data
+    assert b'id="activityList"' in updates.data
+    assert b'href="/updates"' in client.get("/").data
     prices = client.get("/api/prices")
     assert prices.status_code == 200
     assert prices.headers["Cache-Control"] == "private, no-store"
     assert client.get("/admin").status_code == 200
+    notifications = client.get("/admin/notifications")
+    assert notifications.status_code == 200
+    assert b"Notifications" in notifications.data
+    assert b"Database backup" not in notifications.data
     assert client.get("/admin/products").status_code == 403
     assert client.get("/admin/money").status_code == 403
     assert client.get("/admin/receivables").status_code == 403
     assert client.get("/admin/expiry").status_code == 403
     assert client.get("/admin/departments").status_code == 403
+    assert client.post("/admin/receivables/1/due-date", data={"due_date": ""}).status_code == 403
     assert b'href="/admin/products"' not in response.data
 
 
@@ -158,6 +172,26 @@ def test_finance_permission_can_manage_receivables_without_order_access(
     )
     assert response.status_code == 302
     assert db.get_order(order_id)[0]["balance_due"] == 75
+    assert client.post(
+        f"/admin/receivables/{order_id}/due-date",
+        data={"due_date": (date.today() + timedelta(days=14)).isoformat()},
+    ).status_code == 302
+    assert client.post(
+        f"/admin/receivables/{order_id}/promises",
+        data={
+            "promised_on": (date.today() + timedelta(days=7)).isoformat(),
+            "amount": "40",
+            "note": "Will pay on Friday",
+        },
+    ).status_code == 302
+    assert client.post(
+        f"/admin/receivables/{order_id}/reminders",
+        data={"reminded_on": date.today().isoformat(), "method": "email"},
+    ).status_code == 302
+    follow_up = db.get_receivables_report()["orders"][0]
+    assert follow_up["due_date"] == (date.today() + timedelta(days=14)).isoformat()
+    assert follow_up["latest_promise_amount"] == 40
+    assert follow_up["last_reminder_method"] == "email"
 
 
 def test_login_rejects_external_next_url(staff_auth_client):

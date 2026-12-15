@@ -745,6 +745,7 @@ async function syncOfflineOrders() {
         let syncedVisits = 0;
         let syncedDeliveries = 0;
         let syncedHandovers = 0;
+        let ignoredOfficeVisits = 0;
         for (let offset = 0; offset < pendingOrders.length; offset += 50) {
             const batch = pendingOrders.slice(offset, offset + 50);
             const response = await fetch('/api/mobile/sync', {
@@ -765,6 +766,7 @@ async function syncOfflineOrders() {
                 const result = resultsById.get(order.client_order_id);
                 if (result && result.ok) {
                     syncedOrders += 1;
+                    if (result.visit_ignored_near_office) ignoredOfficeVisits += 1;
                 } else {
                     remainingOrders.push({
                         ...order,
@@ -794,6 +796,7 @@ async function syncOfflineOrders() {
                 const result = resultsById.get(visit.client_visit_id);
                 if (result && result.ok) {
                     syncedVisits += 1;
+                    if (result.ignored_near_office) ignoredOfficeVisits += 1;
                 } else {
                     remainingVisits.push({
                         ...visit,
@@ -869,9 +872,12 @@ async function syncOfflineOrders() {
             + remainingDeliveries.length + remainingHandovers.length;
         const syncedCount = syncedOrders + syncedVisits + syncedDeliveries + syncedHandovers;
         const remainingSummary = remainingCount ? ` ${remainingCount} remain queued.` : '';
+        const officeVisitSummary = ignoredOfficeVisits
+            ? ` ${ignoredOfficeVisits} visit record(s) were omitted because the location was within 20 m of the office pin.`
+            : '';
         showOfflineMessage(
             syncedCount
-                ? `${syncedOrders} order(s), ${syncedVisits} visit(s), ${syncedDeliveries} delivery outcome(s), and ${syncedHandovers} cash handover(s) synced.${remainingSummary}`
+                ? `${syncedOrders} order(s), ${syncedVisits} visit(s), ${syncedDeliveries} delivery outcome(s), and ${syncedHandovers} cash handover(s) synced.${officeVisitSummary}${remainingSummary}`
                 : 'No records synced. Failed records remain queued for retry.',
             syncedCount === 0
         );

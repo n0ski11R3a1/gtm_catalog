@@ -46,12 +46,21 @@ Browser / installed PWA
 - **Outlets (`/admin/outlets`)**: admin-managed outlet profiles, areas,
   shop type, aliases, linked order history, and field visit history.
   Offline capture can match aliases and requires an explicit choice when
-  a name maps to multiple outlets.
+  a name maps to multiple outlets. The directory flags exact normalized
+  name/alias collisions and opted-in GPS pins within the configurable
+  proximity radius for manual
+  review. Suggestions can be dismissed/restored; a selected source can be
+  merged into a canonical outlet while preserving order, visit, alias, and
+  source profile history. Staff can reset an outlet's learned map pin
+  without deleting visit GPS history. Outlet settings also retain an optional
+  office pin; visits captured within 20 meters of it are not logged or used
+  to learn an outlet pin.
 - **Sales report (`/admin/sales-report`)**: date- and rep-filtered order
   totals, status counts, per-product quantities, daily activity, field
   visits by rep/type, distinct outlets visited, and order-linked visits.
 - **Admin (`/admin/...`)**: permission-gated catalog, inventory, order,
-  finance, staff-account, and role/permission management.
+  finance, delivery GPS discrepancy review, staff-account, and
+  role/permission management.
 - **Updates & Status**: private catalog modal showing the activity feed,
   service-worker version, last offline sync, push subscription toggle,
   and a force-refresh action.
@@ -107,7 +116,7 @@ Browser / installed PWA
 
 | File | Responsibility |
 |---|---|
-| `app.py` | Flask initialization, staff authentication/permission enforcement, request validation, image route helpers, all page/API/admin routes, Excel upload/export, and Jinja filters. Calls `db.py` for SQLite access, `services.py` for reusable image operations, and `push.py` for notifications. |
+| `app.py` | Flask initialization, staff authentication/permission enforcement, request validation, image route helpers, all page/API/admin routes (including the catalog updates page), Excel upload/export, and Jinja filters. Calls `db.py` for SQLite access, `services.py` for reusable image operations, and `push.py` for notifications. |
 | `db.py` | SQLite schema creation/migrations and every database read/write. Returns product dictionaries in the legacy title-case format expected by templates and `/api/prices`. |
 | `cashbook.py` | Finance-permission Blueprint for money movements, opening balances, daily cash counts, denomination capture, dual verification, and finance audit events. |
 | `services.py` | Shared product-form validation and reusable image validation, WebP conversion, persistence, deletion, and thumbnail generation. |
@@ -128,8 +137,9 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 
 | Template | Used for |
 |---|---|
-| `base.html` | Shared document shell, PWA metadata, Bootstrap/font/CSS includes, flash messages, permission-filtered admin sidebar, shared catalog JavaScript, and service-worker registration. |
-| `index.html` | Public List/catalog view: category rail, search/sort/status filters, product cards, prices, price-change badges, copy action, per-card quantities, desktop order summary, tab bar, order modal, and Updates & Status modal. Loads order, precache, and status scripts. |
+| `base.html` | Shared document shell, PWA metadata, Bootstrap/font/CSS includes, flash messages, permission-filtered admin sidebar, collapsed settings menus for language selection, shared catalog JavaScript, and service-worker registration. |
+| `index.html` | Private List/catalog view: category rail, search/sort/status filters, product cards, prices, price-change badges, copy action, per-card quantities, desktop order summary, fixed navigation, responsive cart summary, back-to-top control, and link to catalog updates. Loads order, precache, and status scripts. |
+| `catalog_updates.html` | Permission-protected catalog activity page with grouped summary, full update feed, pagination, and device/app settings. |
 | `product_detail.html` | Public product detail card, optional image/placeholder, description, price/status, copy/order controls, shared tab bar and order modal. |
 | `product_not_found.html` | Friendly 404 page for a product URL that no longer resolves. |
 | `gallery.html` | Gallery Level 1: searchable category cards with image collages, product and OOS counts, shared tab bar/modal. |
@@ -146,15 +156,19 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `admin_images.html` | Image library table, image summary cards, search and has/missing-image filters. |
 | `product_form.html` | Add/edit product fields, categories, optional image upload, Product ID generation/reuse picker, edit-only price history chart/table, and client-side numeric/category UI. |
 | `product_image_form.html` | Focused per-product image replace/delete form. |
-| `admin_upload.html` | Excel import instructions, required columns, audit/export links, and import-result/reused-ID warnings. |
+| `admin_upload.html` | Excel import instructions for the standard Product Catalog and bilingual GTM Stock worksheet, warehouse stock reconciliation notes, audit/export links, and import warnings. |
 | `admin_upload_images.html` | ZIP image upload rules and per-file processing results. |
 | `admin_catalog_audit.html` | Duplicate Product ID checks for SQLite and an uploaded workbook, cleaned preview, and cleaned-workbook download. |
 | `admin_reps.html` | Managed sales-rep list with active status, mobile-account configured state, and edit/delete actions. |
 | `rep_form.html` | Add/edit sales rep code/name, active toggle, and optional mobile username/password. |
 | `admin_orders.html` | Order list, date filter, summary statistics, per-rep totals, view/delete actions, and mobile price-review flags. |
 | `admin_order_detail.html` | One order's rep/outlet/time/status, line snapshots/totals, mobile price-review metadata, and status update form. |
-| `admin_outlets.html` | Outlet directory, order-derived sales/visit summary, and new outlet form. |
-| `admin_outlet_detail.html` | Outlet profile editing, alias management, linked visit history, and recent orders. |
+| `admin_deliveries.html` | Delivery assignment board, per-line stock-aware assignment, cash-handover verification, and GPS review link/count. |
+| `admin_delivery_gps_review.html` | Configurable delivery GPS mismatch threshold, rep/date filters, sale/outlet-to-delivery distance review, map links, and review markers. |
+| `admin_notifications.html` | Permission-scoped operational alerts, recent order edits, and a per-staff unread-order-change count. |
+| `admin_outlets.html` | Outlet directory, order-derived sales/visit summary, new outlet form, duplicate review/dismiss/restore, and merge controls. |
+| `admin_outlet_detail.html` | Outlet profile editing, alias management, merged-source audit history, learned-pin reset, linked visits, and recent orders. |
+| `admin_outlet_location_settings.html` | Configurable duplicate-proximity radius and optional office reference coordinates. |
 | `admin_sales_report.html` | Date/rep-filtered submitted/fulfilled totals, performance by rep, product activity, and daily order totals. |
 | `admin_inventory.html` | Location-filtered product balances and movement ledger, manual receipt/issue, location creation, and atomic inter-location transfers. |
 | `admin_stock_counts.html` | Draft/approved physical-count history and location-specific count creation. |
@@ -167,7 +181,7 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `admin_cashbox.html` | Monthly cashbox summary and closure status. |
 | `admin_cashbox_day.html` | Daily movements, cash count/denominations, discrepancy reason and second-person verification. |
 | `admin_insights.html` | Monthly estimated margin/expenses, top-margin products, and outstanding delivered invoices. |
-| `admin_receivables.html` | Outlet-grouped fulfilled-invoice balances, age buckets, prior payments, and a collection form that records through the existing order-payment ledger. Aging is based on order date, not a due-date promise. |
+| `admin_receivables.html` | Outlet-grouped fulfilled-invoice balances, aging from the due date when set (otherwise order date), payment collection, due-date management, payment promises, and manually logged contact reminders. |
 | `admin_tax.html` | Configurable monthly sales-tax estimate; informational estimate only. |
 | `admin_market_prices.html` | Product-linked market/supplier buy or sell price notes with date, source, and author. |
 | `admin_backups.html` | Owner-only backup list, verified backup creation/download, and confirmed restore flows. |
@@ -197,12 +211,12 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `static/js/admin.js` | Excel upload box drag/drop, filename display/extension check, and submit spinner. It targets the upload-page form markup. |
 | `static/js/gallery.js` | Stored List/Gallery preference and root redirect; category filtering; category-page search/status filtering and shared catalog-state persistence; viewer slide building, navigation, history/back-button close, and swipe gesture. |
 | `static/js/precache.js` | After catalog load, fetches `/api/prices` and `/api/product-images`, then pre-caches missing product pages, image files, `/gallery`, and category pages into dedicated buckets with concurrency capped at five. Displays progress and records the last successful sync in localStorage. |
-| `static/js/status.js` | Service-worker version request over `MessageChannel`; unread bell dot and last-seen marker; activity list/summary rendering and cursor pagination; push subscribe/unsubscribe UI; last-sync display; cache-clearing force refresh. |
-| `static/sw.js` | PWA service worker, current static cache version `gtm-catalog-v42`, private catalog/API and separate product-page/image/gallery cache buckets, request routing/offline strategies, authenticated mobile API cache bypass, version messaging, and push notification display/deep links. |
+| `static/js/status.js` | Service-worker version request over `MessageChannel`; unread bell dot and last-seen marker; catalog updates summary/feed rendering and cursor pagination; push subscribe/unsubscribe UI; last-sync display; cache-clearing force refresh. |
+| `static/sw.js` | PWA service worker, current static cache version `gtm-catalog-v46`, private catalog/API and separate product-page/image/gallery cache buckets, request routing/offline strategies, authenticated mobile API cache bypass, version messaging, and push notification display/deep links. |
 | `static/manifest.json` | Installable PWA name, start URL/scope, display mode, theme/background, orientation, and icon references. |
 | `static/css/style.css` | Legacy/general styles for the earlier catalog design and shared components. |
 | `static/css/admin.css` | Legacy admin component/layout styles. |
-| `static/css/ui-reboot.css` | Current final design-system layer: shared tokens/base, public catalog, gallery/product details, dialogs/status panels, admin workspace, responsive breakpoints, and reduced-motion handling. Loaded after legacy styles to override them. |
+| `static/css/ui-reboot.css` | Current final design-system layer: shared tokens/base, public catalog and updates page, settings menus, gallery/product details, dialogs/status panels, admin workspace, responsive breakpoints, and reduced-motion handling. Loaded after legacy styles to override them. |
 | `static/icon-192.png`, `static/icon-512.png` | PWA/app and push-notification icons. |
 
 ### Runtime and local data
@@ -235,11 +249,15 @@ startup. SQLite access is centralized in `db.py`.
 | `activity_log` | Unified public notification/activity rows: product added/replaced, price changed, out of stock, back in stock. Has Product ID, generation, name, details, source, and timestamp. Current-feed queries join to the current product generation. |
 | `id_counter` | One-row, monotonically increasing `next_number` for auto-generated GTM IDs. |
 | `sales_reps` | Admin-managed rep `code`, `name`, and active flag. Mobile login adds nullable `mobile_username`, Werkzeug `mobile_password_hash`, and SHA-256 `mobile_token_hash`; API reads do not return password/token hashes. Active reps with mobile credentials can be assigned delivery work. |
-| `orders` | Order header: rep label, outlet name and optional `outlet_id`, status, retail/wholesale totals, timestamp, browser `idempotency_key`, mobile `rep_id`, `client_order_id`, `catalog_snapshot_id`, `price_mismatch`, `sync_received_at`, and optional `delivery_rep_id`. |
+| `orders` | Order header: rep label, outlet name and optional `outlet_id`, status, retail/wholesale totals, timestamp, optional payment `due_date`, browser `idempotency_key`, mobile `rep_id`, `client_order_id`, `catalog_snapshot_id`, `price_mismatch`, `sync_received_at`, and optional `delivery_rep_id`. |
 | `order_items` | Order line snapshots: order ID, product identity/name, unit retail/wholesale, quantity, line totals, and the internal `product_pk`/generation snapshot used to post delivery stock safely. Legacy lines are linked only when a generation-1 product identity is unambiguous. |
 | `order_payments` | Appendable customer payment records attached to an order, including amount, paid date, method, reference, note and staff actor; the cashbook derives customer-payment lines from these records. |
+| `order_payment_promises` | Collection promises attached to fulfilled invoices, with promised date/amount, note, and staff actor. |
+| `order_collection_reminders` | Manually logged collection contacts with date, channel, note, and staff actor; records activity but does not send SMS/email. |
 | `outlets` | Structured customer identity with name, area, note, shop type, optional credit limit/GPS fields, and timestamps. Historical free-text orders are linked on the first schema migration when identity is unambiguous. |
 | `outlet_aliases` | Alternate outlet spellings used for offline and online order matching. Collisions across outlets are allowed but never guessed automatically. |
+| `outlet_merge_log` | Source outlet profile snapshots and actor/time records for reviewed merges into a surviving outlet. |
+| `outlet_duplicate_decisions` | Reversible "mark as separate" decisions for outlet pairs, with staff actor/time. |
 | `outlet_visits` | Order-linked and standalone field visits, with rep identity, visit type/time, optional note and consented GPS coordinates/accuracy. Standalone mobile retries are unique by `(rep_id, client_visit_id)`. |
 | `catalog_snapshots` | Immutable JSON product-and-outlet payloads keyed by SHA-256 `snapshot_id`. Mobile orders resolve prices against the saved product payload, not client-supplied prices. Snapshots must be retained while offline devices may still have queued orders against them. |
 | `push_subscriptions` | One row per browser push endpoint, with endpoint and public subscription keys. Endpoint is unique and the keys are refreshed on conflict. |
@@ -253,11 +271,12 @@ startup. SQLite access is centralized in `db.py`.
 | `purchase_receipt_batches` / `stock_batch_balances` | Per-receipt expiry and pack-factor snapshots, plus remaining base-unit quantities by location. Issues consume earliest-expiring batches first; transfers preserve batch identity; supplier-return cancellation restores its recorded batch allocations. |
 | `money_entries`, `money_opening_balances`, `cashbox_days`, `cashbox_entries`, `finance_audit_log` | Money movements/openings, day cash reconciliation with denomination capture and dual verification, and finance audit records. |
 | `audit_review_state` | Owner-review markers keyed by source record; handling an item does not modify the source business event. |
-| `business_settings` | Key/value store for adjustable business assumptions such as tax-estimate rate. |
+| `business_settings` | Key/value settings for tax estimate rate, outlet duplicate radius, office coordinates, and delivery GPS mismatch threshold. |
 | `market_price_notes` | Product-linked observed buy/sell prices with market, date, source, note, author and timestamp. |
 | `purchase_requests` / `purchase_request_lines` | Demand/direct supplier requests and product snapshots. Purchase-order header/line links connect planned quantities to existing receiving and finance-check flows; request quantities never alter stock by themselves. |
 | `delivery_assignments` | Append-only assignment/reassignment history, including stock source location; only one assignment per order is active at a time. Orders are assigned to active reps with configured mobile credentials. |
 | `delivery_attempts` / `delivery_attempt_items` | Idempotent repeated delivered/failed field outcomes with rep, stock location, optional consented GPS, note, cash collected, and delivered product/quantity snapshots. Each successful attempt issues only its delivered quantities from the assigned location; the order stays assigned until complete, while a failed attempt cancels the undelivered balance without changing stock. |
+| `delivery_gps_reviews` | Staff actor/time for delivery GPS discrepancies reviewed against the current configured threshold. |
 | `delivery_handovers` / `delivery_handover_items` | Rep-declared cash handovers linked to the exact delivered cash collections, then verified with actual cash received, verifier, timestamp, and discrepancy preserved. Each collection can be included in only one handover. |
 
 ### Schema and history notes
@@ -478,7 +497,9 @@ are:
   workbook for duplicates/blanks, previews cleaned rows, or exports a
   cleaned workbook.
 - `upload_page()` / `upload()`: admin-only Excel import form and
-  processing; upload checks workbook sheet/headers/blank/duplicate IDs,
+  processing; upload accepts the standard Product Catalog or supported
+  bilingual Stock worksheet, checks headers/numbers/blank/duplicate IDs,
+  reconciles included stock quantities to Main warehouse with ledger entries,
   replaces the saved import file, imports via upsert, and pushes actual
   activity changes.
 - `cleannum(value)`: removes trailing `.0` from whole-number form
@@ -696,12 +717,18 @@ the module owns schema access and transactions.
 - `record_mobile_delivery_attempt(...)`: validates assignment, idempotency,
   remaining quantities, product generations, cash limits, and stock. Each
   attempt's stock movements and order status update commit atomically.
+- `create_mobile_order(...)` / `create_mobile_visit(...)`: skip visit logging
+  and outlet-pin learning within 20 m of a configured office pin; outlet pins
+  are learned only from GPS fixes with accuracy of 60 m or better.
 - `create_mobile_delivery_handover(...)`: validates ownership and exact
   unhanded delivery attempts, then records an idempotent cash-handover
   batch.
 - `get_delivery_handovers(...)` / `verify_delivery_handover(...)`: provide
   admin review, one-time verification, received cash, and discrepancy
   history.
+- `get_delivery_gps_mismatches(...)`: compares delivery GPS against the
+  order visit pin or learned outlet pin using the configured distance limit;
+  review markers retain the staff actor and timestamp.
 - `delete_rep(...)`: refuses to remove reps referenced by delivery
   assignments, attempts, or handovers; deactivate those accounts instead.
 
@@ -792,11 +819,19 @@ their documented bearer-token authentication.
 | GET | `/admin/deliveries` | Admin | Assign open orders to mobile-enabled reps and review same-day cash handovers. |
 | POST | `/admin/deliveries/<int:order_id>/assign` | Admin | Assign or reassign a new order to an active rep with mobile credentials and a stock source location. |
 | POST | `/admin/deliveries/handovers/<int:handover_id>/verify` | Admin | Record actual cash received and verify a pending rep handover; discrepancy remains recorded. |
+| GET | `/admin/deliveries/gps-review` | Deliveries permission | Compare successful delivery GPS with order-visit GPS, falling back to the outlet pin; subtract both accuracy estimates and list threshold-exceeding attempts. Accepts optional `rep_id`, `from`, and `to` filters. |
+| GET | `/admin/notifications` | Authenticated staff | Show alerts only for permitted domains and recent order edits only to staff with order access. |
+| POST | `/admin/deliveries/gps-settings` | Deliveries permission | Set GPS mismatch threshold from 20–10,000 meters (default 200). |
+| POST | `/admin/deliveries/gps-review/<int:attempt_id>/review` | Deliveries permission | Mark a current threshold-exceeding discrepancy as reviewed. |
 | GET/POST | `/admin/outlets` | Admin | Outlet directory and profile creation. |
 | GET | `/admin/outlets/<int:outlet_id>` | Admin | Outlet profile, aliases, linked visits, and recent orders. |
 | POST | `/admin/outlets/<int:outlet_id>/edit` | Admin | Update outlet name, area, type, note, and optional credit limit. |
 | POST | `/admin/outlets/<int:outlet_id>/aliases` | Admin | Add an alternate outlet spelling. |
 | POST | `/admin/outlets/<int:outlet_id>/aliases/<int:alias_id>/delete` | Admin | Remove an outlet alias. |
+| POST | `/admin/outlets/merge` | Outlets permission | Merge an explicitly selected source into a primary outlet; moves orders/visits and rejects collisions with third-party aliases. |
+| POST | `/admin/outlets/duplicates/dismiss`, `/admin/outlets/duplicates/restore` | Outlets permission | Hide a reviewed outlet pair as distinct or restore its duplicate suggestion. |
+| POST | `/admin/outlets/<int:outlet_id>/location/reset` | Outlets permission | Clear the learned outlet pin while retaining historical visit GPS. |
+| GET/POST | `/admin/outlets/location-settings` | Outlets permission | Configure duplicate-proximity radius (0 disables GPS matches) and the optional office reference pin, which can be filled from the browser's current location. |
 | GET | `/admin/sales-report` | Sales-report permission | Sales totals and performance by rep/product plus field visit totals/by rep/type/day; accepts `from`, `to`, and `rep` query parameters. |
 | GET | `/admin/inventory` | Inventory permission | Location-specific balances and ledger; accepts `location_id` and optional `product_id` filters. |
 | POST | `/admin/inventory/movement` | Inventory permission | Record a positive receipt or issue at the selected location; rejects invalid quantities and insufficient stock. |
@@ -838,6 +873,9 @@ their documented bearer-token authentication.
 | GET | `/admin/insights` | Finance permission | Monthly margin/expense estimates and outstanding delivered-invoice review. |
 | GET | `/admin/receivables` | Finance permission | Review all fulfilled invoices with balances, outlet totals, and invoice-age buckets. |
 | POST | `/admin/receivables/<int:order_id>/payments` | Finance permission | Record a capped partial/full collection only against a fulfilled invoice using the order-payment ledger. |
+| POST | `/admin/receivables/<int:order_id>/due-date` | Finance permission | Set or clear an open fulfilled invoice's payment due date. |
+| POST | `/admin/receivables/<int:order_id>/promises` | Finance permission | Log a dated payment promise up to the current outstanding balance. |
+| POST | `/admin/receivables/<int:order_id>/reminders` | Finance permission | Log a manual customer-contact attempt; no message is sent automatically. |
 | GET | `/admin/tax` | Finance permission | Estimate tax by day from fulfilled sales using the configured rate. |
 | POST | `/admin/tax/rate` | Finance permission | Set a 0–100% tax-estimate rate; it is not filing advice. |
 | GET/POST | `/admin/market-prices` | Product-management permission | View and record product-linked market/supplier price observations. |
@@ -982,7 +1020,7 @@ margin, outstanding-invoice review, tax estimates, market-price notes, and
 an English/Myanmar/Chinese interface language selector with local
 translations for common UI labels. Still not implemented from the
 prototype are branch/warehouse-specific stock, outlet-facing sign-in,
-general audit/handled notices, and a guided business-advisor interface.
+first-run setup, and a guided business-advisor interface.
 Expiry is tracked per received purchase batch, not remaining live stock;
 margin and tax numbers are estimates, not accounting/tax compliance.
 

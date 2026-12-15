@@ -1227,20 +1227,6 @@ background and the generic input styling above. */
     border: 2px solid var(--surface);
 }
 
-/* Collapsed state: scrolling down shrinks the bar slightly, like iOS's
-   own tab bar. Pure transform only - no max-width/padding animation, no
-   opacity fade on labels - so this runs on the compositor instead of
-   forcing a layout recalc on every frame, and the labels (Catalog/Cart/
-   Admin) stay readable at all times, just slightly more compact. Mobile
-   only (see JS + the >=768px override below). */
-.glass-tabbar.tabbar-collapsed {
-    transform: translateX(-50%) scale(.94);
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .glass-tabbar, .glass-tabbar.tabbar-collapsed { transition: none; }
-}
-
 @media (min-width: 768px) {
     .glass-tabbar {
         position: fixed;
@@ -1262,9 +1248,6 @@ background and the generic input styling above. */
         gap: 8px;
         font-size: 13px;
         padding: 8px 16px;
-    }
-    .glass-tabbar.tabbar-collapsed {
-        transform: translateX(-50%) scale(.98);
     }
 }
 

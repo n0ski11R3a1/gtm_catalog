@@ -18,9 +18,13 @@
                 <div class="col-12"><label class="form-label" for="outletNote">Distinguishing note</label><input id="outletNote" class="form-control" name="note" value="{{ outlet.note }}" maxlength="500"></div>
                 <div class="col-12"><button class="btn btn-primary" type="submit">Save outlet profile</button></div>
             </form>
-            {% if outlet.credit_limit is not none %}<p class="small text-muted mt-3 mb-0">Credit limit is recorded for future collection tracking; this project does not yet record customer payments.</p>{% endif %}
+            {% if outlet.credit_limit is not none %}<p class="small text-muted mt-3 mb-0">Credit limit is available to finance staff for receivables review; it is not enforced when an order is submitted.</p>{% endif %}
             {% if outlet.lat is not none and outlet.lng is not none %}
             <p class="small text-muted mt-3 mb-0">Location was recorded from an opted-in field visit. <a href="https://www.google.com/maps?q={{ outlet.lat }},{{ outlet.lng }}" target="_blank" rel="noopener noreferrer">Open map</a></p>
+            <form method="post" action="{{ url_for('admin_outlet_location_reset', outlet_id=outlet.id) }}" class="mt-2"
+                  data-confirm-message="Reset this outlet's learned map pin? Existing visit GPS history will be kept. A future opted-in visit can set a new pin.">
+                <button class="btn btn-sm btn-outline-secondary" type="submit">Reset map pin</button>
+            </form>
             {% else %}
             <p class="small text-muted mt-3 mb-0">No GPS location recorded. A rep may attach it to an order visit with explicit consent.</p>
             {% endif %}
@@ -45,6 +49,30 @@
         </div>
     </section>
 </div>
+
+{% if outlet.merged_sources %}
+<section class="dashboard-card mt-3">
+    <h3 class="h5 fw-bold">Merged outlet history</h3>
+    <ul class="mb-0">
+        {% for merge in outlet.merged_sources %}
+        <li class="mb-2">
+            <strong>{{ merge.source_name }}</strong>
+            <span class="text-muted">merged {{ merge.merged_at|sqlitedatetime }} by {{ merge.merged_by or 'Staff' }}</span>
+            <details class="mt-1">
+                <summary>Original profile</summary>
+                <small class="d-block text-muted">
+                    Area: {{ merge.source_profile.area or '—' }} ·
+                    Type: {{ merge.source_profile.shop_type or '—' }} ·
+                    Credit limit: {{ merge.source_profile.credit_limit if merge.source_profile.credit_limit is not none else '—' }}
+                    {% if merge.source_profile.note %}<br>Note: {{ merge.source_profile.note }}{% endif %}
+                    {% if merge.source_profile.aliases %}<br>Aliases: {{ merge.source_profile.aliases|join(', ') }}{% endif %}
+                </small>
+            </details>
+        </li>
+        {% endfor %}
+    </ul>
+</section>
+{% endif %}
 
 <section class="dashboard-card mt-3">
     <h3 class="h5 fw-bold">Visit history</h3>

@@ -137,6 +137,7 @@
         <section class="dashboard-card h-100">
             <h3 class="h6 fw-bold">Payments</h3>
             <p class="mb-2">Due: <strong>{{ "{:,.2f}".format(order.balance_due) }} Ks</strong> · Paid: {{ "{:,.2f}".format(order.paid_amount) }} Ks</p>
+            {% if order.due_date %}<p class="small text-muted">Payment due date: {{ order.due_date }}</p>{% endif %}
             {% if order.payments %}
             <div class="table-responsive">
                 <table class="table table-sm align-middle">

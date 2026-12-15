@@ -1,0 +1,25 @@
+{% macro render_public_settings_menu(menu_class="", trigger_class="public-settings-trigger") %}
+<details class="public-settings-menu{% if menu_class %} {{ menu_class }}{% endif %}">
+    <summary class="{{ trigger_class }}" aria-label="Settings" title="Settings">
+        <i class="bi bi-gear"></i>
+        <span class="tab-label">Settings</span>
+    </summary>
+    <div class="public-settings-panel">
+        {% if current_staff %}
+        <p class="public-settings-identity">Signed in as <strong>{{ current_staff.display_name }}</strong></p>
+        <div class="public-settings-links">
+            {% if staff_landing_url != url_for('home') %}
+            <a href="{{ staff_landing_url }}">Workspace</a>
+            {% endif %}
+            <a href="{{ url_for('logout') }}">Log out</a>
+        </div>
+        {% endif %}
+        <label for="uiLanguage">Language</label>
+        <select id="uiLanguage" data-language-selector aria-label="Language">
+            {% for code, label in ui_languages %}
+            <option value="{{ code }}" {% if ui_language == code %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+</details>
+{% endmacro %}

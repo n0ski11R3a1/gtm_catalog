@@ -111,16 +111,6 @@ function bindCatalogInteractions() {
         filterToggleBtn.addEventListener('click', toggleFilters);
     }
 
-    const statusPanelBtn = document.getElementById('statusPanelBtn');
-    if (statusPanelBtn) {
-        statusPanelBtn.addEventListener('click', openStatusPanel);
-    }
-
-    const hardRefreshBtn = document.getElementById('hardRefreshBtn');
-    if (hardRefreshBtn) {
-        hardRefreshBtn.addEventListener('click', hardRefresh);
-    }
-
     document.querySelectorAll('.copy-btn').forEach((btn) => {
         btn.addEventListener('click', () => copyPrice(btn));
     });

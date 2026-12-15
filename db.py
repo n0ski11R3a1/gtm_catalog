@@ -454,6 +454,31 @@ def init_db():
         ON outlet_aliases(outlet_id)
     """)
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS outlet_merge_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_outlet_id INTEGER NOT NULL,
+            target_outlet_id INTEGER NOT NULL,
+            source_name TEXT NOT NULL,
+            source_profile_json TEXT NOT NULL,
+            merged_by TEXT NOT NULL DEFAULT '',
+            merged_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_outlet_merge_log_target
+        ON outlet_merge_log(target_outlet_id, id DESC)
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS outlet_duplicate_decisions (
+            outlet_a_id INTEGER NOT NULL,
+            outlet_b_id INTEGER NOT NULL,
+            decided_by TEXT NOT NULL DEFAULT '',
+            decided_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (outlet_a_id, outlet_b_id),
+            CHECK (outlet_a_id < outlet_b_id)
+        )
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS outlet_visits (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             outlet_id INTEGER NOT NULL,
@@ -521,6 +546,7 @@ def init_db():
         ("delivery_rep_id", "INTEGER"),
         ("invoice_discount", "REAL NOT NULL DEFAULT 0"),
         ("total_due", "REAL NOT NULL DEFAULT 0"),
+        ("due_date", "TEXT"),
     ):
         if column not in order_columns:
             conn.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
@@ -640,6 +666,38 @@ def init_db():
         ON order_payments(order_id, paid_on, id)
     """)
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS order_payment_promises (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            promised_on TEXT NOT NULL,
+            amount REAL NOT NULL CHECK (amount > 0),
+            note TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (order_id) REFERENCES orders(id)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_order_payment_promises_order
+        ON order_payment_promises(order_id, id DESC)
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS order_collection_reminders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            reminded_on TEXT NOT NULL,
+            method TEXT NOT NULL DEFAULT 'phone',
+            note TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (order_id) REFERENCES orders(id)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_order_collection_reminders_order
+        ON order_collection_reminders(order_id, id DESC)
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS order_edit_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             order_id INTEGER NOT NULL,
@@ -657,6 +715,13 @@ def init_db():
             handled_by TEXT NOT NULL,
             handled_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (source, source_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS staff_notification_state (
+            staff_key TEXT PRIMARY KEY,
+            last_order_edit_id INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
     conn.execute("""
@@ -681,6 +746,14 @@ def init_db():
             FOREIGN KEY (order_id) REFERENCES orders(id),
             FOREIGN KEY (rep_id) REFERENCES sales_reps(id),
             UNIQUE (rep_id, client_attempt_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS delivery_gps_reviews (
+            attempt_id INTEGER PRIMARY KEY,
+            reviewed_by TEXT NOT NULL DEFAULT '',
+            reviewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (attempt_id) REFERENCES delivery_attempts(id)
         )
     """)
     _ensure_column(conn, "delivery_attempts", "stock_location_id", "INTEGER NOT NULL DEFAULT 1")
@@ -1325,6 +1398,50 @@ def get_staff_user_permissions(staff_user_id):
             (staff_user_id,),
         ).fetchall()
         return {row["perm_key"] for row in rows}
+    finally:
+        conn.close()
+
+
+def get_staff_notification_unread_count(staff_key):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT last_order_edit_id FROM staff_notification_state WHERE staff_key = ?",
+            (staff_key,),
+        ).fetchone()
+        last_seen_id = row["last_order_edit_id"] if row else 0
+        return conn.execute(
+            "SELECT COUNT(*) AS count FROM order_edit_log WHERE id > ?",
+            (last_seen_id,),
+        ).fetchone()["count"]
+    finally:
+        conn.close()
+
+
+def mark_staff_order_edits_seen(staff_key, last_edit_id):
+    staff_key = str(staff_key or "").strip()
+    if not staff_key or len(staff_key) > 120:
+        raise ValueError("A valid staff notification key is required.")
+    last_edit_id = int(last_edit_id or 0)
+    if last_edit_id < 0:
+        raise ValueError("Notification history ID cannot be negative.")
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO staff_notification_state (
+                staff_key, last_order_edit_id
+            ) VALUES (?, ?)
+            ON CONFLICT(staff_key) DO UPDATE SET
+                last_order_edit_id = MAX(
+                    staff_notification_state.last_order_edit_id,
+                    excluded.last_order_edit_id
+                ),
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (staff_key, last_edit_id),
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -2403,6 +2520,218 @@ def _normalise_outlet_text(value):
     return " ".join(str(value or "").split()).casefold()
 
 
+OUTLET_DUPLICATE_RADIUS_METERS = 100
+OFFICE_PROXIMITY_RADIUS_METERS = 20
+
+
+def _outlet_distance_meters(first, second):
+    coordinates = (
+        first.get("lat"),
+        first.get("lng"),
+        second.get("lat"),
+        second.get("lng"),
+    )
+    if any(value is None for value in coordinates):
+        return None
+    latitude_a, longitude_a, latitude_b, longitude_b = map(float, coordinates)
+    if not all(math.isfinite(value) for value in (latitude_a, longitude_a, latitude_b, longitude_b)):
+        return None
+    if not (-90 <= latitude_a <= 90 and -90 <= latitude_b <= 90):
+        return None
+    if not (-180 <= longitude_a <= 180 and -180 <= longitude_b <= 180):
+        return None
+
+    latitude_delta = math.radians(latitude_b - latitude_a)
+    longitude_delta = math.radians(longitude_b - longitude_a)
+    haversine = (
+        math.sin(latitude_delta / 2) ** 2
+        + math.cos(math.radians(latitude_a))
+        * math.cos(math.radians(latitude_b))
+        * math.sin(longitude_delta / 2) ** 2
+    )
+    return 2 * 6_371_000 * math.asin(min(1, math.sqrt(haversine)))
+
+
+def _office_point(conn):
+    rows = {
+        row["setting_key"]: row["setting_value"]
+        for row in conn.execute(
+            """
+            SELECT setting_key, setting_value FROM business_settings
+            WHERE setting_key IN ('office_latitude', 'office_longitude')
+            """
+        ).fetchall()
+    }
+    raw_latitude = rows.get("office_latitude", "")
+    raw_longitude = rows.get("office_longitude", "")
+    if not raw_latitude and not raw_longitude:
+        return None
+    try:
+        latitude = float(raw_latitude)
+        longitude = float(raw_longitude)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("The saved office coordinates are invalid; update them in outlet GPS settings.") from exc
+    if (
+        not math.isfinite(latitude)
+        or not math.isfinite(longitude)
+        or not -90 <= latitude <= 90
+        or not -180 <= longitude <= 180
+    ):
+        raise ValueError("The saved office coordinates are invalid; update them in outlet GPS settings.")
+    return {"lat": latitude, "lng": longitude}
+
+
+def _location_is_near_office(conn, location):
+    if not location or location.get("latitude") is None or location.get("longitude") is None:
+        return False
+    office = _office_point(conn)
+    if office is None:
+        return False
+    distance = _outlet_distance_meters(
+        {"lat": location["latitude"], "lng": location["longitude"]},
+        office,
+    )
+    return distance is not None and distance <= OFFICE_PROXIMITY_RADIUS_METERS
+
+
+def get_outlet_location_settings():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT setting_key, setting_value
+            FROM business_settings
+            WHERE setting_key IN (
+                'outlet_duplicate_radius_m', 'office_latitude', 'office_longitude'
+            )
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+    values = {row["setting_key"]: row["setting_value"] for row in rows}
+    office_latitude = values.get("office_latitude")
+    office_longitude = values.get("office_longitude")
+    return {
+        "duplicate_radius_m": int(
+            values.get("outlet_duplicate_radius_m", OUTLET_DUPLICATE_RADIUS_METERS)
+        ),
+        "office_latitude": float(office_latitude) if office_latitude else None,
+        "office_longitude": float(office_longitude) if office_longitude else None,
+    }
+
+
+def save_outlet_location_settings(
+    duplicate_radius_m, office_latitude="", office_longitude="", *, actor=""
+):
+    try:
+        if isinstance(duplicate_radius_m, bool):
+            raise ValueError
+        radius_value = float(duplicate_radius_m)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Duplicate radius must be a whole number of meters.") from exc
+    if not math.isfinite(radius_value) or not radius_value.is_integer():
+        raise ValueError("Duplicate radius must be a whole number of meters.")
+    duplicate_radius_m = int(radius_value)
+    if not 0 <= duplicate_radius_m <= 5000:
+        raise ValueError("Duplicate radius must be between 0 and 5,000 meters.")
+
+    raw_latitude = str(office_latitude or "").strip()
+    raw_longitude = str(office_longitude or "").strip()
+    if bool(raw_latitude) != bool(raw_longitude):
+        raise ValueError("Enter both office coordinates or leave both blank.")
+    if raw_latitude:
+        try:
+            office_latitude = float(raw_latitude)
+            office_longitude = float(raw_longitude)
+        except ValueError as exc:
+            raise ValueError("Office coordinates must be valid numbers.") from exc
+        if (
+            not math.isfinite(office_latitude)
+            or not math.isfinite(office_longitude)
+            or not -90 <= office_latitude <= 90
+            or not -180 <= office_longitude <= 180
+        ):
+            raise ValueError("Office coordinates are outside valid latitude/longitude ranges.")
+        office_latitude = str(office_latitude)
+        office_longitude = str(office_longitude)
+    else:
+        office_latitude = ""
+        office_longitude = ""
+
+    settings = {
+        "outlet_duplicate_radius_m": str(duplicate_radius_m),
+        "office_latitude": office_latitude,
+        "office_longitude": office_longitude,
+    }
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for key, value in settings.items():
+            conn.execute(
+                """
+                INSERT INTO business_settings (setting_key, setting_value, updated_by)
+                VALUES (?, ?, ?)
+                ON CONFLICT(setting_key) DO UPDATE SET
+                    setting_value = excluded.setting_value,
+                    updated_by = excluded.updated_by,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (key, value, str(actor or "")[:120]),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_delivery_gps_settings():
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT setting_value FROM business_settings
+            WHERE setting_key = 'delivery_gps_mismatch_m'
+            """
+        ).fetchone()
+    finally:
+        conn.close()
+    threshold = int(row["setting_value"]) if row else 200
+    return {"mismatch_threshold_m": max(20, min(threshold, 10_000))}
+
+
+def save_delivery_gps_settings(mismatch_threshold_m, *, actor=""):
+    try:
+        if isinstance(mismatch_threshold_m, bool):
+            raise ValueError
+        threshold_value = float(mismatch_threshold_m)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("GPS mismatch threshold must be a whole number of meters.") from exc
+    if not math.isfinite(threshold_value) or not threshold_value.is_integer():
+        raise ValueError("GPS mismatch threshold must be a whole number of meters.")
+    mismatch_threshold_m = int(threshold_value)
+    if not 20 <= mismatch_threshold_m <= 10_000:
+        raise ValueError("GPS mismatch threshold must be between 20 and 10,000 meters.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO business_settings (setting_key, setting_value, updated_by)
+            VALUES ('delivery_gps_mismatch_m', ?, ?)
+            ON CONFLICT(setting_key) DO UPDATE SET
+                setting_value = excluded.setting_value,
+                updated_by = excluded.updated_by,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (str(mismatch_threshold_m), str(actor or "")[:120]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _resolve_outlet_id(conn, outlet_name, *, create_if_missing=True):
     normalized = _normalise_outlet_text(outlet_name)
     if not normalized:
@@ -2451,6 +2780,138 @@ def get_all_outlets():
     return outlets
 
 
+def get_outlet_merge_candidates(*, include_dismissed=False):
+    duplicate_radius_m = get_outlet_location_settings()["duplicate_radius_m"]
+    outlets = get_all_outlets()
+    outlet_by_id = {outlet["id"]: outlet for outlet in outlets}
+    conn = get_db_connection()
+    dismissed_pairs = {
+        (row["outlet_a_id"], row["outlet_b_id"])
+        for row in conn.execute(
+            "SELECT outlet_a_id, outlet_b_id FROM outlet_duplicate_decisions"
+        ).fetchall()
+    }
+    conn.close()
+    labels = {}
+    for outlet in outlets:
+        outlet_labels = [(outlet["name"], "name")]
+        outlet_labels.extend((alias, "alias") for alias in outlet["aliases"])
+        for value, label_type in outlet_labels:
+            normalized = _normalise_outlet_text(value)
+            if normalized:
+                labels.setdefault(normalized, {}).setdefault(
+                    outlet["id"], set()
+                ).add(label_type)
+
+    candidates = {}
+    for owners in labels.values():
+        outlet_ids = sorted(owners)
+        for index, first_id in enumerate(outlet_ids):
+            for second_id in outlet_ids[index + 1:]:
+                pair = (first_id, second_id)
+                if "name" in owners[first_id] and "name" in owners[second_id]:
+                    reason = "Same outlet name"
+                elif "name" in owners[first_id] or "name" in owners[second_id]:
+                    reason = "Name matches another outlet's alias"
+                else:
+                    reason = "Shared alias"
+                candidates.setdefault(pair, set()).add(reason)
+
+    for index, first in enumerate(outlets):
+        for second in outlets[index + 1:]:
+            distance = _outlet_distance_meters(first, second)
+            if distance is not None and duplicate_radius_m > 0 and distance <= duplicate_radius_m:
+                pair = tuple(sorted((first["id"], second["id"])))
+                candidates.setdefault(pair, set()).add(
+                    f"GPS pins within {duplicate_radius_m} m ({distance:.0f} m apart)"
+                )
+
+    result = []
+    for (first_id, second_id), reasons in candidates.items():
+        dismissed = (first_id, second_id) in dismissed_pairs
+        if dismissed and not include_dismissed:
+            continue
+        result.append({
+            "left": outlet_by_id[first_id],
+            "right": outlet_by_id[second_id],
+            "reasons": sorted(reasons),
+            "dismissed": dismissed,
+        })
+    return sorted(
+        result,
+        key=lambda candidate: (
+            candidate["left"]["name"].casefold(),
+            candidate["left"]["area"].casefold(),
+            candidate["right"]["name"].casefold(),
+            candidate["right"]["area"].casefold(),
+        ),
+    )
+
+
+def set_outlet_duplicate_dismissed(first_outlet_id, second_outlet_id, dismissed, *, actor=""):
+    if first_outlet_id == second_outlet_id:
+        raise ValueError("Choose two different outlets.")
+    outlet_a_id, outlet_b_id = sorted((first_outlet_id, second_outlet_id))
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        existing_ids = {
+            row["id"] for row in conn.execute(
+                "SELECT id FROM outlets WHERE id IN (?, ?)",
+                (outlet_a_id, outlet_b_id),
+            ).fetchall()
+        }
+        if existing_ids != {outlet_a_id, outlet_b_id}:
+            raise ValueError("Both outlets must exist.")
+        if dismissed:
+            conn.execute(
+                """
+                INSERT INTO outlet_duplicate_decisions
+                    (outlet_a_id, outlet_b_id, decided_by)
+                VALUES (?, ?, ?)
+                ON CONFLICT(outlet_a_id, outlet_b_id) DO UPDATE SET
+                    decided_by = excluded.decided_by,
+                    decided_at = CURRENT_TIMESTAMP
+                """,
+                (outlet_a_id, outlet_b_id, str(actor or "")[:120]),
+            )
+        else:
+            conn.execute(
+                """
+                DELETE FROM outlet_duplicate_decisions
+                WHERE outlet_a_id = ? AND outlet_b_id = ?
+                """,
+                (outlet_a_id, outlet_b_id),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def reset_outlet_location(outlet_id):
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute(
+            """
+            UPDATE outlets
+            SET lat = NULL, lng = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (outlet_id,),
+        )
+        if cursor.rowcount == 0:
+            raise ValueError("Outlet not found.")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def get_outlet(outlet_id):
     conn = get_db_connection()
     row = conn.execute("SELECT * FROM outlets WHERE id = ?", (outlet_id,)).fetchone()
@@ -2480,8 +2941,168 @@ def get_outlet(outlet_id):
             ORDER BY visited_at DESC, id DESC LIMIT 50
         """, (outlet_id,)).fetchall()
     ]
+    outlet["merged_sources"] = [
+        dict(merge) for merge in conn.execute("""
+            SELECT source_outlet_id, source_name, source_profile_json,
+                   merged_by, merged_at
+            FROM outlet_merge_log
+            WHERE target_outlet_id = ?
+            ORDER BY id DESC
+        """, (outlet_id,)).fetchall()
+    ]
+    for merge in outlet["merged_sources"]:
+        merge["source_profile"] = json.loads(merge.pop("source_profile_json"))
     conn.close()
     return outlet
+
+
+def merge_outlets(source_outlet_id, target_outlet_id, *, actor=""):
+    if source_outlet_id == target_outlet_id:
+        raise ValueError("Choose two different outlets to merge.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        source_row = conn.execute(
+            "SELECT * FROM outlets WHERE id = ?", (source_outlet_id,)
+        ).fetchone()
+        target_row = conn.execute(
+            "SELECT * FROM outlets WHERE id = ?", (target_outlet_id,)
+        ).fetchone()
+        if source_row is None or target_row is None:
+            raise ValueError("Both outlets must exist before merging.")
+        source = dict(source_row)
+        target = dict(target_row)
+        source_aliases = [
+            row["alias"] for row in conn.execute(
+                "SELECT alias FROM outlet_aliases WHERE outlet_id = ? ORDER BY id",
+                (source_outlet_id,),
+            ).fetchall()
+        ]
+        target_aliases = [
+            row["alias"] for row in conn.execute(
+                "SELECT alias FROM outlet_aliases WHERE outlet_id = ?",
+                (target_outlet_id,),
+            ).fetchall()
+        ]
+
+        other_labels = {
+            _normalise_outlet_text(row["name"])
+            for row in conn.execute(
+                "SELECT name FROM outlets WHERE id NOT IN (?, ?)",
+                (source_outlet_id, target_outlet_id),
+            ).fetchall()
+        }
+        other_labels.update(
+            _normalise_outlet_text(row["alias"])
+            for row in conn.execute(
+                """
+                SELECT alias FROM outlet_aliases
+                WHERE outlet_id NOT IN (?, ?)
+                """,
+                (source_outlet_id, target_outlet_id),
+            ).fetchall()
+        )
+        all_merged_labels = [target["name"], *target_aliases, source["name"], *source_aliases]
+        for label in all_merged_labels:
+            if _normalise_outlet_text(label) in other_labels:
+                raise ValueError(
+                    f"Cannot merge because “{label}” is also assigned to another outlet."
+                )
+
+        target_alias_keys = {
+            _normalise_outlet_text(alias) for alias in target_aliases
+        }
+        target_name_key = _normalise_outlet_text(target["name"])
+        aliases_to_add = []
+        for alias in [*source_aliases, source["name"]]:
+            alias_key = _normalise_outlet_text(alias)
+            if alias_key and alias_key != target_name_key and alias_key not in target_alias_keys:
+                aliases_to_add.append(alias)
+                target_alias_keys.add(alias_key)
+
+        merged_profile = {
+            "name": source["name"],
+            "area": source["area"],
+            "note": source["note"],
+            "shop_type": source["shop_type"],
+            "credit_limit": source["credit_limit"],
+            "aliases": source_aliases,
+        }
+        conn.execute(
+            """
+            INSERT INTO outlet_merge_log
+                (source_outlet_id, target_outlet_id, source_name,
+                 source_profile_json, merged_by)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                source_outlet_id,
+                target_outlet_id,
+                source["name"],
+                json.dumps(merged_profile, ensure_ascii=False),
+                str(actor or "")[:120],
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE outlets
+            SET area = ?, note = ?, shop_type = ?, credit_limit = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                target["area"] or source["area"],
+                target["note"] or source["note"],
+                target["shop_type"] or source["shop_type"],
+                target["credit_limit"]
+                if target["credit_limit"] is not None
+                else source["credit_limit"],
+                target_outlet_id,
+            ),
+        )
+        for alias in aliases_to_add:
+            conn.execute(
+                "INSERT INTO outlet_aliases (outlet_id, alias) VALUES (?, ?)",
+                (target_outlet_id, alias),
+            )
+        orders_moved = conn.execute(
+            """
+            UPDATE orders
+            SET outlet_id = ?, outlet_name = ?
+            WHERE outlet_id = ?
+            """,
+            (target_outlet_id, target["name"], source_outlet_id),
+        ).rowcount
+        visits_moved = conn.execute(
+            "UPDATE outlet_visits SET outlet_id = ? WHERE outlet_id = ?",
+            (target_outlet_id, source_outlet_id),
+        ).rowcount
+        conn.execute(
+            "UPDATE outlet_merge_log SET target_outlet_id = ? WHERE target_outlet_id = ?",
+            (target_outlet_id, source_outlet_id),
+        )
+        conn.execute(
+            """
+            DELETE FROM outlet_duplicate_decisions
+            WHERE outlet_a_id IN (?, ?) OR outlet_b_id IN (?, ?)
+            """,
+            (source_outlet_id, target_outlet_id, source_outlet_id, target_outlet_id),
+        )
+        conn.execute("DELETE FROM outlet_aliases WHERE outlet_id = ?", (source_outlet_id,))
+        conn.execute("DELETE FROM outlets WHERE id = ?", (source_outlet_id,))
+        conn.commit()
+        return {
+            "source_name": source["name"],
+            "target_name": target["name"],
+            "orders_moved": orders_moved,
+            "visits_moved": visits_moved,
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def create_outlet(name, area="", note="", shop_type=None, credit_limit=None):
@@ -2609,6 +3230,8 @@ def create_mobile_order(
     conn = get_db_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
+        location = visit_location or {}
+        visit_ignored_near_office = _location_is_near_office(conn, location)
         existing = conn.execute(
             """
             SELECT id, total_retail, total_wholesale, total_due, price_mismatch
@@ -2625,6 +3248,7 @@ def create_mobile_order(
                 "total_wholesale": existing["total_wholesale"],
                 "total_due": existing["total_due"],
                 "price_mismatch": bool(existing["price_mismatch"]),
+                "visit_ignored_near_office": visit_ignored_near_office,
                 "already_synced": True,
             }
 
@@ -2762,26 +3386,30 @@ def create_mobile_order(
         )
         order_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
         if outlet_id is not None:
-            location = visit_location or {}
-            conn.execute(
-                """
-                INSERT INTO outlet_visits
-                    (outlet_id, rep_id, rep_name, visit_type, visited_at, order_id,
-                     latitude, longitude, accuracy)
-                VALUES (?, ?, ?, 'order', ?, ?, ?, ?, ?)
-                """,
-                (
-                    outlet_id,
-                    rep_id,
-                    rep_name,
-                    collected_at,
-                    order_id,
-                    location.get("latitude"),
-                    location.get("longitude"),
-                    location.get("accuracy"),
-                ),
-            )
-            if location:
+            if not visit_ignored_near_office:
+                conn.execute(
+                    """
+                    INSERT INTO outlet_visits
+                        (outlet_id, rep_id, rep_name, visit_type, visited_at, order_id,
+                         latitude, longitude, accuracy)
+                    VALUES (?, ?, ?, 'order', ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        outlet_id,
+                        rep_id,
+                        rep_name,
+                        collected_at,
+                        order_id,
+                        location.get("latitude"),
+                        location.get("longitude"),
+                        location.get("accuracy"),
+                    ),
+                )
+            if (
+                location
+                and not visit_ignored_near_office
+                and (location.get("accuracy") is None or location["accuracy"] <= 60)
+            ):
                 conn.execute(
                     """
                     UPDATE outlets SET lat = ?, lng = ?, updated_at = CURRENT_TIMESTAMP
@@ -2813,6 +3441,7 @@ def create_mobile_order(
             "total_wholesale": total_wholesale,
             "total_due": total_due,
             "price_mismatch": price_mismatch,
+            "visit_ignored_near_office": visit_ignored_near_office,
             "already_synced": False,
         }
     except Exception:
@@ -2859,6 +3488,15 @@ def create_mobile_visit(
             conn.commit()
             return {"visit_id": existing["id"], "already_synced": True}
 
+        location = visit_location or {}
+        if _location_is_near_office(conn, location):
+            conn.commit()
+            return {
+                "visit_id": None,
+                "already_synced": False,
+                "ignored_near_office": True,
+            }
+
         normalized_name = _normalise_outlet_text(outlet_name)
         if outlet_id is not None:
             selected = conn.execute(
@@ -2900,7 +3538,6 @@ def create_mobile_visit(
                     "INSERT INTO outlets (name) VALUES (?)", (outlet_name,)
                 ).lastrowid
 
-        location = visit_location or {}
         cursor = conn.execute(
             """
             INSERT INTO outlet_visits
@@ -2921,7 +3558,10 @@ def create_mobile_visit(
                 location.get("accuracy"),
             ),
         )
-        if location:
+        if (
+            location
+            and (location.get("accuracy") is None or location["accuracy"] <= 60)
+        ):
             conn.execute(
                 """
                 UPDATE outlets SET lat = ?, lng = ?, updated_at = CURRENT_TIMESTAMP
@@ -3324,6 +3964,120 @@ def record_mobile_delivery_attempt(
     except Exception:
         conn.rollback()
         raise
+    finally:
+        conn.close()
+
+
+def get_delivery_gps_review_reps():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("""
+            SELECT DISTINCT r.id, r.code, r.name
+            FROM delivery_attempts a
+            JOIN sales_reps r ON r.id = a.rep_id
+            WHERE a.result = 'delivered'
+            ORDER BY r.code COLLATE NOCASE, r.name COLLATE NOCASE
+        """).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def get_delivery_gps_mismatches(
+    *, include_reviewed=False, rep_id=None, from_date=None, to_date=None
+):
+    threshold = get_delivery_gps_settings()["mismatch_threshold_m"]
+    conn = get_db_connection()
+    try:
+        query = """
+            SELECT a.id AS attempt_id, a.order_id, a.result, a.failure_reason,
+                   a.note, a.latitude AS delivery_lat, a.longitude AS delivery_lng,
+                   a.accuracy AS delivery_accuracy, a.created_at,
+                   o.outlet_name, o.rep_name AS sales_rep_name,
+                   r.code AS delivery_rep_code, r.name AS delivery_rep_name,
+                   CASE WHEN v.latitude IS NOT NULL AND v.longitude IS NOT NULL
+                        THEN v.latitude ELSE outlet.lat END AS sale_lat,
+                   CASE WHEN v.latitude IS NOT NULL AND v.longitude IS NOT NULL
+                        THEN v.longitude ELSE outlet.lng END AS sale_lng,
+                   CASE WHEN v.latitude IS NOT NULL AND v.longitude IS NOT NULL
+                        THEN v.accuracy ELSE NULL END AS sale_accuracy,
+                   review.reviewed_by, review.reviewed_at
+            FROM delivery_attempts a
+            JOIN orders o ON o.id = a.order_id
+            LEFT JOIN sales_reps r ON r.id = a.rep_id
+            LEFT JOIN outlet_visits v ON v.order_id = o.id
+            LEFT JOIN outlets outlet ON outlet.id = o.outlet_id
+            LEFT JOIN delivery_gps_reviews review ON review.attempt_id = a.id
+            WHERE a.result = 'delivered'
+              AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL
+        """
+        args = []
+        if rep_id:
+            query += " AND a.rep_id = ?"
+            args.append(rep_id)
+        if from_date:
+            query += " AND substr(a.created_at, 1, 10) >= ?"
+            args.append(from_date)
+        if to_date:
+            query += " AND substr(a.created_at, 1, 10) <= ?"
+            args.append(to_date)
+        query += " ORDER BY a.created_at DESC, a.id DESC"
+        rows = conn.execute(query, args).fetchall()
+    finally:
+        conn.close()
+
+    mismatches = []
+    for row in rows:
+        mismatch = dict(row)
+        distance = _outlet_distance_meters(
+            {"lat": mismatch["sale_lat"], "lng": mismatch["sale_lng"]},
+            {"lat": mismatch["delivery_lat"], "lng": mismatch["delivery_lng"]},
+        )
+        if distance is None:
+            continue
+        adjusted_gap = max(
+            0.0,
+            distance
+            - max(0.0, float(mismatch["sale_accuracy"] or 0))
+            - max(0.0, float(mismatch["delivery_accuracy"] or 0)),
+        )
+        if adjusted_gap <= threshold:
+            continue
+        if mismatch["reviewed_at"] and not include_reviewed:
+            continue
+        mismatch["distance_m"] = distance
+        mismatch["adjusted_gap_m"] = adjusted_gap
+        mismatch["threshold_m"] = threshold
+        mismatches.append(mismatch)
+    return mismatches
+
+
+def mark_delivery_gps_mismatch_reviewed(attempt_id, *, actor=""):
+    mismatch = next(
+        (
+            row for row in get_delivery_gps_mismatches(include_reviewed=True)
+            if row["attempt_id"] == attempt_id
+        ),
+        None,
+    )
+    if mismatch is None:
+        raise ValueError("This delivery does not currently exceed the GPS threshold.")
+    if mismatch["reviewed_at"]:
+        raise ValueError("This GPS mismatch has already been reviewed.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO delivery_gps_reviews (attempt_id, reviewed_by)
+            VALUES (?, ?)
+            """,
+            (attempt_id, str(actor or "")[:120]),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise ValueError("This GPS mismatch has already been reviewed.") from exc
     finally:
         conn.close()
 
@@ -5042,6 +5796,126 @@ def get_order(order_id):
     return order_data, [dict(i) for i in items]
 
 
+def _validate_receivable_date(value, label):
+    date_value = str(value or "").strip()
+    try:
+        parsed_date = date.fromisoformat(date_value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must use YYYY-MM-DD format.") from None
+    if parsed_date.isoformat() != date_value:
+        raise ValueError(f"{label} must use YYYY-MM-DD format.")
+    return date_value
+
+
+def _get_open_receivable_balance(conn, order_id):
+    order = conn.execute(
+        "SELECT status, total_due, total_retail FROM orders WHERE id = ?",
+        (order_id,),
+    ).fetchone()
+    if order is None:
+        raise ValueError("Invoice not found.")
+    if order["status"] != "Fulfilled":
+        raise ValueError("Collection follow-up is only available for fulfilled invoices.")
+    paid = conn.execute(
+        "SELECT COALESCE(SUM(amount), 0) AS total FROM order_payments WHERE order_id = ?",
+        (order_id,),
+    ).fetchone()["total"]
+    total_due = float(
+        order["total_due"]
+        if order["total_due"] is not None
+        else order["total_retail"] or 0
+    )
+    balance_due = round(max(total_due - float(paid or 0), 0), 2)
+    if balance_due <= 0.005:
+        raise ValueError("This invoice has no outstanding balance.")
+    return balance_due
+
+
+def set_receivable_due_date(order_id, due_date):
+    due_date = str(due_date or "").strip()
+    if due_date:
+        due_date = _validate_receivable_date(due_date, "Due date")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _get_open_receivable_balance(conn, order_id)
+        conn.execute(
+            "UPDATE orders SET due_date = ? WHERE id = ?",
+            (due_date or None, order_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def add_order_payment_promise(order_id, promised_on, amount, note="", *, actor=""):
+    promised_on = _validate_receivable_date(promised_on, "Promise date")
+    try:
+        amount = round(float(amount), 2)
+    except (TypeError, ValueError):
+        raise ValueError("Enter a valid promised amount.") from None
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValueError("Promised amount must be greater than zero.")
+    note = str(note or "").strip()[:500]
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        balance_due = _get_open_receivable_balance(conn, order_id)
+        if amount > balance_due + 0.009:
+            raise ValueError("Promised amount exceeds the outstanding balance.")
+        cursor = conn.execute(
+            """
+            INSERT INTO order_payment_promises
+                (order_id, promised_on, amount, note, created_by)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (order_id, promised_on, amount, note, actor),
+        )
+        conn.commit()
+        return cursor.lastrowid
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def add_order_collection_reminder(
+    order_id, reminded_on, method="phone", note="", *, actor=""
+):
+    reminded_on = _validate_receivable_date(reminded_on, "Reminder date")
+    allowed_methods = {"phone", "sms", "email", "in_person", "other"}
+    method = str(method or "phone").strip().lower()
+    if method not in allowed_methods:
+        raise ValueError("Choose a valid reminder method.")
+    note = str(note or "").strip()[:500]
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _get_open_receivable_balance(conn, order_id)
+        cursor = conn.execute(
+            """
+            INSERT INTO order_collection_reminders
+                (order_id, reminded_on, method, note, created_by)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (order_id, reminded_on, method, note, actor),
+        )
+        conn.commit()
+        return cursor.lastrowid
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def get_receivables_report(as_of=None):
     as_of_value = as_of.isoformat() if isinstance(as_of, date) else str(as_of or date.today())
     try:
@@ -5056,15 +5930,34 @@ def get_receivables_report(as_of=None):
         rows = conn.execute(
             """
             SELECT o.id, o.outlet_id, o.outlet_name, o.rep_name, o.status,
-                   o.created_at, COALESCE(o.total_due, o.total_retail, 0) AS invoice_total,
+                   o.created_at, o.due_date,
+                   COALESCE(o.total_due, o.total_retail, 0) AS invoice_total,
                    COALESCE(outlets.name, '') AS registered_outlet_name,
                    outlets.credit_limit,
                    COALESCE(SUM(payments.amount), 0) AS paid_amount,
-                   MAX(payments.paid_on) AS last_payment_date
+                   MAX(payments.paid_on) AS last_payment_date,
+                   latest_promise.promised_on AS latest_promise_on,
+                   latest_promise.amount AS latest_promise_amount,
+                   latest_promise.note AS latest_promise_note,
+                   latest_reminder.reminded_on AS last_reminder_on,
+                   latest_reminder.method AS last_reminder_method,
+                   latest_reminder.note AS last_reminder_note
             FROM orders o
             LEFT JOIN outlets ON outlets.id = o.outlet_id
             LEFT JOIN order_payments payments
               ON payments.order_id = o.id AND payments.paid_on <= ?
+            LEFT JOIN order_payment_promises latest_promise
+              ON latest_promise.id = (
+                  SELECT MAX(promise.id)
+                  FROM order_payment_promises promise
+                  WHERE promise.order_id = o.id
+              )
+            LEFT JOIN order_collection_reminders latest_reminder
+              ON latest_reminder.id = (
+                  SELECT MAX(reminder.id)
+                  FROM order_collection_reminders reminder
+                  WHERE reminder.order_id = o.id
+              )
             WHERE o.status = 'Fulfilled'
               AND date(o.created_at) <= ?
             GROUP BY o.id
@@ -5102,10 +5995,33 @@ def get_receivables_report(as_of=None):
                 f"Fulfilled invoice #{order['id']} has an invalid order date."
             ) from None
         days_since_order = max((as_of_date - order_date).days, 0)
+        due_date_value = str(order["due_date"] or "").strip()
+        due_date = None
+        if due_date_value:
+            try:
+                due_date = date.fromisoformat(due_date_value)
+            except ValueError:
+                raise ValueError(
+                    f"Fulfilled invoice #{order['id']} has an invalid due date."
+                ) from None
+            if due_date.isoformat() != due_date_value:
+                raise ValueError(
+                    f"Fulfilled invoice #{order['id']} has an invalid due date."
+                )
+        aging_start = due_date or order_date
+        aging_days = max((as_of_date - aging_start).days, 0)
+        days_until_due = (due_date - as_of_date).days if due_date else None
+        due_status = (
+            "no_due_date" if due_date is None
+            else "overdue" if days_until_due < 0
+            else "due_today" if days_until_due == 0
+            else "due_soon" if days_until_due <= 7
+            else "not_due"
+        )
         aging_key = (
-            "0-30" if days_since_order <= 30
-            else "31-60" if days_since_order <= 60
-            else "61-90" if days_since_order <= 90
+            "0-30" if aging_days <= 30
+            else "31-60" if aging_days <= 60
+            else "61-90" if aging_days <= 90
             else "90+"
         )
         order["outlet_name"] = (
@@ -5117,7 +6033,20 @@ def get_receivables_report(as_of=None):
         order["paid_amount"] = round(paid_amount, 2)
         order["balance_due"] = balance_due
         order["days_since_order"] = days_since_order
+        order["aging_days"] = aging_days
+        order["due_date"] = due_date.isoformat() if due_date else ""
+        order["days_until_due"] = days_until_due
+        order["due_status"] = due_status
         order["last_payment_date"] = order["last_payment_date"] or ""
+        order["latest_promise_on"] = order["latest_promise_on"] or ""
+        order["latest_promise_amount"] = (
+            round(float(order["latest_promise_amount"]), 2)
+            if order["latest_promise_amount"] is not None else None
+        )
+        order["latest_promise_note"] = order["latest_promise_note"] or ""
+        order["last_reminder_on"] = order["last_reminder_on"] or ""
+        order["last_reminder_method"] = order["last_reminder_method"] or ""
+        order["last_reminder_note"] = order["last_reminder_note"] or ""
         orders.append(order)
 
         bucket = aging_buckets[aging_key]
@@ -5456,6 +6385,18 @@ def delete_order(order_id):
             (order_id,),
         ).fetchone():
             raise ValueError("An order with payment records cannot be deleted.")
+        if conn.execute(
+            """
+            SELECT 1 FROM order_payment_promises
+            WHERE order_id = ?
+            UNION ALL
+            SELECT 1 FROM order_collection_reminders
+            WHERE order_id = ?
+            LIMIT 1
+            """,
+            (order_id, order_id),
+        ).fetchone():
+            raise ValueError("An order with collection follow-up history cannot be deleted.")
         conn.execute(
             "DELETE FROM delivery_assignments WHERE order_id = ?", (order_id,)
         )
@@ -5690,6 +6631,97 @@ def delete_product(product_pk):
 # ------------------------
 
 
+def read_catalog_excel(path):
+    """Read either the standard catalog workbook or the GTM Stock export."""
+    with pd.ExcelFile(path) as workbook:
+        if "Product Catalog" in workbook.sheet_names:
+            return pd.read_excel(workbook, sheet_name="Product Catalog"), "catalog"
+        if "Stock" not in workbook.sheet_names:
+            raise ValueError(
+                "Workbook must contain a 'Product Catalog' sheet or a supported 'Stock' sheet."
+            )
+        df = pd.read_excel(workbook, sheet_name="Stock")
+
+    aliases = {
+        "sku": "Product ID",
+        "product id": "Product ID",
+        "ပစ္စည်း": "Product Name",
+        "product name": "Product Name",
+        "အမျိုးအစား": "Category",
+        "category": "Category",
+        "ယူနစ်": "Unit",
+        "unit": "Unit",
+        "supplier": "Supplier",
+        "stock": "Stock",
+        "လက်လီ (retail)": "Retail",
+        "retail": "Retail",
+        "လက်ကား (wholesale)": "Wholesale",
+        "wholesale": "Wholesale",
+    }
+
+    def normalized_header(value):
+        return re.sub(r"\s+", " ", str(value).replace("\ufeff", "").strip()).casefold()
+
+    rename = {}
+    recognized = set()
+    ignored = []
+    for column in df.columns:
+        key = normalized_header(column)
+        if key in {"index", "unnamed: 0"}:
+            ignored.append(column)
+            continue
+        target = aliases.get(key)
+        if target is None:
+            continue
+        if target in recognized:
+            raise ValueError(f"Stock sheet has more than one column for {target}.")
+        recognized.add(target)
+        rename[column] = target
+
+    df = df.drop(columns=ignored).rename(columns=rename)
+    required = (
+        "Product ID",
+        "Product Name",
+        "Category",
+        "Unit",
+        "Supplier",
+        "Stock",
+        "Retail",
+        "Wholesale",
+    )
+    missing = [column for column in required if column not in df.columns]
+    if missing:
+        raise ValueError(
+            "Stock sheet is missing required columns: " + ", ".join(missing)
+        )
+
+    for column in ("Stock", "Retail", "Wholesale"):
+        raw_values = df[column].map(
+            lambda value: value.replace(",", "").strip()
+            if isinstance(value, str)
+            else value
+        )
+        values = pd.to_numeric(raw_values, errors="coerce")
+        invalid_rows = [
+            row_number
+            for row_number, value in enumerate(values, start=2)
+            if pd.isna(value) or not math.isfinite(float(value)) or value < 0
+        ]
+        if invalid_rows:
+            rows = ", ".join(str(row) for row in invalid_rows[:10])
+            suffix = " ..." if len(invalid_rows) > 10 else ""
+            raise ValueError(
+                f"{column} must contain a non-negative number on every row "
+                f"(invalid rows: {rows}{suffix})."
+            )
+        df[column] = values
+
+    df["Status"] = df["Stock"].gt(0).map(
+        {True: "In Stock", False: "Out Of Stock"}
+    )
+    return df, "stock"
+
+
 def validate_pricing_rows(path):
     """Row-level validation, run BEFORE any DB write.
 
@@ -5782,7 +6814,9 @@ def backup_before_import():
     return backup_path
 
 
-def import_excel_into_db(path, replace=True, source="excel_upload", log_activity=True):
+def import_excel_into_db(
+    path, replace=True, source="excel_upload", log_activity=True, actor="catalog upload"
+):
     """Read a validated Excel file and load it into the database.
 
     This is an UPSERT keyed on "Product ID" (the business key, e.g.
@@ -5805,11 +6839,13 @@ def import_excel_into_db(path, replace=True, source="excel_upload", log_activity
       column can update descriptions in bulk.
     """
 
-    df = pd.read_excel(path, sheet_name="Product Catalog")
+    df, import_format = read_catalog_excel(path)
 
     df["Product ID"] = df["Product ID"].fillna("")
     df["Product Name"] = df["Product Name"].fillna("")
-    df["UPC"] = df["UPC"].fillna(0).astype(int)
+    has_upc_col = "UPC" in df.columns
+    if has_upc_col:
+        df["UPC"] = df["UPC"].fillna(0).astype(int)
     df["Unit"] = df["Unit"].fillna("-")
     df["Retail"] = df["Retail"].fillna(0)
     df["Wholesale"] = df["Wholesale"].fillna(0)
@@ -5839,6 +6875,7 @@ def import_excel_into_db(path, replace=True, source="excel_upload", log_activity
     conn = get_db_connection()
 
     seen_product_ids = []
+    actor = str(actor or "catalog upload").strip()[:120]
 
     # Guard against a sheet's explicitly-typed Product ID silently
     # colliding with an ID that belonged to a NOW-DELETED product. That
@@ -5862,7 +6899,6 @@ def import_excel_into_db(path, replace=True, source="excel_upload", log_activity
     for _, row in df.iterrows():
         product_id = str(row["Product ID"]).strip()
         product_name = str(row["Product Name"])
-        upc = int(row["UPC"])
         unit = str(row["Unit"])
         retail = float(row["Retail"])
         wholesale = float(row["Wholesale"])
@@ -5884,6 +6920,11 @@ def import_excel_into_db(path, replace=True, source="excel_upload", log_activity
                 "SELECT * FROM products WHERE product_id = ?", (product_id,)
             ).fetchone()
 
+        upc = (
+            int(row["UPC"])
+            if has_upc_col
+            else (int(existing["upc"]) if existing is not None else 0)
+        )
         base_price = (
             float(row["Base Price"])
             if has_base_price_col
@@ -5996,6 +7037,49 @@ def import_excel_into_db(path, replace=True, source="excel_upload", log_activity
                 )
 
             seen_product_ids.append(product_id)
+
+    if import_format == "stock":
+        uploaded_ids = set(seen_product_ids)
+        try:
+            for _, row in df.iterrows():
+                product_id = str(row["Product ID"]).strip()
+                product = conn.execute(
+                    """
+                    SELECT id, product_id, product_name, unit, generation, pool_id
+                    FROM products WHERE product_id = ?
+                    """,
+                    (product_id,),
+                ).fetchone()
+                if product["pool_id"] is not None and product["pool_id"] != product["id"]:
+                    base_product = conn.execute(
+                        "SELECT product_id FROM products WHERE id = ?",
+                        (product["pool_id"],),
+                    ).fetchone()
+                    if base_product and base_product["product_id"] not in uploaded_ids:
+                        reused_id_warnings.append(
+                            f"Stock for linked pack SKU {product_id} was not reconciled; "
+                            f"include its base SKU {base_product['product_id']} in the workbook."
+                        )
+                    continue
+
+                target_quantity = float(row["Stock"])
+                current_quantity = _stock_balance(conn, product["id"], location_id=1)
+                delta = target_quantity - current_quantity
+                if abs(delta) > 1e-9:
+                    _record_stock_movement(
+                        conn,
+                        product,
+                        delta,
+                        "catalog_import_adjustment",
+                        "Catalog Excel upload",
+                        "Main warehouse quantity reconciled from the Stock worksheet.",
+                        actor,
+                        location_id=1,
+                    )
+        except Exception:
+            conn.rollback()
+            conn.close()
+            raise
 
     if replace and seen_product_ids:
         placeholders = ",".join("?" for _ in seen_product_ids)

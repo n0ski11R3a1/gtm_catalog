@@ -6,7 +6,10 @@
         <h2 class="fw-bold mb-1">Outlet directory</h2>
         <p class="text-muted mb-0">Recognize repeat customers, resolve duplicate names, and review their order history.</p>
     </div>
-    <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_outlet_location_settings') }}" class="btn btn-outline-primary"><i class="bi bi-geo-alt"></i> GPS settings</a>
+        <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+    </div>
 </div>
 
 <section class="dashboard-card mb-4">
@@ -20,6 +23,71 @@
         <div class="col-md-3 d-flex align-items-end"><button class="btn btn-primary w-100" type="submit"><i class="bi bi-plus-lg"></i> Add outlet</button></div>
     </form>
 </section>
+
+{% if duplicate_candidates %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Possible duplicate outlets</h3>
+    <p class="text-muted">
+        Suggestions use matching names/aliases{% if duplicate_radius_m > 0 %} or opted-in GPS pins within {{ duplicate_radius_m }} meters{% else %}; GPS-based matching is disabled{% endif %}.
+        Review both outlet records; nothing is merged automatically.
+    </p>
+    {% if dismissed_count %}
+    <a class="small d-inline-block mb-3" href="{{ url_for('admin_outlets', show_dismissed='0' if show_dismissed else '1') }}">
+        {% if show_dismissed %}Hide dismissed suggestions{% else %}Show {{ dismissed_count }} dismissed suggestion{{ '' if dismissed_count == 1 else 's' }}{% endif %}
+    </a>
+    {% endif %}
+    <div class="outlet-duplicate-list">
+        {% for candidate in duplicate_candidates %}
+        <div class="outlet-duplicate-item{% if candidate.dismissed %} is-dismissed{% endif %}">
+            <div class="outlet-duplicate-names">
+                <a href="{{ url_for('admin_outlet_detail', outlet_id=candidate.left.id) }}">{{ candidate.left.name }}</a>
+                <span>{{ candidate.left.area or 'Area not set' }}</span>
+                <i class="bi bi-arrow-left-right" aria-hidden="true"></i>
+                <a href="{{ url_for('admin_outlet_detail', outlet_id=candidate.right.id) }}">{{ candidate.right.name }}</a>
+                <span>{{ candidate.right.area or 'Area not set' }}</span>
+            </div>
+            <div class="outlet-duplicate-reasons">{{ candidate.reasons|join(' · ') }}</div>
+            {% if candidate.dismissed %}
+            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                <span class="badge text-bg-secondary">Marked as separate outlets</span>
+                <form method="post" action="{{ url_for('admin_outlet_duplicate_restore') }}">
+                    <input type="hidden" name="first_id" value="{{ candidate.left.id }}">
+                    <input type="hidden" name="second_id" value="{{ candidate.right.id }}">
+                    <button class="btn btn-sm btn-outline-secondary" type="submit">Restore suggestion</button>
+                </form>
+            </div>
+            {% else %}
+            <form method="post" action="{{ url_for('admin_outlet_merge') }}" data-confirm-message="Merge the selected source outlet into the selected primary outlet? Orders, visits, and aliases will move. The source record will be removed. This can't be undone.">
+            <div class="outlet-merge-controls">
+                <label class="form-label small mb-0" for="merge-source-{{ loop.index }}">Merge this outlet</label>
+                <select class="form-select form-select-sm" id="merge-source-{{ loop.index }}" name="source_id" required>
+                    <option value="{{ candidate.left.id }}">{{ candidate.left.name }}{% if candidate.left.area %} · {{ candidate.left.area }}{% endif %}</option>
+                    <option value="{{ candidate.right.id }}" selected>{{ candidate.right.name }}{% if candidate.right.area %} · {{ candidate.right.area }}{% endif %}</option>
+                </select>
+                <label class="form-label small mb-0" for="merge-target-{{ loop.index }}">Into primary outlet</label>
+                <select class="form-select form-select-sm" id="merge-target-{{ loop.index }}" name="target_id" required>
+                    <option value="{{ candidate.left.id }}" selected>{{ candidate.left.name }}{% if candidate.left.area %} · {{ candidate.left.area }}{% endif %}</option>
+                    <option value="{{ candidate.right.id }}">{{ candidate.right.name }}{% if candidate.right.area %} · {{ candidate.right.area }}{% endif %}</option>
+                </select>
+                <button class="btn btn-sm btn-outline-primary" type="submit"><i class="bi bi-intersect" aria-hidden="true"></i> Merge outlets</button>
+            </div>
+            </form>
+            <form method="post" action="{{ url_for('admin_outlet_duplicate_dismiss') }}">
+                <input type="hidden" name="first_id" value="{{ candidate.left.id }}">
+                <input type="hidden" name="second_id" value="{{ candidate.right.id }}">
+                <button class="btn btn-sm btn-link text-muted px-0" type="submit">Mark as separate outlets</button>
+            </form>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+</section>
+{% elif dismissed_count %}
+<section class="dashboard-card mb-4 d-flex align-items-center justify-content-between flex-wrap gap-2">
+    <span>No active duplicate suggestions.</span>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('admin_outlets', show_dismissed='1') }}">Show {{ dismissed_count }} dismissed suggestion{{ '' if dismissed_count == 1 else 's' }}</a>
+</section>
+{% endif %}
 
 <section class="dashboard-card">
     <div class="card-header-custom mb-3"><i class="bi bi-shop"></i> Outlets <span class="text-muted">({{ outlets|length }})</span></div>

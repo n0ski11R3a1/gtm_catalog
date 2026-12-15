@@ -6,7 +6,7 @@
 const STATUS_LAST_SYNC_KEY = 'gtm_last_sync_v1';
 
 // Tracks the highest activity_log id the person has actually seen (by
-// opening the panel), so the red dot only shows for things that
+// opening the updates page), so the red dot only shows for things that
 // happened since their last look - client-side only, no login/per-user
 // concept exists for the public catalog.
 const LAST_SEEN_ACTIVITY_KEY = 'gtm_last_seen_activity_id_v1';
@@ -242,11 +242,6 @@ function renderActivityList(events) {
             row.setAttribute('aria-label', 'View ' + (ev.product_name || 'catalog item'));
 
             const goToProduct = () => {
-                const modalEl = document.getElementById('statusModal');
-                if (modalEl && typeof bootstrap !== 'undefined') {
-                    const modal = bootstrap.Modal.getInstance(modalEl);
-                    if (modal) modal.hide();
-                }
                 window.location.href = '/product/' + encodeURIComponent(slug);
             };
 
@@ -392,11 +387,6 @@ function renderActivitySummary(groups) {
                     item.classList.add('activity-row-clickable');
                     item.style.cursor = 'pointer';
                     item.addEventListener('click', () => {
-                        const modalEl = document.getElementById('statusModal');
-                        if (modalEl && typeof bootstrap !== 'undefined') {
-                            const modal = bootstrap.Modal.getInstance(modalEl);
-                            if (modal) modal.hide();
-                        }
                         window.location.href = '/product/' + encodeURIComponent(slug);
                     });
                 }
@@ -548,12 +538,13 @@ async function loadMoreSummary() {
 
 
 // --------------------------------------
-// Panel open: refresh everything, mark as read
+// Updates page: refresh the summary and details, then mark the feed as read
 // --------------------------------------
 
-async function updateStatusPanelContent() {
+async function loadUpdatesPageContent() {
     const versionEl = document.getElementById('statusVersion');
     const syncEl = document.getElementById('statusLastSync');
+    const errorEl = document.getElementById('activityLoadError');
 
     getSwVersion().then((version) => {
         if (versionEl) versionEl.textContent = version || 'Unknown';
@@ -566,42 +557,38 @@ async function updateStatusPanelContent() {
 
     try {
         const res = await fetch('/api/activity?limit=30');
+        if (!res.ok) throw new Error(`Activity request failed (${res.status})`);
         const data = await res.json();
 
         loadedEvents = data.events || [];
         activityHasMore = !!data.has_more;
         renderActivityList(loadedEvents);
+        if (errorEl) errorEl.hidden = true;
 
         if (data.latest_id) {
             localStorage.setItem(LAST_SEEN_ACTIVITY_KEY, String(data.latest_id));
         }
         hideBellDot();
-    } catch (e) {
-        // offline - leave whatever was rendered before, fail quietly
+    } catch (error) {
+        if (errorEl) errorEl.hidden = false;
+        console.error('Unable to load catalog updates.', error);
     }
 
-    // Load summary for the Summary tab
+    // Load the short grouped summary shown above the full activity feed.
     try {
         const summaryRes = await fetch('/api/activity/summary?limit=100');
+        if (!summaryRes.ok) throw new Error(`Activity summary request failed (${summaryRes.status})`);
         const summaryData = await summaryRes.json();
 
         loadedSummary = summaryData;
         summaryHasMore = !!summaryData.has_more;
         renderActivitySummary(summaryData.groups || []);
-    } catch (e) {
-        // offline - fail quietly
+    } catch (error) {
+        const loadingEl = document.getElementById('updatesLoading');
+        if (loadingEl) loadingEl.hidden = true;
+        if (errorEl) errorEl.hidden = false;
+        console.error('Unable to load the catalog update summary.', error);
     }
-}
-
-function openStatusPanel() {
-    updateStatusPanelContent();
-    refreshPushToggleUI();
-
-    const modalEl = document.getElementById('statusModal');
-    if (!modalEl || typeof bootstrap === 'undefined') return;
-
-    const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
-    modal.show();
 }
 
 // --------------------------------------
@@ -799,5 +786,14 @@ window.addEventListener('load', () => {
     const pushToggle = document.getElementById('pushToggle');
     if (pushToggle) {
         pushToggle.addEventListener('change', onPushToggleChange);
+    }
+
+    const hardRefreshBtn = document.getElementById('hardRefreshBtn');
+    if (hardRefreshBtn) {
+        hardRefreshBtn.addEventListener('click', hardRefresh);
+    }
+
+    if (document.getElementById('catalogUpdatesPage')) {
+        loadUpdatesPageContent();
     }
 });

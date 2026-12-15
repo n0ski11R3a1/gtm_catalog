@@ -4,7 +4,7 @@
 <div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
     <div>
         <h2 class="fw-bold mb-1">Receivables &amp; collections</h2>
-        <p class="text-muted mb-0">Outstanding balances on fulfilled invoices. Aging is measured from the order date, not a contractual due date.</p>
+        <p class="text-muted mb-0">Aging uses the due date when set; otherwise it uses the order date. Contact reminders are logged manually and are not sent automatically.</p>
     </div>
     <a class="btn btn-outline-secondary" href="{{ url_for('admin_insights') }}">Business insights</a>
 </div>
@@ -54,8 +54,8 @@
 <section class="dashboard-card">
     <h3 class="h5 fw-bold">Open fulfilled invoices</h3>
     <div class="table-responsive">
-        <table class="table align-middle product-table mb-0">
-            <thead><tr><th>Invoice</th><th>Outlet / rep</th><th>Order date</th><th class="text-end">Age</th><th class="text-end">Invoice total</th><th class="text-end">Paid</th><th class="text-end">Balance</th><th>Collection</th></tr></thead>
+        <table class="table align-middle product-table receivables-table mb-0">
+            <thead><tr><th>Invoice</th><th>Outlet / rep</th><th>Order date</th><th class="text-end">Age</th><th>Due &amp; follow-up</th><th class="text-end">Invoice total</th><th class="text-end">Paid</th><th class="text-end">Balance</th><th>Collection</th></tr></thead>
             <tbody>
             {% for order in receivables.orders %}
                 <tr>
@@ -65,7 +65,65 @@
                     </td>
                     <td>{{ order.outlet_name }}<small class="d-block text-muted">{{ order.rep_name }}</small></td>
                     <td>{{ order.created_at[:10] }}</td>
-                    <td class="text-end">{{ order.days_since_order }} days</td>
+                    <td class="text-end">{{ order.aging_days }} days</td>
+                    <td class="receivable-follow-up">
+                        {% if order.due_status == 'overdue' %}
+                        <span class="badge text-bg-danger">Overdue {{ -order.days_until_due }} days</span>
+                        {% elif order.due_status == 'due_today' %}
+                        <span class="badge text-bg-warning">Due today</span>
+                        {% elif order.due_status == 'due_soon' %}
+                        <span class="badge text-bg-warning">Due in {{ order.days_until_due }} days</span>
+                        {% elif order.due_status == 'not_due' %}
+                        <span class="badge bg-success-subtle text-success-emphasis">Due in {{ order.days_until_due }} days</span>
+                        {% else %}
+                        <span class="badge bg-secondary-subtle text-secondary-emphasis">No due date</span>
+                        {% endif %}
+                        {% if order.due_date %}<small class="d-block text-muted">{{ order.due_date }}</small>{% endif %}
+                        {% if order.latest_promise_on %}
+                        <small class="d-block text-muted">Promise: {{ order.latest_promise_on }} · {{ "{:,.2f}".format(order.latest_promise_amount) }} Ks</small>
+                        {% if order.latest_promise_note %}<small class="d-block text-muted">{{ order.latest_promise_note }}</small>{% endif %}
+                        {% endif %}
+                        {% if order.last_reminder_on %}
+                        <small class="d-block text-muted">Last contact: {{ order.last_reminder_on }} · {{ order.last_reminder_method|replace('_', ' ')|title }}</small>
+                        {% if order.last_reminder_note %}<small class="d-block text-muted">{{ order.last_reminder_note }}</small>{% endif %}
+                        {% endif %}
+                        <details class="receivable-follow-up-details">
+                            <summary class="btn btn-sm btn-outline-secondary">Follow up</summary>
+                            <div class="receivable-follow-up-panel dashboard-card">
+                                <form method="post" action="{{ url_for('admin_receivable_due_date_set', order_id=order.id) }}">
+                                    <label class="form-label small" for="due-date-{{ order.id }}">Invoice due date</label>
+                                    <div class="d-flex gap-2">
+                                        <input class="form-control form-control-sm" id="due-date-{{ order.id }}" type="date" name="due_date" value="{{ order.due_date }}">
+                                        <button class="btn btn-sm btn-outline-primary" type="submit">Save</button>
+                                    </div>
+                                </form>
+                                <form method="post" action="{{ url_for('admin_receivable_promise_add', order_id=order.id) }}">
+                                    <label class="form-label small" for="promise-on-{{ order.id }}">Payment promise date</label>
+                                    <input class="form-control form-control-sm mb-2" id="promise-on-{{ order.id }}" type="date" name="promised_on" required>
+                                    <label class="form-label small" for="promise-amount-{{ order.id }}">Promised amount</label>
+                                    <input class="form-control form-control-sm mb-2" id="promise-amount-{{ order.id }}" type="number" name="amount" min="0.01" max="{{ order.balance_due }}" step="0.01" required>
+                                    <label class="form-label small" for="promise-note-{{ order.id }}">Note</label>
+                                    <input class="form-control form-control-sm mb-2" id="promise-note-{{ order.id }}" name="note" maxlength="500">
+                                    <button class="btn btn-sm btn-outline-primary" type="submit">Record promise</button>
+                                </form>
+                                <form method="post" action="{{ url_for('admin_receivable_reminder_add', order_id=order.id) }}">
+                                    <label class="form-label small" for="reminder-on-{{ order.id }}">Contact date</label>
+                                    <input class="form-control form-control-sm mb-2" id="reminder-on-{{ order.id }}" type="date" name="reminded_on" value="{{ today }}" required>
+                                    <label class="form-label small" for="reminder-method-{{ order.id }}">Contact method</label>
+                                    <select class="form-select form-select-sm mb-2" id="reminder-method-{{ order.id }}" name="method">
+                                        <option value="phone">Phone</option>
+                                        <option value="sms">SMS</option>
+                                        <option value="email">Email</option>
+                                        <option value="in_person">In person</option>
+                                        <option value="other">Other</option>
+                                    </select>
+                                    <label class="form-label small" for="reminder-note-{{ order.id }}">Note</label>
+                                    <input class="form-control form-control-sm mb-2" id="reminder-note-{{ order.id }}" name="note" maxlength="500">
+                                    <button class="btn btn-sm btn-outline-primary" type="submit">Log contact</button>
+                                </form>
+                            </div>
+                        </details>
+                    </td>
                     <td class="text-end">{{ "{:,.2f}".format(order.invoice_total) }} Ks</td>
                     <td class="text-end">{{ "{:,.2f}".format(order.paid_amount) }} Ks</td>
                     <td class="text-end fw-semibold">{{ "{:,.2f}".format(order.balance_due) }} Ks</td>
@@ -84,7 +142,7 @@
                     </td>
                 </tr>
             {% else %}
-                <tr><td colspan="8" class="text-center text-muted py-4">No fulfilled invoices have an outstanding balance.</td></tr>
+                <tr><td colspan="9" class="text-center text-muted py-4">No fulfilled invoices have an outstanding balance.</td></tr>
             {% endfor %}
             </tbody>
         </table>

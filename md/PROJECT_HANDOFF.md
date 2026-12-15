@@ -297,10 +297,17 @@ are the principal current data groups:
 | `products`, `id_counter` | Catalog records, internal PK and business Product ID, name/UPC/unit/category, Retail/Wholesale/Base Price/B2C, status, optional Supplier/description/image metadata, generation, monotonic ID allocation. |
 | `price_history`, `activity_log` | Append-oriented price/activity history, with product-generation scoping. |
 | `sales_reps` | Active rep labels and optional mobile credentials/token hash. |
-| `orders`, `order_items` | Order header/status and line-item snapshots; optional outlet, idempotency, mobile snapshot/review, assignment fields. |
+| `orders`, `order_items` | Order header/status and line-item snapshots; optional outlet, payment due date, idempotency, mobile snapshot/review, assignment fields. |
+| `order_payments` | Customer collections with paid date, method, reference, note and staff actor; the cashbook derives customer-payment lines from these records. |
+| `order_payment_promises` | Promised payment date/amount, note and staff actor for collection follow-up. |
+| `order_collection_reminders` | Manually logged customer contacts with date, channel, note and staff actor; no messages are sent automatically. |
 | `catalog_snapshots` | Immutable server-side snapshots used to price offline orders. |
 | `outlets`, `outlet_aliases`, `outlet_visits` | Outlet profiles, alternate names, order/visit linkage, optional coordinates and visit notes/types. |
+| `outlet_merge_log` | Original source profile snapshots and actor/time history for explicitly confirmed outlet merges. |
+| `outlet_duplicate_decisions` | Reversible, staff-attributed decisions marking a suggested outlet pair as distinct. |
+| `business_settings` | Tax estimate rate, configurable outlet duplicate radius, office coordinates, and delivery GPS mismatch threshold. |
 | `delivery_assignments`, `delivery_attempts`, `delivery_attempt_items` | Assignment history and retry-safe quantity outcomes. |
+| `delivery_gps_reviews` | Staff actor/time for GPS discrepancies reviewed against the current threshold. |
 | `delivery_handovers`, `delivery_handover_items` | Rep-declared collection batches and admin verification/discrepancies. |
 | `stock_balances`, `stock_movements` | Current balances and movement ledger with product identity snapshots. |
 | `stock_counts`, `stock_count_lines` | Draft/approved count headers and per-product physical/book quantities. |
@@ -404,13 +411,23 @@ per-item results; a batch can contain successful and failed records.
 | GET | `/admin/orders` | Orders and optional date filter. |
 | GET | `/admin/orders/<int:order_id>` | Order detail/history. |
 | POST | `/admin/orders/<int:order_id>/status`, `/admin/orders/<int:order_id>/delete` | Status update or guarded deletion. |
+| GET | `/admin/receivables` | Review open fulfilled invoices, due dates, aging and follow-up history. |
+| POST | `/admin/receivables/<int:order_id>/payments`, `/due-date`, `/promises`, `/reminders` | Finance-only collection, due-date and manual follow-up actions. |
 | GET | `/admin/deliveries` | Assignment board and cash handover review. |
 | POST | `/admin/deliveries/<int:order_id>/assign` | Assign/reassign an order. |
 | POST | `/admin/deliveries/handovers/<int:handover_id>/verify` | Verify handover and actual received cash. |
+| GET | `/admin/deliveries/gps-review` | List successful-delivery GPS mismatches against the configured threshold; supports `rep_id`, `from`, and `to` filters and subtracts both GPS accuracy estimates. |
+| POST | `/admin/deliveries/gps-settings` | Set the mismatch threshold from 20–10,000 meters (default 200). |
+| POST | `/admin/deliveries/gps-review/<int:attempt_id>/review` | Record staff review of a current mismatch. |
+| GET | `/admin/notifications` | Show permission-scoped actionable alerts and recent order edits to authenticated staff. |
 | GET/POST | `/admin/outlets` | Outlet directory/profile creation. |
 | GET | `/admin/outlets/<int:outlet_id>` | Outlet profile, aliases, orders, visits. |
 | POST | `/admin/outlets/<int:outlet_id>/edit` | Edit profile. |
 | POST | `/admin/outlets/<int:outlet_id>/aliases`, `/admin/outlets/<int:outlet_id>/aliases/<int:alias_id>/delete` | Add/delete aliases. |
+| POST | `/admin/outlets/merge` | Merge an explicitly selected source into a primary outlet; moves orders, visits and aliases and records the source profile snapshot. |
+| POST | `/admin/outlets/duplicates/dismiss`, `/admin/outlets/duplicates/restore` | Mark a suggested pair as separate or restore its duplicate warning. |
+| POST | `/admin/outlets/<int:outlet_id>/location/reset` | Clear the learned outlet pin without deleting visit GPS history. |
+| GET/POST | `/admin/outlets/location-settings` | Configure the outlet duplicate radius and optional office reference pin. |
 | GET | `/admin/sales-report` | Date- and rep-filtered report. |
 | GET/POST | `/admin/inventory`, `/admin/inventory/movement` | Balance/ledger and manual receipt/issue. |
 | GET | `/admin/stock-counts` | Stock-count list. |
@@ -486,11 +503,12 @@ iOS validation remains important.
 - The live app now has staff team/department labels, order and finance
   audit records, customer payment records, and a money book/cashbox.
   Audit review now combines catalog changes, order edits, stock movements,
-  and finance actions with owner-only handled markers. Remaining gaps include
-  notification-center alerts, contractual invoice due dates/promises/
-  reminders, guided advisor, and first-run/outlet portals. Insights, margin,
-  tax estimates, and market-price notes are not an accounting/tax compliance
-  system.
+  and finance actions with owner-only handled markers. The notification center
+  now shows permission-scoped cashbox, backup, delivery GPS, and owner audit
+  alerts, plus recent order edits with per-staff unread counts. Remaining gaps include
+  contractual invoice due dates/promises/reminders, guided advisor, and
+  first-run/outlet portals. Insights, margin, tax estimates, and market-price
+  notes are not an accounting/tax compliance system.
 - No Android APK/client is part of this repository; the field client is
   the web PWA.
 - Local translation is partial, as described above.
@@ -513,11 +531,11 @@ Current test suite files:
 | Test file | Coverage |
 |---|---|
 | `tests/test_mobile_sync.py` | Rep login/auth, safe catalog fields, snapshot prices, price mismatch, idempotent retry, token revocation. |
-| `tests/test_outlets.py` | Order/visit links, standalone visit retry, aliases, ambiguity handling, GPS validation, outlet admin pages. |
+| `tests/test_outlets.py` | Order/visit links and retry, aliases, ambiguity/GPS validation, proximity suggestions, dismiss/restore, pin reset, outlet admin pages, and safe merge history/collision checks. |
 | `tests/test_sales_report.py` | Status/date/rep aggregation and cancelled-line handling. |
 | `tests/test_inventory.py` | Ledger safety, stock-count approval, product deletion/reuse constraints, purchase receiving/cancellation. |
 | `tests/test_settlements.py` | Settlement eligibility, snapshot math, supplier-return stock movement, state transitions, and admin access. |
-| `tests/test_delivery.py` | Assignment/auth, stock issue atomicity/idempotency, partial/failed delivery, collection limits, handovers, rep deletion. |
+| `tests/test_delivery.py` | Assignment/auth, stock issue atomicity/idempotency, partial/failed delivery, collection limits, handovers, GPS mismatch threshold/review and order-pin precedence, rep deletion. |
 | `tests/test_language.py` | Cookie persistence, safe local redirect, language fallback, public/admin selector. |
 | `tests/test_config_security.py` | Production required settings and development fallback behavior. |
 | `tests/test_image_upload_helpers.py` | Push failures, admin/image pages, config, image conversion, Excel validation/audit, thumbnails, ZIP upload, price metadata. |
@@ -700,10 +718,11 @@ readiness**; workflows should be tested and reviewed before migration.
 - Customer payments are separate payment records against an order, with
   amount/date/method/note and add/delete actions. This permits partial
   payments rather than only marking an entire order paid. Finance users can
-  review fulfilled invoices by outlet and age, and record capped collections
-  from the receivables page; aging is measured from the order date because
-  invoices do not currently have contractual due dates. The money book
-  derives customer-payment lines from these records.
+  set an invoice due date, record capped collections and dated payment
+  promises, and log manual contact attempts from the receivables page. Aging
+  uses the due date when present and falls back to the order date. Reminder
+  entries are activity records only; the app does not send SMS or email.
+  The money book derives customer-payment lines from payment records.
 - Order create/edit changes are recorded and exposed to notifications/
   audit mechanisms; order form tokens help guard duplicate submissions.
 
@@ -757,12 +776,15 @@ readiness**; workflows should be tested and reviewed before migration.
   geographic pin. Alternate spellings are managed as aliases.
 - Visits are linked to reps/outlets and surfaced as visit frequency and
   date-filtered visit reports.
-- GPS proximity can suggest an existing outlet or flag possible nearby
-  duplicate outlets. Users can inspect the pair, mark them as distinct,
-  dismiss duplicate warning, merge duplicates, or reset a moved outlet's
-  learned pin.
-- Office location and proximity tolerance are configurable; GPS mismatch
-  threshold for sold-vs-delivered locations is separately configurable.
+- The admin directory suggests exact normalized name/alias matches and
+  opted-in outlet pins within the configurable 0–5,000 m radius (default
+  100 m; zero disables GPS suggestions). Staff can inspect the pair, mark it
+  as distinct (and later restore the suggestion), merge duplicates, or reset
+  a moved outlet's learned pin. Resetting the pin retains historical visit GPS.
+- Admins can save an optional office reference pin, or fill it from the
+  browser's current location. Visit GPS within 20 m of it is not logged as an
+  outlet visit or used to learn an outlet pin; existing pins and visit history
+  remain unchanged. The pin is not used for delivery checks.
 - Outlet merge/reattribution affects linked outlet identity and history;
   it is a destructive domain operation and needs careful migration tests.
 
@@ -960,11 +982,12 @@ history, and accounting meaning explicitly.
 | Language selector | English/Myanmar/Chinese; partial local UI translation | Translation helper/language selector; coverage varies |
 | Public online sales orders | Implemented; current server pricing | Full invoice workflow, tiers, discounts, outlets, payments/editing |
 | Offline sales | Encrypted PWA queue, snapshots, orders/visits | PWA catalog, own-order cache, offline order edits |
-| Outlets/aliases/visits/GPS | Structured profiles, aliases, visit history, optional GPS, plus date/rep/type-filtered visit analytics | Broader CRM, area/pin/merge/duplicate tooling |
-| Delivery | Assignment, partial delivery, stock posting, failure, cash handover | Dispatch, offline delivery, GPS checks, handover/review |
+| Outlets/aliases/visits/GPS | Structured profiles, aliases, visit history, optional GPS, visit analytics, exact name/alias and configurable proximity suggestions, dismiss/restore, confirmed audited merge, pin reset, and office reference pin settings | Office-location-based proximity checks and additional GPS workflows |
+| Delivery | Assignment, partial delivery, stock posting, failure, cash handover, and configurable successful-delivery GPS mismatch review with rep/date filters (20–10,000 m, default 200 m) | Dispatch and offline delivery enhancements |
+| Notifications | Permission-scoped cashbox/backup/delivery GPS alerts and owner audit queue; recent order edits with per-staff unread counts | Persistent notifications center and domain-scoped alerts |
 | Stock ledger/counts/expiry/locations | Location-aware ledger/counts and transfers; purchase/delivery/return movements; dated batches show remaining stock and use earliest-expiry-first issue allocation | Stock/expiry, locations and returns/damage workflows |
 | Supplier purchasing | POs/partial receiving, demand buy list, supplier requests, settlements and supplier returns | Purchase checking, costs/FX, buy planning, requests/settlements |
-| Customer payments/credit | Partial payments, outlet credit limits, fulfilled-invoice aging by outlet, and finance-authorized collection entry | Order payments, credit limits and money/at-risk views |
+| Customer payments/credit | Partial payments, outlet credit limits, due-date aging, payment promises and manually logged collection contacts | Automated reminder delivery and richer money/at-risk views |
 | Cashbox/expenses/profit | Money book, cashbox count/dual verification, expenses by payment method, estimated margin | Cashbook, expenses, cashbox, profit |
 | Reporting/analysis | Date/rep-filtered sales, product and field-visit analysis; monthly margin/expense insight and outstanding delivered-invoice review | Sales/visit/product analysis, profit and at-risk views |
 | Audit/notifications | Owner-only review feed aggregates catalog, order-edit, stock and finance records; handled markers are separate from source events | Broader audit/handled notices and order-edit notifications |

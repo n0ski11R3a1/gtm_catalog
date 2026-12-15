@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import hashlib
+import json
 import math
 import re
 import secrets
@@ -132,21 +133,31 @@ db.init_db()
 def validate_excel(path):
 
     try:
-        df = pd.read_excel(
-            path,
-            sheet_name="Product Catalog"
-        )
+        df, import_format = db.read_catalog_excel(path)
     except Exception as e:
         return False, str(e)
 
-    missing = []
-
-    for col in REQUIRED_COLUMNS:
-        if col not in df.columns:
-            missing.append(col)
+    required_columns = (
+        REQUIRED_COLUMNS
+        if import_format == "catalog"
+        else [
+            "Product ID",
+            "Product Name",
+            "Category",
+            "Unit",
+            "Supplier",
+            "Stock",
+            "Retail",
+            "Wholesale",
+        ]
+    )
+    missing = [col for col in required_columns if col not in df.columns]
 
     if missing:
         return False, f"Missing columns: {', '.join(missing)}"
+
+    if df.empty:
+        return False, "No product rows found in the worksheet."
 
     # Product IDs must be present and unique once spaces and case are
     # ignored. The official catalog export contains legacy filler rows
@@ -199,6 +210,7 @@ _STAFF_PERMISSION_KEYS = frozenset(db.STAFF_PERMISSION_KEYS)
 _ENDPOINT_PERMISSIONS = {
     "admin": "dashboard.view",
     "home": "catalog.view",
+    "catalog_updates": "catalog.view",
     "product_detail": "catalog.view",
     "gallery_home": "catalog.view",
     "product_thumbnail": "catalog.view",
@@ -233,6 +245,10 @@ _ENDPOINT_PERMISSIONS = {
     "admin_deliveries": "deliveries.manage",
     "admin_delivery_assign": "deliveries.manage",
     "admin_delivery_handover_verify": "deliveries.manage",
+    "admin_delivery_gps_review": "deliveries.manage",
+    "admin_delivery_gps_settings": "deliveries.manage",
+    "admin_delivery_gps_mismatch_review": "deliveries.manage",
+    "admin_notifications": None,
     "admin_returns": "returns.manage",
     "admin_return_check": "returns.manage",
     "admin_outlets": "outlets.manage",
@@ -240,11 +256,19 @@ _ENDPOINT_PERMISSIONS = {
     "admin_outlet_edit": "outlets.manage",
     "admin_outlet_alias_add": "outlets.manage",
     "admin_outlet_alias_delete": "outlets.manage",
+    "admin_outlet_merge": "outlets.manage",
+    "admin_outlet_duplicate_dismiss": "outlets.manage",
+    "admin_outlet_duplicate_restore": "outlets.manage",
+    "admin_outlet_location_reset": "outlets.manage",
+    "admin_outlet_location_settings": "outlets.manage",
     "admin_sales_report": "sales_report.view",
     "admin_finance": "finance.manage",
     "admin_insights": "finance.manage",
     "admin_receivables": "finance.manage",
     "admin_receivable_payment_add": "finance.manage",
+    "admin_receivable_due_date_set": "finance.manage",
+    "admin_receivable_promise_add": "finance.manage",
+    "admin_receivable_reminder_add": "finance.manage",
     "admin_tax": "finance.manage",
     "admin_tax_rate": "finance.manage",
     "admin_market_prices": "products.manage",
@@ -447,9 +471,20 @@ def _default_staff_destination(user):
 @app.context_processor
 def inject_staff_user():
     user = current_staff_user()
+    notification_unread_count = 0
+    if user and "orders.manage" in user["permissions"]:
+        staff_key = (
+            "legacy-owner"
+            if user["is_legacy_admin"]
+            else f"staff:{user['id']}"
+        )
+        notification_unread_count = db.get_staff_notification_unread_count(
+            staff_key
+        )
     return {
         "current_staff": user,
         "staff_can": has_staff_permission,
+        "notification_unread_count": notification_unread_count,
         "staff_landing_url": (
             _default_staff_destination(user) if user else url_for("login")
         ),
@@ -862,6 +897,11 @@ def home():
         categories=categories,
         reps=reps
     )
+
+
+@app.route("/updates")
+def catalog_updates():
+    return render_template("catalog_updates.html")
 
 
 @app.route("/product/<product_id_slug>")
@@ -2905,7 +2945,100 @@ def admin_deliveries():
         stock_locations=db.get_stock_locations(),
         handovers=db.get_delivery_handovers(day),
         selected_date=day,
+        gps_mismatch_count=len(db.get_delivery_gps_mismatches()),
     )
+
+
+@app.route("/admin/deliveries/gps-review")
+def admin_delivery_gps_review():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    requested_from = request.args.get("from", "").strip()
+    requested_to = request.args.get("to", "").strip()
+    try:
+        if requested_from:
+            datetime.strptime(requested_from, "%Y-%m-%d")
+        if requested_to:
+            datetime.strptime(requested_to, "%Y-%m-%d")
+    except ValueError:
+        flash("Date filters must use YYYY-MM-DD format.", "danger")
+        requested_from = ""
+        requested_to = ""
+    reps = db.get_delivery_gps_review_reps()
+    try:
+        selected_rep_id = int(request.args.get("rep_id", "0") or "0")
+    except ValueError:
+        selected_rep_id = 0
+    available_rep_ids = {rep["id"] for rep in reps}
+    if selected_rep_id not in available_rep_ids:
+        selected_rep_id = 0
+    mismatches = db.get_delivery_gps_mismatches(
+        include_reviewed=True,
+        rep_id=selected_rep_id or None,
+        from_date=requested_from or None,
+        to_date=requested_to or None,
+    )
+    return render_template(
+        "admin_delivery_gps_review.html",
+        settings=db.get_delivery_gps_settings(),
+        reps=reps,
+        selected_rep_id=selected_rep_id,
+        selected_from_date=requested_from,
+        selected_to_date=requested_to,
+        mismatches=mismatches,
+        open_count=sum(1 for mismatch in mismatches if not mismatch["reviewed_at"]),
+    )
+
+
+@app.route("/admin/deliveries/gps-settings", methods=["POST"])
+def admin_delivery_gps_settings():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.save_delivery_gps_settings(
+            request.form.get("mismatch_threshold_m", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Delivery GPS mismatch threshold saved.", "success")
+    return redirect(url_for(
+        "admin_delivery_gps_review",
+        **{
+            "from": request.form.get("from", ""),
+            "to": request.form.get("to", ""),
+            "rep_id": request.form.get("rep_id", ""),
+        },
+    ))
+
+
+@app.route(
+    "/admin/deliveries/gps-review/<int:attempt_id>/review", methods=["POST"]
+)
+def admin_delivery_gps_mismatch_review(attempt_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.mark_delivery_gps_mismatch_reviewed(
+            attempt_id,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash(f"GPS discrepancy for delivery attempt #{attempt_id} reviewed.", "success")
+    return redirect(url_for(
+        "admin_delivery_gps_review",
+        **{
+            "from": request.form.get("from", ""),
+            "to": request.form.get("to", ""),
+            "rep_id": request.form.get("rep_id", ""),
+        },
+    ))
 
 
 @app.route("/admin/deliveries/<int:order_id>/assign", methods=["POST"])
@@ -3032,10 +3165,56 @@ def admin_outlets():
         return redirect(url_for("admin_outlets"))
 
     outlets = db.get_all_outlets()
+    location_settings = db.get_outlet_location_settings()
+    all_duplicate_candidates = db.get_outlet_merge_candidates(include_dismissed=True)
+    dismissed_candidates = [
+        candidate for candidate in all_duplicate_candidates
+        if candidate["dismissed"]
+    ]
+    show_dismissed = request.args.get("show_dismissed") == "1"
+    duplicate_candidates = [
+        candidate for candidate in all_duplicate_candidates
+        if show_dismissed or not candidate["dismissed"]
+    ]
     return render_template(
         "admin_outlets.html",
         outlets=outlets,
+        duplicate_candidates=duplicate_candidates,
+        dismissed_count=len(dismissed_candidates),
+        show_dismissed=show_dismissed,
+        duplicate_radius_m=location_settings["duplicate_radius_m"],
         shop_type_options=SHOP_TYPE_OPTIONS,
+    )
+
+
+@app.route("/admin/outlets/location-settings", methods=["GET", "POST"])
+def admin_outlet_location_settings():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    settings = db.get_outlet_location_settings()
+    if request.method == "POST":
+        submitted_settings = {
+            "duplicate_radius_m": request.form.get("duplicate_radius_m", ""),
+            "office_latitude": request.form.get("office_latitude", ""),
+            "office_longitude": request.form.get("office_longitude", ""),
+        }
+        try:
+            db.save_outlet_location_settings(
+                submitted_settings["duplicate_radius_m"],
+                submitted_settings["office_latitude"],
+                submitted_settings["office_longitude"],
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            settings.update(submitted_settings)
+        else:
+            flash("Outlet GPS settings saved.", "success")
+            return redirect(url_for("admin_outlet_location_settings"))
+    return render_template(
+        "admin_outlet_location_settings.html",
+        settings=settings,
     )
 
 
@@ -3054,6 +3233,23 @@ def admin_outlet_detail(outlet_id):
         outlet=outlet,
         shop_type_options=SHOP_TYPE_OPTIONS,
     )
+
+
+@app.route("/admin/outlets/<int:outlet_id>/location/reset", methods=["POST"])
+def admin_outlet_location_reset(outlet_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.reset_outlet_location(outlet_id)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash(
+            "Outlet map pin reset. Previously recorded visit locations remain in history.",
+            "success",
+        )
+    return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
 
 
 @app.route("/admin/outlets/<int:outlet_id>/edit", methods=["POST"])
@@ -3112,6 +3308,68 @@ def admin_outlet_alias_delete(outlet_id, alias_id):
     db.delete_outlet_alias(outlet_id, alias_id)
     flash("Outlet alias removed.", "success")
     return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
+
+
+@app.route("/admin/outlets/merge", methods=["POST"])
+def admin_outlet_merge():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        source_id = int(request.form.get("source_id", ""))
+        target_id = int(request.form.get("target_id", ""))
+        result = db.merge_outlets(
+            source_id,
+            target_id,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except (TypeError, ValueError) as exc:
+        flash(str(exc), "danger")
+    else:
+        flash(
+            f"Outlet “{result['source_name']}” merged into "
+            f"“{result['target_name']}”. "
+            f"{result['orders_moved']} orders and {result['visits_moved']} visits moved.",
+            "success",
+        )
+    return redirect(url_for("admin_outlets"))
+
+
+@app.route("/admin/outlets/duplicates/dismiss", methods=["POST"])
+def admin_outlet_duplicate_dismiss():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        first_id = int(request.form.get("first_id", ""))
+        second_id = int(request.form.get("second_id", ""))
+        db.set_outlet_duplicate_dismissed(
+            first_id,
+            second_id,
+            True,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except (TypeError, ValueError) as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Duplicate suggestion marked as separate outlets.", "success")
+    return redirect(url_for("admin_outlets"))
+
+
+@app.route("/admin/outlets/duplicates/restore", methods=["POST"])
+def admin_outlet_duplicate_restore():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        first_id = int(request.form.get("first_id", ""))
+        second_id = int(request.form.get("second_id", ""))
+        db.set_outlet_duplicate_dismissed(first_id, second_id, False)
+    except (TypeError, ValueError) as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Duplicate suggestion restored for review.", "success")
+    return redirect(url_for("admin_outlets", show_dismissed="1"))
 
 
 @app.route("/admin/sales-report")
@@ -3272,6 +3530,66 @@ def admin_receivable_payment_add(order_id):
         flash(str(exc), "danger")
     else:
         flash("Customer collection recorded.", "success")
+    return redirect(url_for("admin_receivables"))
+
+
+@app.route(
+    "/admin/receivables/<int:order_id>/due-date", methods=["POST"]
+)
+def admin_receivable_due_date_set(order_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.set_receivable_due_date(order_id, request.form.get("due_date", ""))
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Invoice due date updated.", "success")
+    return redirect(url_for("admin_receivables"))
+
+
+@app.route(
+    "/admin/receivables/<int:order_id>/promises", methods=["POST"]
+)
+def admin_receivable_promise_add(order_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.add_order_payment_promise(
+            order_id,
+            request.form.get("promised_on", ""),
+            request.form.get("amount", ""),
+            request.form.get("note", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Payment promise recorded.", "success")
+    return redirect(url_for("admin_receivables"))
+
+
+@app.route(
+    "/admin/receivables/<int:order_id>/reminders", methods=["POST"]
+)
+def admin_receivable_reminder_add(order_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.add_order_collection_reminder(
+            order_id,
+            request.form.get("reminded_on", ""),
+            request.form.get("method", "phone"),
+            request.form.get("note", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Collection reminder logged.", "success")
     return redirect(url_for("admin_receivables"))
 
 
@@ -3721,6 +4039,156 @@ def admin_audit_handled(source, record_id):
                 "to": request.form.get("to", ""),
             },
         )
+    )
+
+
+@app.route("/admin/notifications")
+def admin_notifications():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    user = current_staff_user()
+    permissions = user["permissions"]
+    is_owner = _can_manage_owner_accounts(user)
+    alerts = []
+    order_edits = []
+    show_order_edits = "orders.manage" in permissions
+    show_audit = is_owner
+    show_finance = "finance.manage" in permissions
+
+    conn = db.get_db_connection()
+    try:
+        if show_order_edits:
+            edits = conn.execute(
+                """
+                SELECT e.id, e.order_id, e.actor, e.before_json, e.after_json,
+                       e.created_at, o.outlet_name, o.rep_name
+                FROM order_edit_log e
+                JOIN orders o ON o.id = e.order_id
+                ORDER BY e.id DESC
+                LIMIT 100
+                """
+            ).fetchall()
+            for edit in edits:
+                try:
+                    before = json.loads(edit["before_json"])
+                    after = json.loads(edit["after_json"])
+                except (TypeError, ValueError):
+                    summary = "Order details were updated."
+                else:
+                    changed = []
+                    if before.get("invoice_discount") != after.get("invoice_discount"):
+                        changed.append("Invoice discount updated")
+                    before_items = {
+                        item["id"]: item for item in before.get("items", [])
+                        if isinstance(item, dict) and "id" in item
+                    }
+                    after_items = {
+                        item["id"]: item for item in after.get("items", [])
+                        if isinstance(item, dict) and "id" in item
+                    }
+                    if before_items != after_items:
+                        changed.append("Line quantities or pricing updated")
+                    summary = "; ".join(changed) or "Order details were updated."
+                order_edits.append({**dict(edit), "summary": summary})
+            if order_edits:
+                staff_key = (
+                    "legacy-owner"
+                    if user["is_legacy_admin"]
+                    else f"staff:{user['id']}"
+                )
+                db.mark_staff_order_edits_seen(
+                    staff_key, max(edit["id"] for edit in order_edits)
+                )
+    finally:
+        conn.close()
+
+    if "deliveries.manage" in permissions:
+        gps_mismatches = db.get_delivery_gps_mismatches()
+        if gps_mismatches:
+            alerts.append({
+                "title": "Delivery GPS review",
+                "text": f"{len(gps_mismatches)} delivered GPS discrepancy "
+                        f"{'needs' if len(gps_mismatches) == 1 else 'need'} review.",
+                "href": url_for("admin_delivery_gps_review"),
+            })
+
+    if show_finance:
+        cashbook._ensure_schema()
+        conn = db.get_db_connection()
+        try:
+            cash_count = conn.execute(
+                """
+                SELECT cash_date, difference
+                FROM cashbox_days
+                WHERE counted IS NOT NULL AND difference IS NOT NULL
+                ORDER BY cash_date DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        finally:
+            conn.close()
+        if cash_count and abs(float(cash_count["difference"] or 0)) > 0.5:
+            alerts.append({
+                "title": "Cashbox discrepancy",
+                "text": f"Cash count for {cash_count['cash_date']} differs from "
+                        f"the book by {abs(float(cash_count['difference'])):,.2f}.",
+                "href": url_for(
+                    "cashbook.cashbox_day", cash_date=cash_count["cash_date"]
+                ),
+            })
+
+    if is_owner:
+        conn = db.get_db_connection()
+        try:
+            pending_audit = 0
+            for source, source_info in _AUDIT_SOURCES.items():
+                table_name = source_info[1]
+                pending_audit += conn.execute(
+                    f"""
+                    SELECT COUNT(*) AS count
+                    FROM {table_name} source_row
+                    LEFT JOIN audit_review_state review
+                      ON review.source = ? AND review.source_id = source_row.id
+                    WHERE review.source_id IS NULL
+                    """,
+                    (source,),
+                ).fetchone()["count"]
+        finally:
+            conn.close()
+        if pending_audit:
+            alerts.append({
+                "title": "Audit review",
+                "text": f"{pending_audit} audit "
+                        f"{'entry needs' if pending_audit == 1 else 'entries need'} review.",
+                "href": url_for("admin_audit"),
+            })
+
+        regular_backups = [
+            backup for backup in _managed_backup_files() if not backup["safety"]
+        ]
+        latest_backup = regular_backups[0] if regular_backups else None
+        if (
+            latest_backup is None
+            or (datetime.now() - latest_backup["modified"]).days >= 15
+        ):
+            alerts.append({
+                "title": "Database backup",
+                "text": (
+                    "No managed backup has been created yet."
+                    if latest_backup is None
+                    else "The most recent managed backup is at least 15 days old."
+                ),
+                "href": url_for("admin_backups"),
+            })
+
+    return render_template(
+        "admin_notifications.html",
+        alerts=alerts,
+        order_edits=order_edits,
+        show_order_edits=show_order_edits,
+        show_audit=show_audit,
+        show_finance=show_finance,
     )
 
 
@@ -5397,7 +5865,11 @@ def upload():
         )
 
         before_id = db.get_latest_activity_id()
-        row_count, reused_id_warnings = db.import_excel_into_db(EXCEL_FILE, replace=True)
+        current_user = current_staff_user()
+        actor = current_user["display_name"] if current_user else "catalog upload"
+        row_count, reused_id_warnings = db.import_excel_into_db(
+            EXCEL_FILE, replace=True, actor=actor
+        )
         notify_activity_since(before_id)
 
         flash(

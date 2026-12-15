@@ -45,7 +45,7 @@
     {% if admin_ui %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v='35') }}">
     {% endif %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-reboot.css', v='7') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-reboot.css', v='14') }}">
 </head>
 
 <body>
@@ -67,6 +67,9 @@
             {% if staff_can('dashboard.view') %}
             <a class="{% if request.endpoint == 'admin' %}active{% endif %}" href="{{ url_for('admin') }}"><i class="bi bi-grid-1x2-fill"></i><span>Overview</span></a>
             {% endif %}
+            {% if current_staff %}
+            <a class="{% if request.endpoint == 'admin_notifications' %}active{% endif %}" href="{{ url_for('admin_notifications') }}"><i class="bi bi-bell"></i><span>Notifications</span>{% if notification_unread_count %}<span class="badge rounded-pill text-bg-danger ms-auto" aria-label="{{ notification_unread_count }} unread order changes">{{ notification_unread_count }}</span>{% endif %}</a>
+            {% endif %}
             {% if staff_can('products.manage') %}
             <a class="{% if request.endpoint in ('admin_products', 'admin_product_add', 'admin_product_edit', 'admin_product_images') %}active{% endif %}" href="{{ url_for('admin_products') }}"><i class="bi bi-box-seam"></i><span>Products</span></a>
             <a class="{% if request.endpoint in ('admin_images', 'admin_upload_images') %}active{% endif %}" href="{{ url_for('admin_images') }}"><i class="bi bi-images"></i><span>Media Library</span></a>
@@ -76,13 +79,13 @@
             <a class="{% if request.endpoint in ('admin_orders', 'admin_order_detail', 'admin_order_invoice') %}active{% endif %}" href="{{ url_for('admin_orders') }}"><i class="bi bi-receipt"></i><span>Orders</span></a>
             {% endif %}
             {% if staff_can('deliveries.manage') %}
-            <a class="{% if request.endpoint in ('admin_deliveries', 'admin_delivery_assign', 'admin_delivery_handover_verify') %}active{% endif %}" href="{{ url_for('admin_deliveries') }}"><i class="bi bi-truck"></i><span>Deliveries</span></a>
+            <a class="{% if request.endpoint in ('admin_deliveries', 'admin_delivery_assign', 'admin_delivery_handover_verify', 'admin_delivery_gps_review', 'admin_delivery_gps_settings', 'admin_delivery_gps_mismatch_review') %}active{% endif %}" href="{{ url_for('admin_deliveries') }}"><i class="bi bi-truck"></i><span>Deliveries</span></a>
             {% endif %}
             {% if staff_can('returns.manage') %}
             <a class="{% if request.endpoint in ('admin_returns', 'admin_return_check') %}active{% endif %}" href="{{ url_for('admin_returns') }}"><i class="bi bi-arrow-return-left"></i><span>Returns / Damage</span></a>
             {% endif %}
             {% if staff_can('outlets.manage') %}
-            <a class="{% if request.endpoint in ('admin_outlets', 'admin_outlet_detail', 'admin_outlet_edit', 'admin_outlet_alias_add', 'admin_outlet_alias_delete') %}active{% endif %}" href="{{ url_for('admin_outlets') }}"><i class="bi bi-shop"></i><span>Outlets</span></a>
+            <a class="{% if request.endpoint in ('admin_outlets', 'admin_outlet_detail', 'admin_outlet_edit', 'admin_outlet_alias_add', 'admin_outlet_alias_delete', 'admin_outlet_merge', 'admin_outlet_duplicate_dismiss', 'admin_outlet_duplicate_restore', 'admin_outlet_location_reset', 'admin_outlet_location_settings') %}active{% endif %}" href="{{ url_for('admin_outlets') }}"><i class="bi bi-shop"></i><span>Outlets</span></a>
             {% endif %}
             {% if staff_can('sales_report.view') %}
             <a class="{% if request.endpoint == 'admin_sales_report' %}active{% endif %}" href="{{ url_for('admin_sales_report') }}"><i class="bi bi-graph-up-arrow"></i><span>Sales report</span></a>
@@ -92,7 +95,7 @@
             <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('cashbook.money_') %}active{% endif %}" href="{{ url_for('cashbook.money_page') }}"><i class="bi bi-journal-text"></i><span>Money book</span></a>
             <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('cashbook.cashbox_') %}active{% endif %}" href="{{ url_for('cashbook.cashbox_list') }}"><i class="bi bi-safe2"></i><span>Daily cashbox</span></a>
             <a class="admin-side-nav-child {% if request.endpoint == 'admin_insights' %}active{% endif %}" href="{{ url_for('admin_insights') }}"><i class="bi bi-lightbulb"></i><span>Business insights</span></a>
-            <a class="admin-side-nav-child {% if request.endpoint in ('admin_receivables', 'admin_receivable_payment_add') %}active{% endif %}" href="{{ url_for('admin_receivables') }}"><i class="bi bi-wallet2"></i><span>Receivables</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint in ('admin_receivables', 'admin_receivable_payment_add', 'admin_receivable_due_date_set', 'admin_receivable_promise_add', 'admin_receivable_reminder_add') %}active{% endif %}" href="{{ url_for('admin_receivables') }}"><i class="bi bi-wallet2"></i><span>Receivables</span></a>
             <a class="admin-side-nav-child {% if request.endpoint in ('admin_tax', 'admin_tax_rate') %}active{% endif %}" href="{{ url_for('admin_tax') }}"><i class="bi bi-receipt-cutoff"></i><span>Tax estimate</span></a>
             {% endif %}
             {% if staff_can('inventory.manage') %}
@@ -137,14 +140,19 @@
         </nav>
 
         <div class="admin-sidebar-footer">
-            <label class="ui-language-control" for="uiLanguage">
-                <span>Language</span>
-                <select id="uiLanguage" data-language-selector aria-label="Language">
-                    {% for code, label in ui_languages %}
-                    <option value="{{ code }}" {% if ui_language == code %}selected{% endif %}>{{ label }}</option>
-                    {% endfor %}
-                </select>
-            </label>
+            <details class="admin-settings-menu">
+                <summary><i class="bi bi-gear"></i><span>Settings</span></summary>
+                <div class="admin-settings-panel">
+                    <label class="ui-language-control" for="uiLanguage">
+                        <span>Language</span>
+                        <select id="uiLanguage" data-language-selector aria-label="Language">
+                            {% for code, label in ui_languages %}
+                            <option value="{{ code }}" {% if ui_language == code %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                </div>
+            </details>
             <div class="admin-sidebar-footer-actions">
                 {% if staff_can('catalog.view') %}
                 <a class="admin-catalog-link" href="{{ url_for('home') }}"><i class="bi bi-shop-window"></i><span>Open catalog</span><i class="bi bi-arrow-up-right"></i></a>
@@ -161,21 +169,10 @@
         </header>
 {% endif %}
 
-{% if not admin_ui %}
-<div class="public-language-control">
-    {% if current_staff %}
-    <span class="text-muted small">Signed in: {{ current_staff.display_name }}</span>
-    {% if staff_landing_url != url_for('home') %}
-    <a class="small" href="{{ staff_landing_url }}">Workspace</a>
-    {% endif %}
-    <a class="small" href="{{ url_for('logout') }}">Log out</a>
-    {% endif %}
-    <label for="uiLanguage">Language</label>
-    <select id="uiLanguage" data-language-selector aria-label="Language">
-        {% for code, label in ui_languages %}
-        <option value="{{ code }}" {% if ui_language == code %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-    </select>
+{% if not admin_ui and request.endpoint not in ('home', 'gallery_home', 'gallery_category', 'product_detail') %}
+<div class="public-settings-control">
+    {% from "_public_settings_menu.html" import render_public_settings_menu with context %}
+    {{ render_public_settings_menu() }}
 </div>
 {% endif %}
 
@@ -236,8 +233,8 @@ src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.j
 <script src="{{ url_for('static', filename='js/catalog-filters.js') }}"></script>
 <script src="{{ url_for('static', filename='js/price-badges.js', v='2') }}"></script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
-<script src="{{ url_for('static', filename='js/offline-orders.js', v='2') }}"></script>
-<script src="{{ url_for('static', filename='js/language.js', v='1') }}"></script>
+<script src="{{ url_for('static', filename='js/offline-orders.js', v='3') }}"></script>
+<script src="{{ url_for('static', filename='js/language.js', v='3') }}"></script>
 {% if admin_ui %}<script src="{{ url_for('static', filename='js/admin-confirm.js', v='1') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='js/flash-notifications.js', v='1') }}"></script>
 

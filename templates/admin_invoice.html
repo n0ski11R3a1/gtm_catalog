@@ -33,6 +33,7 @@
         <div><small class="text-muted d-block">Sales representative</small><strong>{{ order.rep_name }}</strong></div>
         <div><small class="text-muted d-block">Order status</small><strong>{{ order.status }}</strong></div>
         <div><small class="text-muted d-block">Price basis</small><strong>Retail / wholesale by line</strong></div>
+        {% if order.due_date %}<div><small class="text-muted d-block">Payment due date</small><strong>{{ order.due_date }}</strong></div>{% endif %}
     </section>
     <div class="table-responsive">
         <table class="table table-sm align-middle">

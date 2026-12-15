@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Delivery GPS review{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Delivery GPS review</h2>
+        <p class="text-muted mb-0">Compare the delivery pin with the order visit pin, or the outlet's learned pin when no order visit pin exists. Reported GPS accuracy is subtracted before flagging.</p>
+    </div>
+    <a href="{{ url_for('admin_deliveries') }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Delivery operations</a>
+</div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Mismatch threshold</h3>
+    <form method="post" action="{{ url_for('admin_delivery_gps_settings') }}" class="row g-3 align-items-end">
+        <input type="hidden" name="from" value="{{ selected_from_date }}">
+        <input type="hidden" name="to" value="{{ selected_to_date }}">
+        <input type="hidden" name="rep_id" value="{{ selected_rep_id }}">
+        <div class="col-sm-8 col-lg-4">
+            <label class="form-label" for="gpsMismatchThreshold">Distance in meters</label>
+            <input class="form-control" id="gpsMismatchThreshold" name="mismatch_threshold_m"
+                   type="number" min="20" max="10000" step="10"
+                   value="{{ settings.mismatch_threshold_m }}" required>
+        </div>
+        <div class="col-sm-4 col-lg-2"><button class="btn btn-primary w-100" type="submit">Save threshold</button></div>
+        <div class="col-12"><p class="small text-muted mb-0">A delivery is flagged when both pins are available and farther apart than this threshold. The valid range is 20–10,000 meters. Missing GPS is not treated as a mismatch.</p></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <div>
+            <h3 class="h5 fw-bold mb-1">GPS discrepancies</h3>
+            <p class="small text-muted mb-0">{{ open_count }} awaiting review · {{ mismatches|length }} total at the current threshold</p>
+        </div>
+    </div>
+    <form method="get" class="row g-2 align-items-end mb-3">
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="gpsReviewRep">Delivery rep</label>
+            <select class="form-select" id="gpsReviewRep" name="rep_id">
+                <option value="0">All reps</option>
+                {% for rep in reps %}
+                <option value="{{ rep.id }}" {% if selected_rep_id == rep.id %}selected{% endif %}>{{ rep.code }} · {{ rep.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="gpsReviewFrom">From</label>
+            <input class="form-control" id="gpsReviewFrom" type="date" name="from" value="{{ selected_from_date }}">
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="gpsReviewTo">To</label>
+            <input class="form-control" id="gpsReviewTo" type="date" name="to" value="{{ selected_to_date }}">
+        </div>
+        <div class="col-sm-6 col-lg-3"><button class="btn btn-outline-primary w-100" type="submit">Apply filters</button></div>
+    </form>
+    {% if mismatches %}
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Attempt</th><th>Outlet / delivery rep</th><th>Result</th><th>Distance</th><th>Locations</th><th>Review</th></tr></thead>
+            <tbody>
+            {% for mismatch in mismatches %}
+                <tr>
+                    <td><a href="{{ url_for('admin_order_detail', order_id=mismatch.order_id) }}">Order #{{ mismatch.order_id }}</a><small class="d-block text-muted">Attempt #{{ mismatch.attempt_id }} · {{ mismatch.created_at|sqlitedatetime }}</small></td>
+                    <td>{{ mismatch.outlet_name or 'Outlet not set' }}<small class="d-block text-muted">{{ mismatch.delivery_rep_code or 'Rep' }}{% if mismatch.delivery_rep_name %} · {{ mismatch.delivery_rep_name }}{% endif %}</small></td>
+                    <td>
+                        {% if mismatch.result == 'failed' %}
+                        <span class="badge text-bg-warning">Failed</span>
+                        {% if mismatch.failure_reason %}<small class="d-block text-muted">{{ mismatch.failure_reason }}</small>{% endif %}
+                        {% else %}<span class="badge text-bg-success">Delivered</span>{% endif %}
+                    </td>
+                    <td><strong>~{{ "{:,.0f}".format(mismatch.distance_m) }} m apart</strong><small class="d-block text-muted">Adjusted gap {{ "{:,.0f}".format(mismatch.adjusted_gap_m) }} m · threshold {{ mismatch.threshold_m }} m</small></td>
+                    <td>
+                        <a href="https://www.google.com/maps?q={{ mismatch.sale_lat }},{{ mismatch.sale_lng }}" target="_blank" rel="noopener noreferrer">Order/outlet pin</a>
+                        <small class="d-block"><a href="https://www.google.com/maps?q={{ mismatch.delivery_lat }},{{ mismatch.delivery_lng }}" target="_blank" rel="noopener noreferrer">Delivery pin</a></small>
+                    </td>
+                    <td>
+                        {% if mismatch.reviewed_at %}
+                        <span class="badge text-bg-secondary">Reviewed</span>
+                        <small class="d-block text-muted">{{ mismatch.reviewed_by or 'Staff' }} · {{ mismatch.reviewed_at|sqlitedatetime }}</small>
+                        {% else %}
+                        <form method="post" action="{{ url_for('admin_delivery_gps_mismatch_review', attempt_id=mismatch.attempt_id) }}">
+                            <input type="hidden" name="from" value="{{ selected_from_date }}">
+                            <input type="hidden" name="to" value="{{ selected_to_date }}">
+                            <input type="hidden" name="rep_id" value="{{ selected_rep_id }}">
+                            <button class="btn btn-sm btn-outline-primary" type="submit">Mark reviewed</button>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-center text-muted py-4 mb-0">
+        No mismatches exceed the current threshold. Attempts without both locations cannot be compared.
+    </p>
+    {% endif %}
+</section>
+{% endblock %}
