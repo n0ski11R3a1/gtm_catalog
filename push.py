@@ -137,7 +137,16 @@ def send_to_all(title, body, url="/"):
     payload_json = json.dumps({"title": title, "body": body, "url": url})
 
     for sub in subscriptions:
-        _send_one(sub, payload_json)
+        sent = _send_one(sub, payload_json)
+        db.log_push_delivery(
+            sub.get("id"),
+            sub.get("user_label", ""),
+            sub.get("device_name", ""),
+            title,
+            body,
+            url,
+            sent=sent,
+        )
 
 
 def notify_new_activity(events):

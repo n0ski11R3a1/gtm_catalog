@@ -31,6 +31,7 @@ def test_send_to_all_skips_malformed_subscription(monkeypatch):
 
     monkeypatch.setattr(push.db, "get_all_push_subscriptions", fake_get_all_push_subscriptions)
     monkeypatch.setattr(push.db, "remove_push_subscription", fake_remove_push_subscription)
+    monkeypatch.setattr(push.db, "log_push_delivery", lambda *args, **kwargs: None)
     monkeypatch.setattr(push, "webpush", fake_webpush)
 
     push.send_to_all("Title", "Body")

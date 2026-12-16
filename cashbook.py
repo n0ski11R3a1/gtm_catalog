@@ -87,6 +87,11 @@ def _ensure_schema():
                 "ALTER TABLE operating_expenses "
                 "ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'cash'"
             )
+        if "denomination_json" not in expense_columns:
+            conn.execute(
+                "ALTER TABLE operating_expenses "
+                "ADD COLUMN denomination_json TEXT"
+            )
         conn.commit()
     finally:
         conn.close()
@@ -179,9 +184,15 @@ def _auto_lines(conn, day=None):
         FROM order_payments WHERE 1=1
     """
     settlement_sql = """
-        SELECT id, final_amount AS amount, paid_at AS paid_on,
-               pay_method AS method, settlement_code AS reference, paid_by
-        FROM supplier_settlements WHERE status='paid'
+        SELECT id, amount_ks AS amount, payment_date AS paid_on,
+               method, reference, paid_by
+        FROM supplier_settlement_payments
+    """
+    prepayment_sql = """
+        SELECT id, amount_ks AS amount, payment_date AS paid_on,
+               method, reference, paid_by
+        FROM purchase_order_prepayments
+        WHERE settlement_payment_id IS NULL
     """
     expense_sql = """
         SELECT id, amount, spent_on AS paid_on, payment_method AS method,
@@ -189,7 +200,8 @@ def _auto_lines(conn, day=None):
     """
     for sql, category, direction in (
         (payment_sql, "Customer payment", "in"),
-        (settlement_sql, "Supplier settlement", "out"),
+        (settlement_sql, "Supplier settlement payment", "out"),
+        (prepayment_sql, "Supplier prepayment", "out"),
         (expense_sql, "Operating expense", "out"),
     ):
         for row in conn.execute(sql).fetchall():

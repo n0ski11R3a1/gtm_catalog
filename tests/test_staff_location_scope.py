@@ -62,6 +62,7 @@ def test_new_stock_staff_defaults_to_main_location(staff_location_setup):
         staff_location_setup
     )
     assert db.get_staff_user_stock_location_ids(staff_user_id) == [1]
+    assert db.get_staff_user_home_stock_location_id(staff_user_id) == 1
     staff_user = next(
         user for user in db.get_staff_users() if user["id"] == staff_user_id
     )
@@ -88,10 +89,28 @@ def test_owner_assignments_scope_inventory_counts_and_purchases(
             "active": "1",
             "password": "",
             "stock_location_ids": [str(branch_id)],
+            "home_stock_location_id": str(branch_id),
         },
     )
     assert updated.status_code == 302
     assert db.get_staff_user_stock_location_ids(staff_user_id) == [branch_id]
+    assert db.get_staff_user_home_stock_location_id(staff_user_id) == branch_id
+
+    invalid_home = owner_client.post(
+        f"/admin/users/{staff_user_id}/edit",
+        data={
+            "display_name": "Stock User",
+            "team": "",
+            "department_id": "",
+            "role_id": str(role_id),
+            "active": "1",
+            "password": "",
+            "stock_location_ids": [str(branch_id)],
+            "home_stock_location_id": str(sibling_id),
+        },
+    )
+    assert invalid_home.status_code == 302
+    assert db.get_staff_user_home_stock_location_id(staff_user_id) == branch_id
 
     client = _logged_in_stock_client()
     assert client.get("/admin/inventory").status_code == 200

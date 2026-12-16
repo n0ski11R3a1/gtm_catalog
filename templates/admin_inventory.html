@@ -32,7 +32,6 @@
             <label class="form-label" for="newStockLocation">Add location</label>
             <div class="d-flex gap-2">
                 <input class="form-control" id="newStockLocation" name="name" maxlength="120" placeholder="Branch or warehouse name" required>
-                <button class="btn btn-outline-success" type="submit">Add</button>
             </div>
             <label class="form-label small mt-2" for="parentStockLocation">Parent location (optional)</label>
             <select class="form-select form-select-sm" id="parentStockLocation" name="parent_location_id">
@@ -41,14 +40,88 @@
                 <option value="{{ location.id }}">{{ location.name }}{% if location.is_default %} (default){% endif %}</option>
                 {% endfor %}
             </select>
-            <label class="form-label small mt-2" for="newStockLocationKind">Location type</label>
-            <select class="form-select form-select-sm" id="newStockLocationKind" name="kind">
-                <option value="warehouse">Warehouse</option>
-                <option value="warehouse_shop">Warehouse + shop display</option>
+            <label class="form-label small mt-2" for="newStockLocationKind">Location classification</label>
+            <select class="form-select form-select-sm" id="newStockLocationKind" name="classification">
+                {% for key, label in location_classification_labels.items() if key != 'main_warehouse' %}
+                <option value="{{ key }}">{{ label }}</option>
+                {% endfor %}
             </select>
+            <div class="row g-2 mt-1">
+                <div class="col-sm-6"><input class="form-control form-control-sm" name="city" maxlength="120" placeholder="City"></div>
+                <div class="col-sm-6"><input class="form-control form-control-sm" name="floors" maxlength="50" placeholder="Floors"></div>
+                <div class="col-6"><input class="form-control form-control-sm" name="land_width" type="number" min="0.01" step="any" placeholder="Land width"></div>
+                <div class="col-6"><input class="form-control form-control-sm" name="land_length" type="number" min="0.01" step="any" placeholder="Land length"></div>
+                <div class="col-6"><input class="form-control form-control-sm" name="building_width" type="number" min="0.01" step="any" placeholder="Building width"></div>
+                <div class="col-6"><input class="form-control form-control-sm" name="building_length" type="number" min="0.01" step="any" placeholder="Building length"></div>
+                <div class="col-12"><textarea class="form-control form-control-sm" name="note" maxlength="1000" rows="2" placeholder="Notes"></textarea></div>
+                <div class="col-12"><button class="btn btn-outline-success" type="submit">Add location</button></div>
+            </div>
         </form>
     </div>
 </div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Manage locations</h3>
+    <div class="table-responsive">
+        <table class="table align-middle mb-0">
+            <thead><tr><th>Location</th><th>Type</th><th>Details</th><th>Actions</th></tr></thead>
+            <tbody>
+                {% for location in stock_locations %}
+                <tr>
+                    <td>
+                        <strong>{{ location.name }}</strong>
+                        {% if location.is_default %}<span class="badge text-bg-secondary">Default</span>{% endif %}
+                        {% if location.parent_location_id %}
+                        <div class="small text-muted">Parent: {{ stock_locations|selectattr('id', 'equalto', location.parent_location_id)|map(attribute='name')|first }}</div>
+                        {% endif %}
+                    </td>
+                    <td>{{ location_classification_labels.get(location.classification, location.classification) }}</td>
+                    <td>
+                        <div>{{ location.city }}{% if location.floors %} · {{ location.floors }} floors{% endif %}</div>
+                        {% if location.note %}<div class="small text-muted">{{ location.note }}</div>{% endif %}
+                    </td>
+                    <td>
+                        {% if not location.is_default %}
+                        <details>
+                            <summary class="btn btn-sm btn-outline-primary">Edit</summary>
+                            <form method="post" action="{{ url_for('admin_stock_location_edit', location_id=location.id) }}" class="row g-2 mt-2">
+                                <div class="col-12"><input class="form-control form-control-sm" name="name" maxlength="120" value="{{ location.name }}" required></div>
+                                <div class="col-12">
+                                    <select class="form-select form-select-sm" name="parent_location_id">
+                                        <option value="">Top-level location</option>
+                                        {% for parent in stock_locations if parent.id != location.id %}
+                                        <option value="{{ parent.id }}" {% if parent.id == location.parent_location_id %}selected{% endif %}>{{ parent.name }}</option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                                <div class="col-12">
+                                    <select class="form-select form-select-sm" name="classification">
+                                        {% for key, label in location_classification_labels.items() if key != 'main_warehouse' %}
+                                        <option value="{{ key }}" {% if key == location.classification %}selected{% endif %}>{{ label }}</option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                                <div class="col-12"><input class="form-control form-control-sm" name="city" maxlength="120" value="{{ location.city }}" placeholder="City"></div>
+                                <div class="col-6"><input class="form-control form-control-sm" name="floors" maxlength="50" value="{{ location.floors }}" placeholder="Floors"></div>
+                                <div class="col-6"><input class="form-control form-control-sm" name="land_width" type="number" min="0.01" step="any" value="{{ location.land_width or '' }}" placeholder="Land width"></div>
+                                <div class="col-6"><input class="form-control form-control-sm" name="land_length" type="number" min="0.01" step="any" value="{{ location.land_length or '' }}" placeholder="Land length"></div>
+                                <div class="col-6"><input class="form-control form-control-sm" name="building_width" type="number" min="0.01" step="any" value="{{ location.building_width or '' }}" placeholder="Building width"></div>
+                                <div class="col-6"><input class="form-control form-control-sm" name="building_length" type="number" min="0.01" step="any" value="{{ location.building_length or '' }}" placeholder="Building length"></div>
+                                <div class="col-12"><textarea class="form-control form-control-sm" name="note" maxlength="1000" rows="2" placeholder="Notes">{{ location.note }}</textarea></div>
+                                <div class="col-12"><button class="btn btn-sm btn-primary" type="submit">Save changes</button></div>
+                            </form>
+                            <form method="post" action="{{ url_for('admin_stock_location_delete', location_id=location.id) }}" class="mt-2" onsubmit="return confirm('Archive this location? It must have no stock, staff, child locations, or open transfers.');">
+                                <button class="btn btn-sm btn-outline-danger" type="submit">Archive</button>
+                            </form>
+                        </details>
+                        {% else %}<span class="text-muted">Protected</span>{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
 
 <div class="row g-3 mb-4">
     <div class="col-sm-6 col-xl-4"><div class="dashboard-card"><div class="text-muted small">Products with stock</div><div class="fs-4 fw-bold">{{ stocked_products }}</div></div></div>

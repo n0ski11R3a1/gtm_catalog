@@ -27,6 +27,50 @@
 </form>
 {% endif %}
 
+{% if purchase_request and purchase_request.kind == 'direct' and staff_can('settlements.manage') %}
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-cash"></i> Supplier prepayments</div>
+    {% if prepayments %}
+    <div class="table-responsive">
+        <table class="table table-sm align-middle mb-3">
+            <thead><tr><th>Date</th><th class="text-end">Amount</th><th>Method / reference</th><th>Foreign amount</th><th>Recorded by</th><th>Settlement status</th></tr></thead>
+            <tbody>
+            {% for payment in prepayments %}
+            <tr>
+                <td>{{ payment.payment_date }}</td>
+                <td class="text-end">{{ '{:,.2f}'.format(payment.amount_ks) }} Ks</td>
+                <td>{{ payment.method|replace('_', ' ')|title }}{% if payment.reference %}<small class="d-block text-muted">{{ payment.reference }}</small>{% endif %}</td>
+                <td>{% if payment.foreign_amount is not none %}{{ '{:,.2f}'.format(payment.foreign_amount) }} {{ payment.currency }} · rate {{ '%g'|format(payment.fx_rate) }}{% else %}—{% endif %}</td>
+                <td>{{ payment.paid_by or '—' }}</td>
+                <td>{% if payment.settlement_payment_id %}Included in settlement{% else %}Pre-arrival payment{% endif %}</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted small">No supplier prepayments recorded.</p>
+    {% endif %}
+    {% if not settlement_id and purchase_order.status in ('open', 'partial') %}
+    <form method="post" action="{{ url_for('admin_purchase_order_prepayment', purchase_order_id=purchase_order.id) }}" class="row g-2 align-items-end border-top pt-3">
+        <input type="hidden" name="submission_token" value="{{ prepayment_form_token }}">
+        <div class="col-md-2"><label class="form-label" for="prepaymentDate">Paid date</label><input class="form-control" id="prepaymentDate" type="date" name="paid_at" value="{{ payment_date }}" required></div>
+        <div class="col-md-2"><label class="form-label" for="prepaymentAmount">Amount (Ks)</label><input class="form-control" id="prepaymentAmount" name="amount" type="number" min="0.000001" step="any" required></div>
+        <div class="col-md-2"><label class="form-label" for="prepaymentMethod">Payment method</label><select class="form-select" id="prepaymentMethod" name="pay_method" required><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="other">Other</option></select></div>
+        <div class="col-md-2"><label class="form-label" for="prepaymentReference">Reference</label><input class="form-control" id="prepaymentReference" name="pay_ref" maxlength="120"></div>
+        <div class="col-md-2"><label class="form-label" for="prepaymentCurrency">Foreign currency</label><input class="form-control" id="prepaymentCurrency" name="currency" maxlength="10" placeholder="Optional"></div>
+        <div class="col-md-2"><label class="form-label" for="prepaymentForeignAmount">Foreign amount</label><input class="form-control" id="prepaymentForeignAmount" name="foreign_amount" type="number" min="0.000001" step="any"></div>
+        <div class="col-md-2"><label class="form-label" for="prepaymentFxRate">Exchange rate</label><input class="form-control" id="prepaymentFxRate" name="fx_rate" type="number" min="0.000001" step="any"></div>
+        <div class="col-md-8"><label class="form-label" for="prepaymentNote">Note</label><input class="form-control" id="prepaymentNote" name="note" maxlength="500"></div>
+        <div class="col-md-2"><button class="btn btn-success w-100" type="submit">Record prepayment</button></div>
+    </form>
+    <p class="small text-muted mb-0 mt-2">Pre-arrival payments are recorded immediately in the cashbook and transferred into the supplier settlement when goods are received and checked.</p>
+    {% elif not settlement_id and purchase_order.status == 'received' and not purchase_order.checked_at %}
+    <p class="small text-muted mb-0">Pre-arrival payment entry is paused until finance checks the fully received goods.</p>
+    {% endif %}
+</section>
+{% endif %}
+
 <div class="row g-3 mb-4">
     <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Supplier reference</div><div class="fw-semibold">{{ purchase_order.invoice_number or '—' }}</div></div></div>
     <div class="col-md-3"><div class="dashboard-card"><div class="text-muted small">Created by</div><div class="fw-semibold">{{ purchase_order.created_by or '—' }}</div></div></div>
@@ -56,18 +100,19 @@
     {% endif %}
     <div class="table-responsive">
         <table class="table align-middle product-table mb-0">
-            <thead><tr><th>Product</th><th class="text-end">Ordered</th><th class="text-end">Received</th><th class="text-end">Remaining</th><th class="text-end">Unit cost</th><th class="text-end">Line cost</th>{% if purchase_order.status in ('open', 'partial') %}<th>Receive now</th><th>Expiry date</th>{% endif %}</tr></thead>
+            <thead><tr><th>Product</th><th class="text-end">Ordered</th><th class="text-end">Cancelled</th><th class="text-end">Received</th><th class="text-end">Remaining</th><th class="text-end">Unit cost</th><th class="text-end">Line cost</th>{% if purchase_order.status in ('open', 'partial') %}<th>Receive now</th><th>Expiry date</th>{% endif %}</tr></thead>
             <tbody>
             {% for item in items %}
                 <tr>
                     <td><span class="fw-semibold">{{ item.product_name }}</span><small class="d-block text-muted">{{ item.product_id }} · {{ item.unit }}</small></td>
                     <td class="text-end">{{ '%g'|format(item.ordered_quantity) }}</td>
+                    <td class="text-end">{{ '%g'|format(item.cancelled_quantity or 0) }}</td>
                     <td class="text-end">{{ '%g'|format(item.received_quantity) }}</td>
-                    <td class="text-end">{{ '%g'|format(item.ordered_quantity - item.received_quantity) }}</td>
+                    <td class="text-end">{{ '%g'|format(item.remaining_quantity) }}</td>
                     <td class="text-end">{{ "{:,.2f}".format(item.unit_cost) }} Ks</td>
-                    <td class="text-end">{{ "{:,.2f}".format(item.ordered_quantity * item.unit_cost) }} Ks</td>
+                    <td class="text-end">{{ "{:,.2f}".format((item.ordered_quantity - (item.cancelled_quantity or 0)) * item.unit_cost) }} Ks</td>
                     {% if purchase_order.status in ('open', 'partial') %}
-                    <td><input class="form-control form-control-sm" style="max-width:140px" type="number" min="0" max="{{ item.ordered_quantity - item.received_quantity }}" step="any" name="received_{{ item.id }}" aria-label="Quantity received for {{ item.product_name }}"></td>
+                    <td><input class="form-control form-control-sm" style="max-width:140px" type="number" min="0" max="{{ item.remaining_quantity }}" step="any" name="received_{{ item.id }}" aria-label="Quantity received for {{ item.product_name }}"></td>
                     <td><input class="form-control form-control-sm" type="date" name="expiry_{{ item.id }}" aria-label="Expiry date for {{ item.product_name }}"><small class="text-muted">Optional, for received batch</small></td>
                     {% endif %}
                 </tr>

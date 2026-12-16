@@ -68,25 +68,55 @@
     <form method="post" class="row g-3">
         <input type="hidden" name="from" value="{{ start_date }}"><input type="hidden" name="to" value="{{ end_date }}">
         <div class="col-sm-4 col-lg-2"><label class="form-label" for="expenseDate">Date</label><input id="expenseDate" class="form-control" type="date" name="spent_on" value="{{ end_date }}" required></div>
-        <div class="col-sm-4 col-lg-2"><label class="form-label" for="expenseCategory">Category</label><select id="expenseCategory" class="form-select" name="category" required><option>Rent</option><option>Transport</option><option>Payroll</option><option>Utilities</option><option>Other</option></select></div>
+        <div class="col-sm-4 col-lg-2"><label class="form-label" for="expenseCategory">Category</label><input id="expenseCategory" class="form-control" name="category" list="expenseCategoryList" maxlength="120" required><datalist id="expenseCategoryList">{% for category in expense_categories %}<option value="{{ category }}">{% endfor %}</datalist></div>
         <div class="col-sm-4 col-lg-2"><label class="form-label" for="expenseMethod">Paid from</label><select id="expenseMethod" class="form-select" name="payment_method"><option value="cash">Cash</option><option value="digital">Digital</option><option value="bank">Bank</option><option value="other">Other</option></select></div>
         <div class="col-sm-4 col-lg-2"><label class="form-label" for="expenseAmount">Amount (Ks)</label><input id="expenseAmount" class="form-control" type="number" name="amount" min="0.01" step="any" required></div>
         <div class="col-lg-2"><label class="form-label" for="expenseNote">Note</label><input id="expenseNote" class="form-control" name="note" maxlength="500"></div>
         <div class="col-lg-2 d-flex align-items-end"><button class="btn btn-primary w-100" type="submit">Record expense</button></div>
+        <div class="col-12">
+            <details data-expense-denominations>
+                <summary>Cash denominations (optional)</summary>
+                <div class="row g-2 mt-1">
+                    {% for value in denominations %}
+                    <div class="col-4 col-sm-2"><label class="form-label small" for="expense-denom-{{ value }}">{{ '{:,}'.format(value) }} Ks</label><input id="expense-denom-{{ value }}" class="form-control" type="number" name="expense_denom_{{ value }}" data-denomination="{{ value }}" min="0" max="1000000" step="1"></div>
+                    {% endfor %}
+                </div>
+                <small class="text-muted d-block mt-2">The counted total is a note only; a mismatch does not block saving.</small>
+                <small class="text-warning d-block" data-expense-denomination-warning hidden>The cash-note total differs from the expense amount.</small>
+            </details>
+        </div>
     </form>
 </section>
 
 <section class="dashboard-card">
     <div class="card-header-custom mb-3"><i class="bi bi-clock-history"></i> Expenses for period</div>
     <div class="table-responsive"><table class="table align-middle product-table mb-0">
-        <thead><tr><th>Date</th><th>Category / note</th><th>Paid from</th><th>Recorded by</th><th class="text-end">Amount</th></tr></thead>
+        <thead><tr><th>Date</th><th>Category / note</th><th>Paid from</th><th>Recorded by</th><th class="text-end">Amount</th><th>Actions</th></tr></thead>
         <tbody>
         {% for expense in report.expenses %}
-            <tr><td>{{ expense.spent_on }}</td><td><strong>{{ expense.category }}</strong>{% if expense.note %}<small class="d-block text-muted">{{ expense.note }}</small>{% endif %}</td><td>{{ expense.payment_method|title }}</td><td>{{ expense.created_by or '—' }}</td><td class="text-end">{{ '{:,.2f}'.format(expense.amount) }} Ks</td></tr>
+            <tr>
+                <td>{{ expense.spent_on }}</td>
+                <td>
+                    <strong>{{ expense.category }}</strong>
+                    {% if expense.note %}<small class="d-block text-muted">{{ expense.note }}</small>{% endif %}
+                    {% if expense.denomination_counts %}<small class="d-block text-muted">Cash notes: {% for value, count in expense.denomination_counts.items() %}{{ value }} × {{ count }}{% if not loop.last %} · {% endif %}{% endfor %}</small>{% endif %}
+                </td>
+                <td>{{ expense.payment_method|title }}</td>
+                <td>{{ expense.created_by or '—' }}</td>
+                <td class="text-end">{{ '{:,.2f}'.format(expense.amount) }} Ks</td>
+                <td class="text-nowrap">
+                    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_expense_edit', expense_id=expense.id, **{'from': start_date, 'to': end_date}) }}">Edit</a>
+                    <form method="post" class="d-inline" action="{{ url_for('admin_expense_delete', expense_id=expense.id) }}" data-confirm-message="Delete this expense record? This cannot be undone.">
+                        <input type="hidden" name="from" value="{{ start_date }}"><input type="hidden" name="to" value="{{ end_date }}">
+                        <button class="btn btn-sm btn-outline-danger" type="submit">Delete</button>
+                    </form>
+                </td>
+            </tr>
         {% else %}
-            <tr><td colspan="5" class="text-center text-muted py-4">No expenses recorded in this period.</td></tr>
+            <tr><td colspan="6" class="text-center text-muted py-4">No expenses recorded in this period.</td></tr>
         {% endfor %}
         </tbody>
     </table></div>
 </section>
+<script src="{{ url_for('static', filename='js/expense-denominations.js') }}" defer></script>
 {% endblock %}

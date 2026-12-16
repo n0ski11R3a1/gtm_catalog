@@ -78,6 +78,11 @@
                         <select form="edit-user-{{ staff_user.id }}" class="form-select form-select-sm" name="stock_location_ids" multiple size="3" aria-label="Stock locations for {{ staff_user.username }}" {% if not can_manage_location_scopes %}disabled{% endif %}>
                             {% for location in stock_locations %}<option value="{{ location.id }}" {% if location.id in staff_user.stock_location_ids %}selected{% endif %}>{{ location.name }}{% if location.is_default %} (default){% endif %}</option>{% endfor %}
                         </select>
+                        <label class="form-label small mt-2 mb-1" for="home-location-{{ staff_user.id }}">Home location</label>
+                        <select id="home-location-{{ staff_user.id }}" form="edit-user-{{ staff_user.id }}" class="form-select form-select-sm" name="home_stock_location_id" aria-label="Home stock location for {{ staff_user.username }}" {% if not can_manage_location_scopes %}disabled{% endif %}>
+                            <option value="">Use first assigned location</option>
+                            {% for location in stock_locations %}<option value="{{ location.id }}" {% if location.id == staff_user.home_stock_location_id %}selected{% endif %}>{{ location.name }}{% if location.is_default %} (default){% endif %}</option>{% endfor %}
+                        </select>
                         {% if staff_user.role_name in ('owner', 'finance') %}<small class="text-muted">Role has all-location access.</small>{% elif not can_manage_location_scopes %}<small class="text-muted">Only an owner can change scope.</small>{% endif %}
                     </td>
                     <td>

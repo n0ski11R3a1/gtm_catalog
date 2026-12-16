@@ -120,5 +120,7 @@ def test_sales_analysis_route_has_views_and_requires_finance_permission(
         actor="test",
     )
     with client.session_transaction() as session:
+        session.clear()
+        session["admin"] = True
         session["staff_user_id"] = staff_user_id
     assert client.get("/admin/analysis").status_code == 403

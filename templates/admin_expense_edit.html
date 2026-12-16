@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Edit operating expense{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Edit operating expense</h2>
+        <p class="text-muted mb-0">Update the date, category, payment method, or amount for this record.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_finance', **{'from': start_date, 'to': end_date}) }}">Back to finance</a>
+</div>
+
+<section class="dashboard-card">
+    <form method="post" class="row g-3">
+        <input type="hidden" name="from" value="{{ start_date }}">
+        <input type="hidden" name="to" value="{{ end_date }}">
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="expenseDate">Date</label>
+            <input id="expenseDate" class="form-control" type="date" name="spent_on" value="{{ expense.spent_on }}" required>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="expenseCategory">Category</label>
+            <input id="expenseCategory" class="form-control" name="category" list="expenseCategoryList" maxlength="120" value="{{ expense.category }}" required>
+            <datalist id="expenseCategoryList">{% for category in expense_categories %}<option value="{{ category }}">{% endfor %}</datalist>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="expenseMethod">Paid from</label>
+            <select id="expenseMethod" class="form-select" name="payment_method">
+                {% for method in ['cash', 'digital', 'bank', 'other'] %}
+                <option value="{{ method }}" {% if expense.payment_method == method %}selected{% endif %}>{{ method|title }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <label class="form-label" for="expenseAmount">Amount (Ks)</label>
+            <input id="expenseAmount" class="form-control" type="number" name="amount" min="0.01" step="any" value="{{ expense.amount }}" required>
+        </div>
+        <div class="col-12">
+            <label class="form-label" for="expenseNote">Note</label>
+            <input id="expenseNote" class="form-control" name="note" maxlength="500" value="{{ expense.note }}">
+        </div>
+        <div class="col-12">
+            <details data-expense-denominations {% if expense.payment_method != 'cash' %}hidden{% endif %}>
+                <summary>Cash denominations (optional)</summary>
+                <div class="row g-2 mt-1">
+                    {% for value in denominations %}
+                    <div class="col-4 col-sm-2"><label class="form-label small" for="expense-denom-{{ value }}">{{ '{:,}'.format(value) }} Ks</label><input id="expense-denom-{{ value }}" class="form-control" type="number" name="expense_denom_{{ value }}" data-denomination="{{ value }}" min="0" max="1000000" step="1" value="{{ expense.denomination_counts.get(value|string, '') }}"></div>
+                    {% endfor %}
+                </div>
+                <small class="text-muted d-block mt-2">The counted total is a note only; a mismatch does not block saving.</small>
+                <small class="text-warning d-block" data-expense-denomination-warning hidden>The cash-note total differs from the expense amount.</small>
+            </details>
+        </div>
+        <div class="col-12 d-flex gap-2">
+            <button class="btn btn-primary" type="submit">Save changes</button>
+            <a class="btn btn-outline-secondary" href="{{ url_for('admin_finance', **{'from': start_date, 'to': end_date}) }}">Cancel</a>
+        </div>
+    </form>
+</section>
+<script src="{{ url_for('static', filename='js/expense-denominations.js') }}" defer></script>
+{% endblock %}

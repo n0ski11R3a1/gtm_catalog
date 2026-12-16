@@ -36,7 +36,7 @@
     {% endif %}
     <div class="table-responsive">
         <table class="table align-middle product-table mb-0">
-            <thead><tr><th>Product</th><th class="text-end">Requested</th><th class="text-end">Ordered on POs</th><th class="text-end">Received</th><th class="text-end">Remaining</th><th>Linked purchase orders</th>{% if purchase_request.status in ('open', 'partial') %}<th></th>{% endif %}</tr></thead>
+            <thead><tr><th>Product</th><th class="text-end">Requested</th><th class="text-end">Ordered on POs</th><th class="text-end">Received</th><th class="text-end">Shipped</th><th class="text-end">Cancelled</th><th class="text-end">Remaining</th><th>Linked purchase orders</th>{% if purchase_request.status in ('open', 'partial') %}<th></th>{% endif %}</tr></thead>
             <tbody>
             {% for line in purchase_request['items'] %}
             <tr>
@@ -44,6 +44,8 @@
                 <td class="text-end">{% if purchase_request.status in ('open', 'partial') %}<input class="form-control form-control-sm text-end ms-auto" style="max-width: 100px" name="quantity_{{ line.id }}" type="number" min="{{ line.ordered_quantity or 0.000001 }}" step="any" value="{{ '%g'|format(line.quantity) }}">{% else %}{{ '%g'|format(line.quantity) }}{% endif %}</td>
                 <td class="text-end">{{ '%g'|format(line.ordered_quantity) }}</td>
                 <td class="text-end">{{ '%g'|format(line.received_quantity) }}</td>
+                <td class="text-end">{{ '%g'|format(line.shipped_quantity) }}</td>
+                <td class="text-end">{{ '%g'|format(line.cancelled_quantity) }}</td>
                 <td class="text-end">{{ '%g'|format(line.remaining_quantity) }}</td>
                 <td>
                     {% if line.purchase_order_ids %}
@@ -62,7 +64,7 @@
                 {% endif %}
             </tr>
             {% endfor %}
-            {% if not purchase_request['items'] %}<tr><td colspan="7" class="text-center text-muted py-4">This request has no remaining lines.</td></tr>{% endif %}
+            {% if not purchase_request['items'] %}<tr><td colspan="10" class="text-center text-muted py-4">This request has no remaining lines.</td></tr>{% endif %}
             </tbody>
         </table>
     </div>
@@ -89,6 +91,137 @@
     </form>
     {% endif %}
 </section>
+
+{% if purchase_request.kind == 'direct' %}
+{% if purchase_request.status in ('open', 'partial') %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Record supplier shipment</h3>
+    <p class="text-muted small">Record quantities in transit against linked purchase orders. This does not add stock; receiving the purchase order remains the stock-posting step.</p>
+    <form method="post" action="{{ url_for('admin_purchase_request_shipment', request_id=purchase_request.id) }}">
+        <input type="hidden" name="submission_token" value="{{ shipment_form_token }}">
+        <div class="row g-2 align-items-end mb-3">
+            <div class="col-sm-4 col-lg-3"><label class="form-label" for="shipmentDate">Shipment date</label><input class="form-control" id="shipmentDate" type="date" name="shipment_date" min="{{ purchase_request.created_at[:10] }}" max="{{ today_date }}" value="{{ today_date }}" required></div>
+            <div class="col-sm-4 col-lg-3"><label class="form-label" for="transportMethod">Transport method</label><select class="form-select" id="transportMethod" name="transport_method" required><option value="">Choose method</option><option>Rail</option><option>Road</option><option>Sea</option><option>Air</option></select></div>
+            <div class="col-sm-4 col-lg-3"><label class="form-label" for="transportDetail">Reference / details</label><input class="form-control" id="transportDetail" name="transport_detail" maxlength="160"></div>
+            <div class="col-lg-3"><label class="form-label" for="shipmentNote">Note</label><input class="form-control" id="shipmentNote" name="note" maxlength="500"></div>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle">
+                <thead><tr><th>Product</th><th class="text-end">Ordered</th><th class="text-end">Received</th><th class="text-end">Previously shipped</th><th class="text-end">Ship now</th></tr></thead>
+                <tbody>
+                {% for line in purchase_request['items'] %}
+                <tr>
+                    <td>{{ line.product_name }}<small class="d-block text-muted">{{ line.product_id }}</small></td>
+                    <td class="text-end">{{ '%g'|format(line.ordered_quantity) }}</td>
+                    <td class="text-end">{{ '%g'|format(line.received_quantity) }}</td>
+                    <td class="text-end">{{ '%g'|format(line.shipped_quantity) }}</td>
+                    <td class="text-end"><input class="form-control form-control-sm text-end ms-auto" style="max-width: 120px" name="quantity" type="number" min="0" max="{{ [0, line.ordered_quantity - [line.received_quantity, line.shipped_quantity]|max]|max }}" step="any" placeholder="0"><input type="hidden" name="line_id" value="{{ line.id }}"></td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <button class="btn btn-primary" type="submit">Save shipment</button>
+    </form>
+</section>
+{% endif %}
+
+{% set shipments = purchase_request.shipments %}
+{% if shipments %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Shipment history</h3>
+    {% for shipment in shipments %}
+    <div class="border rounded p-3 mb-2">
+        <div class="fw-semibold">{{ shipment.shipment_date }} · {{ shipment.transport_method }}{% if shipment.transport_detail %} · {{ shipment.transport_detail }}{% endif %}</div>
+        <small class="text-muted">Recorded by {{ shipment.created_by or '—' }} · {{ shipment.created_at }}</small>
+        {% if shipment.note %}<p class="text-muted small mb-2">{{ shipment.note }}</p>{% endif %}
+        <ul class="mb-0 small">{% for item in shipment['items'] %}<li>{{ item.product_name }} — {{ '%g'|format(item.quantity) }} {{ item.unit }}</li>{% endfor %}</ul>
+    </div>
+    {% endfor %}
+</section>
+{% endif %}
+
+{% if staff_can('settlements.manage') %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Direct purchase adjustments and returns</h3>
+    <p class="text-muted small">Adjustments are attached to a linked PO and carried into its settlement. Supplier returns immediately reduce stock and are included in settlement when it is prepared.</p>
+    {% if purchase_request.direct_adjustments %}
+    <div class="table-responsive mb-3">
+        <table class="table table-sm align-middle">
+            <thead><tr><th>Date</th><th>Purchase order</th><th class="text-end">Adjustment (Ks)</th><th>Reason</th><th>Settlement</th></tr></thead>
+            <tbody>{% for adjustment in purchase_request.direct_adjustments %}
+                <tr><td>{{ adjustment.adjustment_date }}</td><td>{{ adjustment.order_code }}</td><td class="text-end">{{ '{:+,.2f}'.format(adjustment.amount) }}</td><td>{{ adjustment.reason }}</td><td>{% if adjustment.settlement_adjustment_id %}Transferred{% else %}Pending{% endif %}</td></tr>
+            {% endfor %}</tbody>
+        </table>
+    </div>
+    {% endif %}
+    {% if purchase_request.status != 'cancelled' and purchase_request.direct_purchase_orders|selectattr('status', 'ne', 'cancelled')|rejectattr('settlement_id')|list %}
+    <form method="post" action="{{ url_for('admin_purchase_request_direct_adjustment', request_id=purchase_request.id) }}" class="row g-2 align-items-end border-top pt-3">
+        <input type="hidden" name="submission_token" value="{{ direct_adjustment_form_token }}">
+        <div class="col-md-3"><label class="form-label" for="directAdjustmentPo">Purchase order</label><select class="form-select" id="directAdjustmentPo" name="purchase_order_id" required>{% for order in purchase_request.direct_purchase_orders if order.status != 'cancelled' and not order.settlement_id %}<option value="{{ order.id }}">{{ order.order_code }} · {{ order.order_date }}</option>{% endfor %}</select></div>
+        <div class="col-md-2"><label class="form-label" for="directAdjustmentDate">Date</label><input class="form-control" id="directAdjustmentDate" type="date" name="adjustment_date" value="{{ today_date }}" max="{{ today_date }}" required></div>
+        <div class="col-md-2"><label class="form-label" for="directAdjustmentAmount">Amount (+/− Ks)</label><input class="form-control" id="directAdjustmentAmount" name="amount" type="number" step="any" required></div>
+        <div class="col-md-3"><label class="form-label" for="directAdjustmentReason">Reason</label><input class="form-control" id="directAdjustmentReason" name="reason" maxlength="500" required></div>
+        <div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Record adjustment</button></div>
+    </form>
+    {% endif %}
+
+    {% if purchase_request.direct_returns %}
+    <div class="table-responsive mt-3">
+        <table class="table table-sm align-middle">
+            <thead><tr><th>Date</th><th>Purchase order</th><th>Product</th><th class="text-end">Quantity</th><th class="text-end">Unit cost</th><th>Reason</th><th>Settlement</th></tr></thead>
+            <tbody>{% for returned in purchase_request.direct_returns %}
+                <tr><td>{{ returned.return_date }}</td><td>{{ returned.order_code }}</td><td>{{ returned.product_name }}<small class="d-block text-muted">{{ returned.product_id }}</small></td><td class="text-end">{{ '%g'|format(returned.quantity) }}</td><td class="text-end">{{ '{:,.2f}'.format(returned.cost) }} Ks</td><td>{{ returned.reason }}</td><td>{% if returned.settlement_return_code %}{{ returned.settlement_return_code }}{% else %}Pending{% endif %}</td></tr>
+            {% endfor %}</tbody>
+        </table>
+    </div>
+    {% endif %}
+    {% if purchase_request.status != 'cancelled' and purchase_request.direct_return_lines|selectattr('returnable_quantity', 'gt', 0)|rejectattr('settlement_id')|list %}
+    <form method="post" action="{{ url_for('admin_purchase_request_direct_return', request_id=purchase_request.id) }}" class="row g-2 align-items-end border-top pt-3 mt-2">
+        <input type="hidden" name="submission_token" value="{{ direct_return_form_token }}">
+        <div class="col-md-4"><label class="form-label" for="directReturnItem">Received item</label><select class="form-select" id="directReturnItem" name="purchase_order_item_id" required>{% for line in purchase_request.direct_return_lines if line.returnable_quantity > 0 and not line.settlement_id %}<option value="{{ line.purchase_order_item_id }}">{{ line.order_code }} · {{ line.product_name }} · up to {{ '%g'|format(line.returnable_quantity) }} {{ line.unit }}</option>{% endfor %}</select></div>
+        <div class="col-md-2"><label class="form-label" for="directReturnDate">Return date</label><input class="form-control" id="directReturnDate" type="date" name="return_date" value="{{ today_date }}" max="{{ today_date }}" required></div>
+        <div class="col-md-2"><label class="form-label" for="directReturnQuantity">Quantity</label><input class="form-control" id="directReturnQuantity" name="quantity" type="number" min="0.000001" step="any" required></div>
+        <div class="col-md-2"><label class="form-label" for="directReturnCost">Unit cost (optional)</label><input class="form-control" id="directReturnCost" name="cost" type="number" min="0.000001" step="any" placeholder="Actual Base"></div>
+        <div class="col-md-2"><label class="form-label" for="directReturnReason">Reason</label><input class="form-control" id="directReturnReason" name="reason" maxlength="500" required></div>
+        <div class="col-12"><button class="btn btn-outline-danger" type="submit">Record supplier return</button></div>
+    </form>
+    {% endif %}
+</section>
+{% endif %}
+
+{% if purchase_request.cancellations %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Line cancellation history</h3>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+            <thead><tr><th>Date</th><th>Product</th><th class="text-end">Quantity</th><th class="text-end">Linked PO quantity</th><th>Reason</th><th>Recorded by</th></tr></thead>
+            <tbody>{% for cancellation in purchase_request.cancellations %}
+                <tr><td>{{ cancellation.created_at }}</td><td>{{ cancellation.product_name }}<small class="d-block text-muted">{{ cancellation.product_id }}</small></td><td class="text-end">{{ '%g'|format(cancellation.quantity) }}</td><td class="text-end">{{ '%g'|format(cancellation.linked_order_quantity) }}</td><td>{{ cancellation.reason }}</td><td>{{ cancellation.created_by or '—' }}</td></tr>
+            {% endfor %}</tbody>
+        </table>
+    </div>
+</section>
+{% endif %}
+
+{% if purchase_request.status in ('open', 'partial') %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Cancel unreceived quantities</h3>
+    <p class="text-muted small">Unshipped quantities can be cancelled whether they are unordered or still outstanding on a linked purchase order. Received or shipped quantities are protected; linked purchase-order reductions are recorded in the cancellation history.</p>
+    {% for line in purchase_request['items'] if line.remaining_quantity > 0 %}
+    <form method="post" action="{{ url_for('admin_purchase_request_line_cancel', request_id=purchase_request.id, line_id=line.id) }}" class="row g-2 align-items-end border-bottom py-2">
+        <input type="hidden" name="submission_token" value="{{ cancellation_form_tokens[line.id] }}">
+        <div class="col-md-4"><div class="fw-semibold">{{ line.product_name }}</div><small class="text-muted">{{ line.product_id }} · cancellable {{ '%g'|format(line.remaining_quantity) }}{% if line.available_to_order < line.remaining_quantity %} (includes linked PO quantities){% endif %}</small></div>
+        <div class="col-sm-3"><label class="form-label" for="cancelQty{{ line.id }}">Quantity</label><input class="form-control" id="cancelQty{{ line.id }}" name="quantity" type="number" min="0.000001" max="{{ line.remaining_quantity }}" step="any" required></div>
+        <div class="col-sm-4"><label class="form-label" for="cancelReason{{ line.id }}">Reason</label><input class="form-control" id="cancelReason{{ line.id }}" name="reason" maxlength="500" required></div>
+        <div class="col-sm-2"><button class="btn btn-outline-danger w-100" type="submit">Cancel</button></div>
+    </form>
+    {% else %}
+    <p class="text-muted mb-0">No unreceived and unshipped quantities are available for cancellation.</p>
+    {% endfor %}
+</section>
+{% endif %}
+{% endif %}
 
 {% if purchase_request.status in ('open', 'partial') %}
 <div class="row g-3">

@@ -88,6 +88,95 @@ def test_warehouse_shop_moves_stock_between_independent_balances(inventory_clien
         db.transfer_stock_display(product_pk, 1, 1, "to_display")
 
 
+def test_location_classification_metadata_and_safe_archiving(inventory_client):
+    client, _product_pk = inventory_client
+    response = client.post(
+        "/admin/inventory/locations",
+        data={
+            "name": "Downtown Branch",
+            "classification": "main_branch",
+            "city": "Yangon",
+            "land_width": "20",
+            "land_length": "30",
+            "building_width": "12.5",
+            "building_length": "18",
+            "floors": "3",
+            "note": "Main city sales branch",
+        },
+    )
+    assert response.status_code == 302
+    location = next(
+        row for row in db.get_stock_locations() if row["name"] == "Downtown Branch"
+    )
+    location_id = location["id"]
+    assert location["classification"] == "main_branch"
+    assert location["city"] == "Yangon"
+    assert location["land_width"] == 20
+    assert location["building_length"] == 18
+    assert location["floors"] == "3"
+
+    page = client.get("/admin/inventory")
+    assert page.status_code == 200
+    assert b"Main branch" in page.data
+    assert b"Yangon" in page.data
+
+    edited = client.post(
+        f"/admin/inventory/locations/{location_id}/edit",
+        data={
+            "name": "Downtown HQ Branch",
+            "parent_location_id": "",
+            "classification": "hq_branch",
+            "city": "Mandalay",
+            "land_width": "22",
+            "land_length": "30",
+            "building_width": "12.5",
+            "building_length": "18",
+            "floors": "4",
+            "note": "Updated branch details",
+        },
+    )
+    assert edited.status_code == 302
+    location = next(
+        row
+        for row in db.get_stock_locations()
+        if row["id"] == location_id
+    )
+    assert location["name"] == "Downtown HQ Branch"
+    assert location["classification"] == "hq_branch"
+    assert location["city"] == "Mandalay"
+    assert location["land_width"] == 22
+
+    child_id = db.create_stock_location(
+        "Branch storeroom",
+        parent_location_id=location_id,
+        classification="sub_warehouse",
+    )
+    with pytest.raises(ValueError, match="child locations"):
+        db.delete_stock_location(location_id)
+    with pytest.raises(ValueError, match="own child"):
+        db.update_stock_location(
+            location_id,
+            "Downtown HQ Branch",
+            parent_location_id=child_id,
+            classification="hq_branch",
+        )
+
+    db.delete_stock_location(child_id)
+    db.create_stock_place(location_id, "Empty shelf", kind="shelf")
+    db.delete_stock_location(location_id)
+    assert location_id not in {row["id"] for row in db.get_stock_locations()}
+    conn = db.get_db_connection()
+    try:
+        assert conn.execute(
+            "SELECT active FROM stock_storage_places WHERE location_id = ?",
+            (location_id,),
+        ).fetchone()["active"] == 0
+    finally:
+        conn.close()
+    with pytest.raises(ValueError, match="default stock location"):
+        db.delete_stock_location(1)
+
+
 def test_stock_loss_creates_an_audited_ledger_issue_atomically(inventory_client):
     _client, product_pk = inventory_client
     db.record_stock_movement(product_pk, 5, "receipt")

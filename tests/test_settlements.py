@@ -3,6 +3,7 @@ from datetime import date, timedelta
 import pytest
 
 import db
+import cashbook
 from app import app
 
 
@@ -107,6 +108,15 @@ def test_supplier_return_adjustment_and_payment_lifecycle(settlement_client):
     assert figures["return_value"] == 40
     assert figures["payable"] == 55
     assert db.get_inventory_products()[0]["quantity"] == 3
+    db.update_supplier_settlement_adjustment(
+        settlement_id,
+        2,
+        "Freight rebate",
+        adjustment_date=date.today().isoformat(),
+        actor="finance",
+        submission_token="adjustment-2",
+    )
+    assert db.get_supplier_settlement(settlement_id)["figures"]["payable"] == 57
 
     db.send_supplier_settlement(settlement_id)
     conn = db.get_db_connection()
@@ -118,8 +128,9 @@ def test_supplier_return_adjustment_and_payment_lifecycle(settlement_client):
     conn.close()
     saved = db.get_supplier_settlement(settlement_id)
     assert saved["status"] == "sent"
-    assert saved["final_amount"] == 55
+    assert saved["final_amount"] == 57
     assert saved["figures"]["gross"] == 100
+    assert [item["amount"] for item in saved["adjustments"]] == [-5, 2]
     assert saved["supplier_returns"][0]["id"] == return_id
 
     with pytest.raises(ValueError, match="only be edited while"):
@@ -128,20 +139,46 @@ def test_supplier_return_adjustment_and_payment_lifecycle(settlement_client):
         db.update_supplier_settlement_adjustment(settlement_id, 0)
 
     db.confirm_supplier_settlement(settlement_id)
+    partial = db.pay_supplier_settlement(
+        settlement_id,
+        "2026-12-13",
+        "cash",
+        "CASH-1",
+        amount=20,
+        foreign_amount=100,
+        currency="USD",
+        fx_rate=0.2,
+        actor="finance",
+        submission_token="partial-payment-1",
+    )
+    assert partial == {"paid": False, "paid_total": 20, "balance_due": 37}
+    with pytest.raises(ValueError, match="already submitted"):
+        db.pay_supplier_settlement(
+            settlement_id,
+            "2026-12-13",
+            "cash",
+            amount=20,
+            submission_token="partial-payment-1",
+            actor="finance",
+        )
     db.pay_supplier_settlement(
         settlement_id,
         "2026-12-14",
         "bank_transfer",
         "BANK-123",
+        amount=37,
         actor="finance",
     )
     paid = db.get_supplier_settlement(settlement_id)
     assert paid["status"] == "paid"
+    assert paid["paid_total"] == 57
+    assert paid["balance_due"] == 0
+    assert len(paid["payments"]) == 2
     assert paid["paid_by"] == "finance"
     assert paid["pay_method"] == "bank_transfer"
     assert paid["pay_ref"] == "BANK-123"
 
-    with pytest.raises(ValueError, match="Only confirmed"):
+    with pytest.raises(ValueError, match="already paid"):
         db.pay_supplier_settlement(
             settlement_id, "2026-12-14", "cash", actor="finance"
         )
@@ -263,4 +300,144 @@ def test_settlement_admin_forms_apply_the_lifecycle(settlement_client):
         },
     )
     assert response.status_code == 302
+    assert db.get_supplier_settlement(settlement_id)["status"] == "paid"
+
+
+def test_legacy_paid_settlement_is_migrated_to_payment_history(settlement_client):
+    _client, _product_pk = settlement_client
+    conn = db.get_db_connection()
+    conn.execute("DROP TABLE supplier_settlement_payments")
+    conn.execute("DROP TABLE supplier_settlement_adjustments")
+    conn.execute(
+        """
+        INSERT INTO supplier_settlements
+            (settlement_code, purchase_order_id, status, final_amount, paid_at,
+             pay_method, pay_ref, paid_by, adjust, adjust_note, prepared_by)
+        VALUES ('SET-LEGACY-PAYMENT', 999, 'paid', 42.5, '2026-12-14',
+                'bank_transfer', 'OLD-REF', 'legacy.finance', -3, 'Legacy credit',
+                'legacy.finance')
+        """
+    )
+    expected_adjustment_date = conn.execute(
+        """
+        SELECT substr(created_at, 1, 10)
+        FROM supplier_settlements WHERE settlement_code = 'SET-LEGACY-PAYMENT'
+        """
+    ).fetchone()[0]
+    conn.commit()
+    conn.close()
+
+    db.init_db()
+
+    conn = db.get_db_connection()
+    try:
+        payment = conn.execute(
+            """
+            SELECT amount_ks, payment_date, method, reference, paid_by
+            FROM supplier_settlement_payments
+            WHERE legacy_settlement_id = (
+                SELECT id FROM supplier_settlements
+                WHERE settlement_code = 'SET-LEGACY-PAYMENT'
+            )
+            """
+        ).fetchone()
+        adjustment = conn.execute(
+            """
+            SELECT amount, adjustment_date, reason, created_by
+            FROM supplier_settlement_adjustments
+            WHERE legacy_settlement_id = (
+                SELECT id FROM supplier_settlements
+                WHERE settlement_code = 'SET-LEGACY-PAYMENT'
+            )
+            """
+        ).fetchone()
+    finally:
+        conn.close()
+    assert dict(payment) == {
+        "amount_ks": 42.5,
+        "payment_date": "2026-12-14",
+        "method": "bank_transfer",
+        "reference": "OLD-REF",
+        "paid_by": "legacy.finance",
+    }
+    assert dict(adjustment) == {
+        "amount": -3.0,
+        "adjustment_date": expected_adjustment_date,
+        "reason": "Legacy credit",
+        "created_by": "legacy.finance",
+    }
+
+
+def test_direct_purchase_prepayment_transfers_into_settlement_once(
+    settlement_client,
+):
+    client, product_pk = settlement_client
+    request_id = db.create_purchase_request(
+        "Settlement Supplier",
+        "direct",
+        "Prepay before shipment",
+        [{"product_pk": product_pk, "quantity": 5}],
+        actor="buyer",
+    )
+    purchase_order_id = db.create_purchase_order_from_request(request_id)
+    today = date.today().isoformat()
+    token = "direct-prepayment-test"
+
+    response = client.post(
+        f"/admin/purchases/{purchase_order_id}/prepayment",
+        data={
+            "paid_at": today,
+            "amount": "100",
+            "pay_method": "bank_transfer",
+            "pay_ref": "ADVANCE-1",
+            "currency": "USD",
+            "foreign_amount": "10",
+            "fx_rate": "10",
+            "note": "Advance",
+            "submission_token": token,
+        },
+    )
+    assert response.status_code == 302
+    conn = db.get_db_connection()
+    try:
+        cash_lines = cashbook._auto_lines(conn, day=today)
+    finally:
+        conn.close()
+    assert len(
+        [
+            line for line in cash_lines
+            if line["label"].startswith("Supplier prepayment")
+        ]
+    ) == 1
+
+    _purchase, items = db.get_purchase_order(purchase_order_id)
+    db.receive_purchase_order(
+        purchase_order_id, {items[0]["id"]: "5"}, actor="receiver"
+    )
+    db.review_purchase_order(
+        purchase_order_id, {items[0]["id"]: "25"}, actor="finance"
+    )
+    settlement_id = db.create_supplier_settlement(purchase_order_id, actor="finance")
+    settlement = db.get_supplier_settlement(settlement_id)
+    assert len(settlement["payments"]) == 1
+    assert settlement["payments"][0]["amount_ks"] == 100
+    assert settlement["payments"][0]["source_prepayment_id"] == (
+        db.get_purchase_order_prepayments(purchase_order_id)[0]["id"]
+    )
+
+    conn = db.get_db_connection()
+    try:
+        cash_lines = cashbook._auto_lines(conn, day=today)
+    finally:
+        conn.close()
+    assert len(
+        [
+            line for line in cash_lines
+            if line["source"] == "supplier_settlement_payment"
+        ]
+    ) == 1
+    assert not [line for line in cash_lines if line["source"] == "supplier_prepayment"]
+
+    db.send_supplier_settlement(settlement_id)
+    db.confirm_supplier_settlement(settlement_id)
     assert db.get_supplier_settlement(settlement_id)["status"] == "paid"

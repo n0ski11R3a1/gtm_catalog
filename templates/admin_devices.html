@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}Device monitoring{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-start flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Device monitoring</h2>
+        <p class="text-muted mb-0">Active rep mobile sessions and outlet shop sessions. Session tokens are never displayed.</p>
+    </div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Staff browser sessions</h3>
+    {% if staff_devices %}
+    <div class="table-responsive">
+        <table class="table align-middle mb-0">
+            <thead><tr><th>User</th><th>Device</th><th>Started</th><th>Last seen</th><th>Browser details</th><th></th></tr></thead>
+            <tbody>
+            {% for device in staff_devices %}
+            <tr>
+                <td><span class="fw-semibold">{{ device.display_name or device.username }}</span><small class="d-block text-muted">{{ device.username }}</small></td>
+                <td>
+                    <form method="post" action="{{ url_for('admin_staff_device_rename', session_id=device.session_id) }}" class="d-flex gap-2">
+                        <input class="form-control form-control-sm" name="device_name" value="{{ device.device_name or 'Browser' }}" maxlength="40" required aria-label="Device name for {{ device.username }}">
+                        <button class="btn btn-sm btn-outline-primary" type="submit">Save</button>
+                    </form>
+                </td>
+                <td>{{ device.created_at }}</td>
+                <td>{{ device.last_seen_at }}</td>
+                <td><details><summary>Show</summary><small class="text-muted">{{ device.user_agent or 'Not reported' }}</small></details></td>
+                <td>
+                    <form method="post" action="{{ url_for('admin_staff_device_revoke', session_id=device.session_id) }}" data-confirm-message="Revoke this staff session?">
+                        <button class="btn btn-sm btn-outline-danger" type="submit">Revoke</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted mb-0">No active staff browser sessions.</p>
+    {% endif %}
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Rep mobile devices</h3>
+    {% if mobile_devices %}
+    <div class="table-responsive">
+        <table class="table align-middle mb-0">
+            <thead><tr><th>Rep</th><th>Device</th><th>Session started</th><th>Last seen</th><th>Latest GPS status</th><th>Device details</th><th></th></tr></thead>
+            <tbody>
+            {% for device in mobile_devices %}
+            <tr>
+                <td><span class="fw-semibold">{{ device.name }}</span><small class="d-block text-muted">{{ device.code }} · {{ device.mobile_username or 'No username' }}</small></td>
+                <td>
+                    <form method="post" action="{{ url_for('admin_mobile_device_rename', rep_id=device.rep_id) }}" class="d-flex gap-2">
+                        <input class="form-control form-control-sm" name="device_name" value="{{ device.mobile_device_name or 'Mobile device' }}" maxlength="40" required aria-label="Device name for {{ device.name }}">
+                        <button class="btn btn-sm btn-outline-primary" type="submit">Save</button>
+                    </form>
+                </td>
+                <td>{{ device.mobile_session_started_at or '—' }}</td>
+                <td>{{ device.mobile_last_seen_at or '—' }}</td>
+                <td>{{ device.last_gps_status }}{% if device.last_gps_attempt_at %}<small class="d-block text-muted">{{ device.last_gps_attempt_at }} · {{ device.last_attempt_result }}</small>{% endif %}</td>
+                <td><details><summary>Show</summary><small class="text-muted">{{ device.mobile_user_agent or 'Not reported' }}</small></details></td>
+                <td>
+                    <form method="post" action="{{ url_for('admin_rep_revoke_mobile_session', rep_id=device.rep_id) }}" data-confirm-message="Revoke this mobile session?">
+                        <button class="btn btn-sm btn-outline-danger" type="submit">Revoke</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted mb-0">No active rep mobile sessions.</p>
+    {% endif %}
+</section>
+
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Outlet shop devices</h3>
+    {% if shop_devices %}
+    <div class="table-responsive">
+        <table class="table align-middle mb-0">
+            <thead><tr><th>Outlet</th><th>Account</th><th>Device</th><th>Last used</th><th>Expires</th></tr></thead>
+            <tbody>
+            {% for device in shop_devices %}
+            <tr>
+                <td><a href="{{ url_for('admin_outlet_detail', outlet_id=device.outlet_id) }}">{{ device.outlet_name }}</a></td>
+                <td>{{ device.username }}</td>
+                <td>{{ device.device_name or 'Unnamed device' }}<details><summary>Device details</summary><small class="text-muted">{{ device.user_agent or 'Not reported' }}</small></details></td>
+                <td>{{ device.last_used_at or '—' }}</td>
+                <td>{{ device.expires_at }}</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted mb-0">No active outlet shop sessions.</p>
+    {% endif %}
+</section>
+{% endblock %}

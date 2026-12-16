@@ -26,6 +26,32 @@
 {% endif %}
 
 <section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-credit-card"></i> Payment history</div>
+    {% if settlement.payments %}
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Date</th><th class="text-end">Amount (Ks)</th><th>Method / reference</th><th>Foreign amount</th><th>Recorded by</th><th>Note</th></tr></thead>
+            <tbody>
+            {% for payment in settlement.payments %}
+            <tr>
+                <td>{{ payment.payment_date }}</td>
+                <td class="text-end">{{ '{:,.2f}'.format(payment.amount_ks) }}</td>
+                <td>{{ payment.method|replace('_', ' ')|title }}{% if payment.reference %}<small class="d-block text-muted">{{ payment.reference }}</small>{% endif %}</td>
+                <td>{% if payment.foreign_amount is not none %}{{ '{:,.2f}'.format(payment.foreign_amount) }} {{ payment.currency }} · rate {{ '%g'|format(payment.fx_rate) }}{% else %}—{% endif %}</td>
+                <td>{{ payment.paid_by or '—' }}</td>
+                <td>{{ payment.note or '—' }}</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+            <tfoot><tr><th>Paid so far</th><th class="text-end">{{ '{:,.2f}'.format(settlement.paid_total) }} Ks</th><th colspan="4">Balance due: {{ '{:,.2f}'.format(settlement.balance_due) }} Ks</th></tr></tfoot>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted mb-0">No supplier payments recorded.</p>
+    {% endif %}
+</section>
+
+<section class="dashboard-card mb-4">
     <div class="card-header-custom mb-3"><i class="bi bi-calculator"></i> Settlement basis</div>
     <p class="small text-muted">Payable is calculated from Actual Base × received quantity, less supplier returns, plus or minus the adjustment. Invoice value is shown for comparison.</p>
     {% if settlement.figures.missing %}
@@ -100,18 +126,31 @@
     {% endif %}
 </section>
 
-{% if settlement.status == 'draft' %}
 <section class="dashboard-card mb-4">
-    <div class="card-header-custom mb-3"><i class="bi bi-sliders"></i> Adjustment</div>
+    <div class="card-header-custom mb-3"><i class="bi bi-sliders"></i> Adjustment history</div>
+    {% if settlement.adjustments %}
+    <div class="table-responsive">
+        <table class="table table-sm align-middle mb-3">
+            <thead><tr><th>Date</th><th class="text-end">Amount (+/− Ks)</th><th>Reason</th><th>Recorded by</th></tr></thead>
+            <tbody>{% for adjustment in settlement.adjustments %}
+                <tr><td>{{ adjustment.adjustment_date }}</td><td class="text-end">{{ '{:,.2f}'.format(adjustment.amount) }}</td><td>{{ adjustment.reason }}</td><td>{{ adjustment.created_by or '—' }}</td></tr>
+            {% endfor %}</tbody>
+            <tfoot><tr><th>Total adjustment</th><th class="text-end">{{ '{:,.2f}'.format(settlement.adjust) }} Ks</th><th colspan="2"></th></tr></tfoot>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted small">No adjustments recorded. Current total: {{ '{:,.2f}'.format(settlement.adjust) }} Ks.</p>
+    {% endif %}
+    {% if settlement.status == 'draft' %}
     <form method="post" action="{{ url_for('admin_supplier_settlement_adjust', settlement_id=settlement.id) }}" class="row g-2 align-items-end">
-        <div class="col-md-3"><label class="form-label" for="settlementAdjustment">Adjustment (+/− Ks)</label><input class="form-control" id="settlementAdjustment" name="adjustment" type="number" step="any" value="{{ settlement.adjust }}" required></div>
-        <div class="col-md-7"><label class="form-label" for="settlementAdjustmentNote">Note</label><input class="form-control" id="settlementAdjustmentNote" name="adjustment_note" maxlength="500" value="{{ settlement.adjust_note }}"></div>
-        <div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Save adjustment</button></div>
+        <input type="hidden" name="submission_token" value="{{ adjustment_form_token }}">
+        <div class="col-md-2"><label class="form-label" for="adjustmentDate">Date</label><input class="form-control" id="adjustmentDate" name="adjustment_date" type="date" value="{{ payment_date }}" required></div>
+        <div class="col-md-3"><label class="form-label" for="settlementAdjustment">Adjustment (+/− Ks)</label><input class="form-control" id="settlementAdjustment" name="adjustment" type="number" step="any" required></div>
+        <div class="col-md-5"><label class="form-label" for="settlementAdjustmentNote">Reason</label><input class="form-control" id="settlementAdjustmentNote" name="adjustment_note" maxlength="500" required></div>
+        <div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Add adjustment</button></div>
     </form>
+    {% endif %}
 </section>
-{% elif settlement.adjust %}
-<p class="text-muted">Adjustment: {{ '{:,.2f}'.format(settlement.adjust) }} Ks{% if settlement.adjust_note %} · {{ settlement.adjust_note }}{% endif %}</p>
-{% endif %}
 
 <section class="dashboard-card">
     <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
@@ -130,9 +169,15 @@
         </form>
         {% elif settlement.status == 'confirmed' %}
         <form method="post" action="{{ url_for('admin_supplier_settlement_pay', settlement_id=settlement.id) }}" class="row g-2 align-items-end">
+            <input type="hidden" name="submission_token" value="{{ payment_form_token }}">
             <div class="col"><label class="form-label" for="paymentDate">Paid date</label><input class="form-control" id="paymentDate" type="date" name="paid_at" value="{{ payment_date }}" required></div>
+            <div class="col"><label class="form-label" for="paymentAmount">Amount (Ks)</label><input class="form-control" id="paymentAmount" name="amount" type="number" min="0" max="{{ settlement.balance_due }}" step="any" value="{{ '%.2f'|format(settlement.balance_due) }}" required></div>
             <div class="col"><label class="form-label" for="paymentMethod">Payment method</label><select class="form-select" id="paymentMethod" name="pay_method" required><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="other">Other</option></select></div>
             <div class="col"><label class="form-label" for="paymentReference">Reference</label><input class="form-control" id="paymentReference" name="pay_ref" maxlength="120"></div>
+            <div class="col"><label class="form-label" for="paymentCurrency">Foreign currency</label><input class="form-control" id="paymentCurrency" name="currency" maxlength="10" placeholder="Optional"></div>
+            <div class="col"><label class="form-label" for="paymentForeignAmount">Foreign amount</label><input class="form-control" id="paymentForeignAmount" name="foreign_amount" type="number" min="0.000001" step="any"></div>
+            <div class="col"><label class="form-label" for="paymentFxRate">Exchange rate</label><input class="form-control" id="paymentFxRate" name="fx_rate" type="number" min="0.000001" step="any"></div>
+            <div class="col"><label class="form-label" for="paymentNote">Note</label><input class="form-control" id="paymentNote" name="note" maxlength="500"></div>
             <div class="col-auto"><button class="btn btn-success" type="submit"><i class="bi bi-cash-coin"></i> Record payment</button></div>
         </form>
         {% endif %}

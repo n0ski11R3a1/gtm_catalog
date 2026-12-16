@@ -76,6 +76,61 @@ def test_announcements_are_admin_managed_and_mobile_auth_only(
     assert db.get_team_announcements() == []
 
 
+def test_staff_announcement_feed_tracks_reads_and_unread_badge(
+    communications_client,
+):
+    publisher = communications_client
+    publisher.post(
+        "/admin/announcements",
+        data={"title": "First notice", "body": "Read this update."},
+    )
+    role_id = db.create_staff_role(
+        "notice_reader",
+        "Notice reader",
+        ["admin.access", "dashboard.view"],
+    )
+    staff_user_id = db.create_staff_user(
+        "notice.reader",
+        "Notice Reader",
+        generate_password_hash("reader-password-123"),
+        role_id,
+        actor="owner",
+    )
+    reader = app.test_client()
+    with reader.session_transaction() as session:
+        session["admin"] = True
+        session["admin_username"] = "notice.reader"
+        session["staff_user_id"] = staff_user_id
+
+    assert db.get_team_announcement_unread_count(staff_user_id) == 1
+    dashboard = reader.get("/admin")
+    assert dashboard.status_code == 200
+    assert b"text-bg-danger" in dashboard.data
+    assert b">1</span>" in dashboard.data
+    anonymous = app.test_client()
+    assert anonymous.get("/admin/announcements/feed").status_code == 302
+    first_page = reader.get("/admin/announcements/feed")
+    assert first_page.status_code == 200
+    assert b"First notice" in first_page.data
+    assert db.get_team_announcement_unread_count(staff_user_id) == 0
+
+    publisher.post(
+        "/admin/announcements",
+        data={"title": "Second notice", "body": "A later update."},
+    )
+    assert db.get_team_announcement_unread_count(staff_user_id) == 1
+    second_page = reader.get("/admin/announcements/feed")
+    assert second_page.status_code == 200
+    assert b"Second notice" in second_page.data
+    assert db.get_team_announcement_unread_count(staff_user_id) == 0
+    second_notice_id = db.get_team_announcements()[0]["id"]
+    deleted = publisher.post(
+        f"/admin/announcements/{second_notice_id}/delete"
+    )
+    assert deleted.status_code == 302
+    assert db.get_team_announcement_unread_count(staff_user_id) == 0
+
+
 def test_admin_backup_is_sqlite_consistent_and_requires_login(
     communications_client, tmp_path
 ):

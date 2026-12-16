@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Push monitoring{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-start flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Push monitoring</h2>
+        <p class="text-muted mb-0">Subscription ownership, device labels, and recent delivery outcomes. Endpoint URLs and encryption keys are never shown.</p>
+    </div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Active subscriptions <span class="badge text-bg-secondary">{{ monitor.subscriptions|length }}</span></h3>
+    {% if monitor.subscriptions %}
+    <div class="table-responsive">
+        <table class="table align-middle mb-0">
+            <thead><tr><th>User</th><th>Device</th><th>Last subscribed</th><th>Last active</th><th>Browser details</th></tr></thead>
+            <tbody>
+            {% for subscription in monitor.subscriptions %}
+            <tr>
+                <td>{{ subscription.user_label or 'Legacy / unassigned' }}</td>
+                <td>
+                    <form method="post" action="{{ url_for('admin_push_device_rename', subscription_id=subscription.id) }}" class="d-flex gap-2">
+                        <input class="form-control form-control-sm" name="device_name" value="{{ subscription.device_name or 'Browser' }}" maxlength="40" required aria-label="Push device name">
+                        <button class="btn btn-sm btn-outline-primary" type="submit">Save</button>
+                    </form>
+                </td>
+                <td>{{ subscription.created_at or '—' }}</td>
+                <td>{{ subscription.last_seen_at or '—' }}</td>
+                <td><details><summary>Show</summary><small class="text-muted">{{ subscription.user_agent or 'Not reported' }}</small></details></td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted mb-0">No active push subscriptions.</p>
+    {% endif %}
+</section>
+
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Recent delivery history</h3>
+    {% if monitor.history %}
+    <div class="table-responsive">
+        <table class="table align-middle mb-0">
+            <thead><tr><th>Time</th><th>User / device</th><th>Notification</th><th>Destination</th><th>Outcome</th></tr></thead>
+            <tbody>
+            {% for delivery in monitor.history %}
+            <tr>
+                <td>{{ delivery.created_at }}</td>
+                <td>{{ delivery.user_label or 'Legacy / unassigned' }}<small class="d-block text-muted">{{ delivery.device_name or 'Unnamed device' }}</small></td>
+                <td><span class="fw-semibold">{{ delivery.title }}</span><small class="d-block text-muted">{{ delivery.body }}</small></td>
+                <td><code>{{ delivery.url }}</code></td>
+                <td><span class="badge {{ 'text-bg-success' if delivery.outcome == 'sent' else 'text-bg-danger' }}">{{ delivery.outcome|title }}</span></td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted mb-0">No push delivery attempts have been recorded.</p>
+    {% endif %}
+</section>
+{% endblock %}

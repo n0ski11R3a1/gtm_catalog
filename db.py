@@ -726,6 +726,25 @@ def init_db():
         )
     """)
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS staff_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token_hash TEXT NOT NULL UNIQUE,
+            staff_user_id INTEGER,
+            username TEXT NOT NULL,
+            display_name TEXT NOT NULL DEFAULT '',
+            device_name TEXT NOT NULL DEFAULT '',
+            user_agent TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            expires_at REAL NOT NULL,
+            revoked_at TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_staff_sessions_active
+        ON staff_sessions(revoked_at, expires_at, last_seen_at DESC)
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS departments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -1067,6 +1086,10 @@ def init_db():
         ("mobile_password_hash", "TEXT"),
         ("mobile_token_hash", "TEXT"),
         ("team", "TEXT NOT NULL DEFAULT ''"),
+        ("mobile_device_name", "TEXT NOT NULL DEFAULT ''"),
+        ("mobile_user_agent", "TEXT NOT NULL DEFAULT ''"),
+        ("mobile_session_started_at", "TEXT"),
+        ("mobile_last_seen_at", "TEXT"),
     ):
         if column not in rep_columns:
             conn.execute(f"ALTER TABLE sales_reps ADD COLUMN {column} {definition}")
@@ -1942,8 +1965,38 @@ def init_db():
             endpoint TEXT NOT NULL UNIQUE,
             p256dh TEXT NOT NULL,
             auth TEXT NOT NULL,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            user_key TEXT NOT NULL DEFAULT '',
+            user_label TEXT NOT NULL DEFAULT '',
+            device_name TEXT NOT NULL DEFAULT '',
+            user_agent TEXT NOT NULL DEFAULT '',
+            last_seen_at TEXT
         )
+    """)
+    for column, definition in (
+        ("user_key", "TEXT NOT NULL DEFAULT ''"),
+        ("user_label", "TEXT NOT NULL DEFAULT ''"),
+        ("device_name", "TEXT NOT NULL DEFAULT ''"),
+        ("user_agent", "TEXT NOT NULL DEFAULT ''"),
+        ("last_seen_at", "TEXT"),
+    ):
+        _ensure_column(conn, "push_subscriptions", column, definition)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS push_delivery_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subscription_id INTEGER,
+            user_label TEXT NOT NULL DEFAULT '',
+            device_name TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            url TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL CHECK (outcome IN ('sent', 'failed')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_push_delivery_history_created
+        ON push_delivery_history(created_at DESC, id DESC)
     """)
 
     conn.execute("""
@@ -1954,6 +2007,15 @@ def init_db():
             parent_location_id INTEGER,
             kind TEXT NOT NULL DEFAULT 'warehouse'
                 CHECK (kind IN ('warehouse', 'warehouse_shop')),
+            classification TEXT NOT NULL DEFAULT 'sub_warehouse',
+            city TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            land_width REAL,
+            land_length REAL,
+            building_width REAL,
+            building_length REAL,
+            floors TEXT NOT NULL DEFAULT '',
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
             created_by TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
@@ -1963,19 +2025,50 @@ def init_db():
         conn, "stock_locations", "kind",
         "TEXT NOT NULL DEFAULT 'warehouse'",
     )
+    for column, definition in (
+        ("classification", "TEXT NOT NULL DEFAULT 'sub_warehouse'"),
+        ("city", "TEXT NOT NULL DEFAULT ''"),
+        ("note", "TEXT NOT NULL DEFAULT ''"),
+        ("land_width", "REAL"),
+        ("land_length", "REAL"),
+        ("building_width", "REAL"),
+        ("building_length", "REAL"),
+        ("floors", "TEXT NOT NULL DEFAULT ''"),
+        ("active", "INTEGER NOT NULL DEFAULT 1"),
+    ):
+        _ensure_column(conn, "stock_locations", column, definition)
     conn.execute("""
-        INSERT OR IGNORE INTO stock_locations (id, name, is_default)
-        VALUES (1, 'Main warehouse', 1)
+        INSERT OR IGNORE INTO stock_locations
+            (id, name, is_default, classification)
+        VALUES (1, 'Main warehouse', 1, 'main_warehouse')
+    """)
+    conn.execute("""
+        UPDATE stock_locations
+        SET classification = CASE
+            WHEN is_default = 1 THEN 'main_warehouse'
+            WHEN kind = 'warehouse_shop' THEN 'warehouse_shop'
+            ELSE 'sub_warehouse'
+        END
+        WHERE classification IS NULL OR classification = ''
+           OR classification = 'sub_warehouse' AND is_default = 1
+           OR classification = 'sub_warehouse' AND kind = 'warehouse_shop'
     """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS staff_user_stock_locations (
             staff_user_id INTEGER NOT NULL,
             location_id INTEGER NOT NULL,
+            is_home INTEGER NOT NULL DEFAULT 0 CHECK (is_home IN (0, 1)),
             PRIMARY KEY (staff_user_id, location_id),
             FOREIGN KEY (staff_user_id) REFERENCES staff_users(id) ON DELETE CASCADE,
             FOREIGN KEY (location_id) REFERENCES stock_locations(id) ON DELETE CASCADE
         )
     """)
+    _ensure_column(
+        conn,
+        "staff_user_stock_locations",
+        "is_home",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
     conn.execute("""
         CREATE TABLE IF NOT EXISTS staff_location_migrations (
             migration_key TEXT PRIMARY KEY,
@@ -2006,6 +2099,38 @@ def init_db():
             "INSERT INTO staff_location_migrations (migration_key) VALUES (?)",
             ("seed-main-for-existing-staff-v1",),
         )
+    home_migration = conn.execute(
+        "SELECT 1 FROM staff_location_migrations WHERE migration_key = ?",
+        ("seed-home-stock-location-v1",),
+    ).fetchone()
+    if home_migration is None:
+        conn.execute(
+            """
+            UPDATE staff_user_stock_locations AS assignments
+            SET is_home = 1
+            WHERE location_id = (
+                SELECT candidates.location_id
+                FROM staff_user_stock_locations AS candidates
+                JOIN stock_locations locations
+                  ON locations.id = candidates.location_id
+                 AND locations.active = 1
+                WHERE candidates.staff_user_id = assignments.staff_user_id
+                ORDER BY locations.is_default DESC, candidates.location_id
+                LIMIT 1
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO staff_location_migrations (migration_key) VALUES (?)",
+            ("seed-home-stock-location-v1",),
+        )
+    conn.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_user_one_home_location
+        ON staff_user_stock_locations(staff_user_id)
+        WHERE is_home = 1
+        """
+    )
     conn.execute("""
         CREATE TABLE IF NOT EXISTS stock_balances (
             product_pk INTEGER NOT NULL,
@@ -2285,6 +2410,8 @@ def init_db():
             unit TEXT NOT NULL DEFAULT '',
             generation INTEGER NOT NULL DEFAULT 1,
             ordered_quantity REAL NOT NULL CHECK (ordered_quantity > 0),
+            cancelled_quantity REAL NOT NULL DEFAULT 0
+                CHECK (cancelled_quantity >= 0 AND cancelled_quantity <= ordered_quantity),
             unit_cost REAL NOT NULL DEFAULT 0 CHECK (unit_cost >= 0),
             received_quantity REAL NOT NULL DEFAULT 0
                 CHECK (received_quantity >= 0 AND received_quantity <= ordered_quantity),
@@ -2301,6 +2428,25 @@ def init_db():
         conn.execute(
             "ALTER TABLE purchase_order_items ADD COLUMN request_line_id INTEGER"
         )
+    if "cancelled_quantity" not in purchase_order_item_columns:
+        conn.execute(
+            """
+            ALTER TABLE purchase_order_items
+            ADD COLUMN cancelled_quantity REAL NOT NULL DEFAULT 0
+            """
+        )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS purchase_order_line_cancellations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            cancellation_id INTEGER NOT NULL,
+            purchase_order_item_id INTEGER NOT NULL,
+            quantity REAL NOT NULL CHECK (quantity > 0),
+            FOREIGN KEY (cancellation_id)
+                REFERENCES purchase_request_line_cancellations(id),
+            FOREIGN KEY (purchase_order_item_id)
+                REFERENCES purchase_order_items(id)
+        )
+    """)
     conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_purchase_order_items_order
         ON purchase_order_items(purchase_order_id, product_id)
@@ -2416,6 +2562,60 @@ def init_db():
             UNIQUE (request_id, product_pk)
         )
     """)
+    _ensure_column(
+        conn,
+        "purchase_request_lines",
+        "cancelled_quantity",
+        "REAL NOT NULL DEFAULT 0",
+    )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS purchase_request_shipments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_id INTEGER NOT NULL,
+            shipment_date TEXT NOT NULL,
+            transport_method TEXT NOT NULL,
+            transport_detail TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            submission_token TEXT NOT NULL UNIQUE
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS purchase_request_shipment_lines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shipment_id INTEGER NOT NULL,
+            request_line_id INTEGER NOT NULL,
+            quantity REAL NOT NULL CHECK (quantity > 0),
+            FOREIGN KEY (shipment_id) REFERENCES purchase_request_shipments(id),
+            FOREIGN KEY (request_line_id) REFERENCES purchase_request_lines(id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS purchase_request_line_cancellations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_id INTEGER NOT NULL,
+            request_line_id INTEGER NOT NULL,
+            quantity REAL NOT NULL CHECK (quantity > 0),
+            reason TEXT NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            submission_token TEXT NOT NULL UNIQUE,
+            FOREIGN KEY (request_line_id) REFERENCES purchase_request_lines(id)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_purchase_request_shipments_request
+        ON purchase_request_shipments(request_id, shipment_date, id)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_purchase_request_shipment_lines_line
+        ON purchase_request_shipment_lines(request_line_id, shipment_id)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_purchase_request_cancellations_line
+        ON purchase_request_line_cancellations(request_line_id, id)
+    """)
     conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_purchase_request_lines_request
         ON purchase_request_lines(request_id, product_id)
@@ -2454,6 +2654,121 @@ def init_db():
         )
     """)
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS supplier_settlement_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            settlement_id INTEGER NOT NULL,
+            payment_date TEXT NOT NULL,
+            amount_ks REAL NOT NULL,
+            method TEXT NOT NULL DEFAULT 'cash',
+            reference TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            foreign_amount REAL,
+            currency TEXT NOT NULL DEFAULT '',
+            fx_rate REAL,
+            paid_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            submission_token TEXT NOT NULL UNIQUE,
+            legacy_settlement_id INTEGER UNIQUE,
+            FOREIGN KEY (settlement_id) REFERENCES supplier_settlements(id)
+        )
+    """)
+    _ensure_column(
+        conn,
+        "supplier_settlement_payments",
+        "source_prepayment_id",
+        "INTEGER",
+    )
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_supplier_settlement_source_prepayment
+        ON supplier_settlement_payments(source_prepayment_id)
+        WHERE source_prepayment_id IS NOT NULL
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_supplier_settlement_payments_settlement
+        ON supplier_settlement_payments(settlement_id, payment_date, id)
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS purchase_order_prepayments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            purchase_order_id INTEGER NOT NULL,
+            payment_date TEXT NOT NULL,
+            amount_ks REAL NOT NULL,
+            method TEXT NOT NULL DEFAULT 'cash',
+            reference TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            foreign_amount REAL,
+            currency TEXT NOT NULL DEFAULT '',
+            fx_rate REAL,
+            paid_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            submission_token TEXT NOT NULL UNIQUE,
+            settlement_payment_id INTEGER UNIQUE,
+            FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_purchase_order_prepayments_order
+        ON purchase_order_prepayments(purchase_order_id, payment_date, id)
+    """)
+    conn.execute("""
+        INSERT OR IGNORE INTO supplier_settlement_payments
+            (settlement_id, payment_date, amount_ks, method, reference, paid_by,
+             created_at, submission_token, legacy_settlement_id)
+        SELECT id, paid_at, COALESCE(final_amount, 0),
+               COALESCE(pay_method, 'other'), COALESCE(pay_ref, ''),
+               COALESCE(paid_by, ''), COALESCE(paid_at, CURRENT_TIMESTAMP),
+               'legacy-settlement-' || id, id
+        FROM supplier_settlements
+        WHERE status = 'paid' AND paid_at IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM supplier_settlement_payments sp
+              WHERE sp.legacy_settlement_id = supplier_settlements.id
+          )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS supplier_settlement_adjustments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            settlement_id INTEGER NOT NULL,
+            adjustment_date TEXT NOT NULL,
+            amount REAL NOT NULL,
+            reason TEXT NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            submission_token TEXT NOT NULL UNIQUE,
+            legacy_settlement_id INTEGER UNIQUE,
+            FOREIGN KEY (settlement_id) REFERENCES supplier_settlements(id)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_supplier_settlement_adjustments_settlement
+        ON supplier_settlement_adjustments(settlement_id, adjustment_date, id)
+    """)
+    _ensure_column(
+        conn,
+        "supplier_settlement_adjustments",
+        "source_request_adjustment_id",
+        "INTEGER",
+    )
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_supplier_settlement_request_adjustment
+        ON supplier_settlement_adjustments(source_request_adjustment_id)
+        WHERE source_request_adjustment_id IS NOT NULL
+    """)
+    conn.execute("""
+        INSERT OR IGNORE INTO supplier_settlement_adjustments
+            (settlement_id, adjustment_date, amount, reason, created_by,
+             created_at, submission_token, legacy_settlement_id)
+        SELECT id, substr(created_at, 1, 10), adjust, adjust_note,
+               prepared_by, COALESCE(created_at, CURRENT_TIMESTAMP),
+               'legacy-adjustment-' || id, id
+        FROM supplier_settlements
+        WHERE (COALESCE(adjust, 0) != 0 OR COALESCE(adjust_note, '') != '')
+          AND NOT EXISTS (
+              SELECT 1 FROM supplier_settlement_adjustments sa
+              WHERE sa.legacy_settlement_id = supplier_settlements.id
+          )
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS supplier_returns (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             return_code TEXT NOT NULL UNIQUE,
@@ -2477,9 +2792,56 @@ def init_db():
         "expiry_allocations_json", "TEXT NOT NULL DEFAULT '[]'",
     )
     _ensure_column(conn, "supplier_returns", "location_id", "INTEGER NOT NULL DEFAULT 1")
+    _ensure_column(conn, "supplier_returns", "source_request_return_id", "INTEGER")
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_supplier_return_request_return
+        ON supplier_returns(source_request_return_id)
+        WHERE source_request_return_id IS NOT NULL
+    """)
     conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_supplier_returns_settlement
         ON supplier_returns(settlement_id, id)
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS purchase_request_adjustments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_id INTEGER NOT NULL,
+            purchase_order_id INTEGER NOT NULL,
+            adjustment_date TEXT NOT NULL,
+            amount REAL NOT NULL,
+            reason TEXT NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            submission_token TEXT NOT NULL UNIQUE,
+            FOREIGN KEY (request_id) REFERENCES purchase_requests(id),
+            FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS purchase_request_returns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_id INTEGER NOT NULL,
+            purchase_order_id INTEGER NOT NULL,
+            purchase_order_item_id INTEGER NOT NULL,
+            return_date TEXT NOT NULL,
+            quantity REAL NOT NULL CHECK (quantity > 0),
+            cost REAL NOT NULL CHECK (cost >= 0),
+            reason TEXT NOT NULL,
+            product_pk INTEGER NOT NULL,
+            product_generation INTEGER NOT NULL,
+            product_id TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            unit TEXT NOT NULL DEFAULT '',
+            location_id INTEGER NOT NULL,
+            expiry_allocations_json TEXT NOT NULL DEFAULT '[]',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            submission_token TEXT NOT NULL UNIQUE,
+            settlement_return_id INTEGER UNIQUE,
+            FOREIGN KEY (request_id) REFERENCES purchase_requests(id),
+            FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id),
+            FOREIGN KEY (purchase_order_item_id) REFERENCES purchase_order_items(id)
+        )
     """)
 
     conn.execute("""
@@ -2518,6 +2880,7 @@ def init_db():
             amount REAL NOT NULL CHECK (amount > 0),
             payment_method TEXT NOT NULL DEFAULT 'cash',
             note TEXT NOT NULL DEFAULT '',
+            denomination_json TEXT,
             created_by TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
@@ -2532,9 +2895,22 @@ def init_db():
             "ALTER TABLE operating_expenses "
             "ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'cash'"
         )
+    if "denomination_json" not in expense_columns:
+        conn.execute(
+            "ALTER TABLE operating_expenses ADD COLUMN denomination_json TEXT"
+        )
     conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_operating_expenses_date
         ON operating_expenses(spent_on, id DESC)
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS finance_audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor TEXT NOT NULL DEFAULT '',
+            event_type TEXT NOT NULL,
+            details TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
     """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS team_announcements (
@@ -2544,6 +2920,17 @@ def init_db():
             pinned INTEGER NOT NULL DEFAULT 0,
             created_by TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS team_announcement_reads (
+            staff_user_id INTEGER NOT NULL,
+            announcement_id INTEGER NOT NULL,
+            read_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (staff_user_id, announcement_id),
+            FOREIGN KEY (staff_user_id) REFERENCES staff_users(id) ON DELETE CASCADE,
+            FOREIGN KEY (announcement_id) REFERENCES team_announcements(id)
+                ON DELETE CASCADE
         )
     """)
     conn.execute("""
@@ -2716,6 +3103,152 @@ def get_staff_user(staff_user_id):
         conn.close()
 
 
+def create_staff_session(
+    token_hash,
+    staff_user_id,
+    username,
+    display_name,
+    device_name,
+    user_agent,
+    expires_at,
+):
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO staff_sessions
+                (token_hash, staff_user_id, username, display_name, device_name,
+                 user_agent, created_at, last_seen_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(token_hash),
+                staff_user_id,
+                str(username or "")[:120],
+                str(display_name or "")[:120],
+                str(device_name or "")[:40],
+                str(user_agent or "")[:500],
+                now,
+                now,
+                float(expires_at),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def touch_staff_session(token_hash, staff_user_id, username, expires_at):
+    now = datetime.now(timezone.utc)
+    touch_cutoff = (now - timedelta(minutes=5)).isoformat(timespec="seconds")
+    conn = get_db_connection()
+    try:
+        if staff_user_id is None:
+            row = conn.execute(
+                """
+                SELECT id, last_seen_at FROM staff_sessions
+                WHERE token_hash = ? AND staff_user_id IS NULL
+                  AND revoked_at IS NULL AND expires_at > ?
+                """,
+                (str(token_hash), time.time()),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT id, last_seen_at FROM staff_sessions
+                WHERE token_hash = ? AND staff_user_id = ?
+                  AND revoked_at IS NULL AND expires_at > ?
+                """,
+                (str(token_hash), int(staff_user_id), time.time()),
+            ).fetchone()
+        if row is None:
+            return False
+        if row["last_seen_at"] is None or row["last_seen_at"] < touch_cutoff:
+            conn.execute(
+                """
+                UPDATE staff_sessions
+                SET last_seen_at = ?, expires_at = ?
+                WHERE id = ?
+                """,
+                (now.isoformat(timespec="seconds"), float(expires_at), row["id"]),
+            )
+            conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def get_active_staff_sessions():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT s.id AS session_id, s.username,
+                   COALESCE(u.display_name, s.display_name) AS display_name,
+                   s.device_name, s.user_agent, s.created_at, s.last_seen_at,
+                   s.expires_at
+            FROM staff_sessions s
+            LEFT JOIN staff_users u ON u.id = s.staff_user_id
+            WHERE s.revoked_at IS NULL AND s.expires_at > ?
+              AND (s.staff_user_id IS NULL OR u.active = 1)
+            ORDER BY s.last_seen_at DESC, s.id DESC
+            """,
+            (time.time(),),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def rename_staff_session(session_id, device_name):
+    device_name = str(device_name or "").strip()
+    if not device_name or len(device_name) > 40:
+        raise ValueError("Device name is required and must be 40 characters or fewer.")
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """
+        UPDATE staff_sessions SET device_name = ?
+        WHERE id = ? AND revoked_at IS NULL AND expires_at > ?
+        """,
+        (device_name, session_id, time.time()),
+    )
+    conn.commit()
+    conn.close()
+    return cursor.rowcount > 0
+
+
+def revoke_staff_session(session_id):
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """
+        UPDATE staff_sessions SET revoked_at = ?
+        WHERE id = ? AND revoked_at IS NULL
+        """,
+        (datetime.now(timezone.utc).isoformat(timespec="seconds"), session_id),
+    )
+    conn.commit()
+    conn.close()
+    return cursor.rowcount > 0
+
+
+def revoke_staff_session_token(token_hash):
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """
+        UPDATE staff_sessions SET revoked_at = ?
+        WHERE token_hash = ? AND revoked_at IS NULL
+        """,
+        (
+            datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            str(token_hash),
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return cursor.rowcount > 0
+
+
 def get_staff_user_permissions(staff_user_id):
     conn = get_db_connection()
     try:
@@ -2795,18 +3328,22 @@ def get_staff_users():
         users = [dict(row) for row in rows]
         location_rows = conn.execute(
             """
-            SELECT staff_user_id, location_id
+            SELECT staff_user_id, location_id, is_home
             FROM staff_user_stock_locations
             ORDER BY location_id
             """
         ).fetchall()
         locations_by_user = {}
+        home_by_user = {}
         for row in location_rows:
             locations_by_user.setdefault(row["staff_user_id"], []).append(
                 row["location_id"]
             )
+            if row["is_home"]:
+                home_by_user[row["staff_user_id"]] = row["location_id"]
         for user in users:
             user["stock_location_ids"] = locations_by_user.get(user["id"], [])
+            user["home_stock_location_id"] = home_by_user.get(user["id"])
         return users
     finally:
         conn.close()
@@ -2833,18 +3370,40 @@ def get_staff_user_accessible_stock_location_ids(staff_user_id):
         rows = conn.execute(
             """
             WITH RECURSIVE accessible(location_id) AS (
-                SELECT location_id FROM staff_user_stock_locations
-                WHERE staff_user_id = ?
+                SELECT assignments.location_id
+                FROM staff_user_stock_locations assignments
+                JOIN stock_locations locations ON locations.id = assignments.location_id
+                WHERE assignments.staff_user_id = ? AND locations.active = 1
                 UNION
                 SELECT locations.id
                 FROM stock_locations AS locations
                 JOIN accessible ON locations.parent_location_id = accessible.location_id
+                WHERE locations.active = 1
             )
             SELECT location_id FROM accessible ORDER BY location_id
             """,
             (int(staff_user_id),),
         ).fetchall()
         return [row["location_id"] for row in rows]
+    finally:
+        conn.close()
+
+
+def get_staff_user_home_stock_location_id(staff_user_id):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT assignments.location_id
+            FROM staff_user_stock_locations assignments
+            JOIN stock_locations locations ON locations.id = assignments.location_id
+            WHERE assignments.staff_user_id = ?
+              AND assignments.is_home = 1
+              AND locations.active = 1
+            """,
+            (int(staff_user_id),),
+        ).fetchone()
+        return row["location_id"] if row else None
     finally:
         conn.close()
 
@@ -2870,22 +3429,90 @@ def set_staff_user_stock_locations(staff_user_id, location_ids):
             found = conn.execute(
                 f"""
                 SELECT id FROM stock_locations
-                WHERE id IN ({placeholders})
+                WHERE id IN ({placeholders}) AND active = 1
                 """,
                 location_ids,
             ).fetchall()
             if {row["id"] for row in found} != set(location_ids):
                 raise ValueError("Choose valid stock locations.")
+        current_home = conn.execute(
+            """
+            SELECT location_id FROM staff_user_stock_locations
+            WHERE staff_user_id = ? AND is_home = 1
+            """,
+            (staff_user_id,),
+        ).fetchone()
+        home_location_id = (
+            current_home["location_id"]
+            if current_home and current_home["location_id"] in location_ids
+            else None
+        )
+        if home_location_id is None and location_ids:
+            default_location = conn.execute(
+                """
+                SELECT id FROM stock_locations
+                WHERE is_default = 1 AND active = 1
+                ORDER BY id LIMIT 1
+                """
+            ).fetchone()
+            home_location_id = (
+                default_location["id"]
+                if default_location and default_location["id"] in location_ids
+                else location_ids[0]
+            )
         conn.execute(
             "DELETE FROM staff_user_stock_locations WHERE staff_user_id = ?",
             (staff_user_id,),
         )
         conn.executemany(
             """
-            INSERT INTO staff_user_stock_locations (staff_user_id, location_id)
-            VALUES (?, ?)
+            INSERT INTO staff_user_stock_locations
+                (staff_user_id, location_id, is_home)
+            VALUES (?, ?, ?)
             """,
-            [(staff_user_id, location_id) for location_id in location_ids],
+            [
+                (staff_user_id, location_id, location_id == home_location_id)
+                for location_id in location_ids
+            ],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def set_staff_user_home_stock_location(staff_user_id, location_id):
+    try:
+        staff_user_id = int(staff_user_id)
+        location_id = int(location_id)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a valid home stock location.") from None
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            """
+            SELECT 1 FROM staff_user_stock_locations assignments
+            JOIN stock_locations locations ON locations.id = assignments.location_id
+            WHERE assignments.staff_user_id = ?
+              AND assignments.location_id = ?
+              AND locations.active = 1
+            """,
+            (staff_user_id, location_id),
+        ).fetchone() is None:
+            raise ValueError("Home location must be assigned to this staff account.")
+        conn.execute(
+            "UPDATE staff_user_stock_locations SET is_home = 0 WHERE staff_user_id = ?",
+            (staff_user_id,),
+        )
+        conn.execute(
+            """
+            UPDATE staff_user_stock_locations SET is_home = 1
+            WHERE staff_user_id = ? AND location_id = ?
+            """,
+            (staff_user_id, location_id),
         )
         conn.commit()
     except Exception:
@@ -2988,8 +3615,9 @@ def create_staff_user(
             if main_location:
                 conn.execute(
                     """
-                    INSERT INTO staff_user_stock_locations (staff_user_id, location_id)
-                    VALUES (?, ?)
+                    INSERT INTO staff_user_stock_locations
+                        (staff_user_id, location_id, is_home)
+                    VALUES (?, ?, 1)
                     """,
                     (cursor.lastrowid, main_location["id"]),
                 )
@@ -3458,31 +4086,63 @@ def _log_price_change(conn, product_id, product_name, old_retail, new_retail,
         )
 
 
-def add_push_subscription(endpoint, p256dh, auth):
+def add_push_subscription(
+    endpoint,
+    p256dh,
+    auth,
+    *,
+    user_key="",
+    user_label="",
+    device_name="",
+    user_agent="",
+):
     """Stores (or refreshes) one device's push subscription. Upserted on
     endpoint since that's the actual unique identity of a subscription -
     a browser re-subscribing with the same endpoint but rotated keys
     should overwrite, not duplicate."""
     conn = get_db_connection()
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     conn.execute(
         """
-        INSERT INTO push_subscriptions (endpoint, p256dh, auth)
-        VALUES (?, ?, ?)
+        INSERT INTO push_subscriptions
+            (endpoint, p256dh, auth, user_key, user_label, device_name,
+             user_agent, last_seen_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(endpoint) DO UPDATE SET
             p256dh = excluded.p256dh,
-            auth = excluded.auth
+            auth = excluded.auth,
+            user_key = excluded.user_key,
+            user_label = excluded.user_label,
+            device_name = excluded.device_name,
+            user_agent = excluded.user_agent,
+            last_seen_at = excluded.last_seen_at
         """,
-        (endpoint, p256dh, auth),
+        (
+            endpoint,
+            p256dh,
+            auth,
+            str(user_key or "")[:160],
+            str(user_label or "")[:120],
+            str(device_name or "")[:40],
+            str(user_agent or "")[:500],
+            now,
+        ),
     )
     conn.commit()
     conn.close()
 
 
-def remove_push_subscription(endpoint):
+def remove_push_subscription(endpoint, *, user_key=None):
     """Called both when a device explicitly unsubscribes and when
     push.py discovers a dead endpoint (browser returned 404/410)."""
     conn = get_db_connection()
-    conn.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
+    if user_key is None:
+        conn.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
+    else:
+        conn.execute(
+            "DELETE FROM push_subscriptions WHERE endpoint = ? AND user_key = ?",
+            (endpoint, str(user_key)[:160]),
+        )
     conn.commit()
     conn.close()
 
@@ -3492,6 +4152,86 @@ def get_all_push_subscriptions():
     rows = conn.execute("SELECT * FROM push_subscriptions").fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def log_push_delivery(
+    subscription_id,
+    user_label,
+    device_name,
+    title,
+    body,
+    url,
+    *,
+    sent,
+):
+    conn = get_db_connection()
+    conn.execute(
+        """
+        INSERT INTO push_delivery_history
+            (subscription_id, user_label, device_name, title, body, url, outcome)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            subscription_id,
+            str(user_label or "")[:120],
+            str(device_name or "")[:40],
+            str(title or "")[:200],
+            str(body or "")[:1000],
+            str(url or "")[:500],
+            "sent" if sent else "failed",
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_push_monitor_data(limit=100):
+    try:
+        limit = max(1, min(int(limit), 500))
+    except (TypeError, ValueError):
+        limit = 100
+    conn = get_db_connection()
+    try:
+        subscriptions = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT id, user_label, device_name, user_agent, created_at,
+                       last_seen_at
+                FROM push_subscriptions
+                ORDER BY last_seen_at DESC, id DESC
+                """
+            ).fetchall()
+        ]
+        history = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT id, subscription_id, user_label, device_name, title,
+                       body, url, outcome, created_at
+                FROM push_delivery_history
+                ORDER BY created_at DESC, id DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        ]
+        return {"subscriptions": subscriptions, "history": history}
+    finally:
+        conn.close()
+
+
+def rename_push_subscription(subscription_id, device_name):
+    device_name = str(device_name or "").strip()
+    if not device_name or len(device_name) > 40:
+        raise ValueError("Device name is required and must be 40 characters or fewer.")
+    conn = get_db_connection()
+    cursor = conn.execute(
+        "UPDATE push_subscriptions SET device_name = ? WHERE id = ?",
+        (device_name, subscription_id),
+    )
+    conn.commit()
+    conn.close()
+    return cursor.rowcount > 0
 
 
 def _log_status_change(conn, product_id, product_name, old_status, new_status, generation=1):
@@ -4033,14 +4773,98 @@ def get_mobile_rep_by_token_hash(token_hash):
     return dict(row) if row else None
 
 
-def set_mobile_token_hash(rep_id, token_hash):
+def set_mobile_token_hash(
+    rep_id,
+    token_hash,
+    *,
+    device_name="",
+    user_agent="",
+):
+    device_name = str(device_name or "").strip()[:40] or "Mobile device"
+    user_agent = str(user_agent or "").strip()[:500]
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     conn = get_db_connection()
     conn.execute(
-        "UPDATE sales_reps SET mobile_token_hash = ? WHERE id = ? AND active = 1",
-        (token_hash, rep_id),
+        """
+        UPDATE sales_reps
+        SET mobile_token_hash = ?, mobile_device_name = ?, mobile_user_agent = ?,
+            mobile_session_started_at = ?, mobile_last_seen_at = ?
+        WHERE id = ? AND active = 1
+        """,
+        (token_hash, device_name, user_agent, now, now, rep_id),
     )
     conn.commit()
     conn.close()
+
+
+def touch_mobile_device(token_hash):
+    now = datetime.now(timezone.utc)
+    cutoff = (now - timedelta(minutes=5)).isoformat(timespec="seconds")
+    conn = get_db_connection()
+    conn.execute(
+        """
+        UPDATE sales_reps
+        SET mobile_last_seen_at = ?
+        WHERE mobile_token_hash = ? AND active = 1
+          AND (mobile_last_seen_at IS NULL OR mobile_last_seen_at < ?)
+        """,
+        (now.isoformat(timespec="seconds"), token_hash, cutoff),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_mobile_device_sessions():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT r.id AS rep_id, r.code, r.name, r.mobile_username,
+                   r.mobile_device_name, r.mobile_user_agent,
+                   r.mobile_session_started_at, r.mobile_last_seen_at,
+                   gps.result AS last_attempt_result,
+                   gps.created_at AS last_gps_attempt_at,
+                   CASE
+                     WHEN gps.id IS NULL THEN 'No delivery attempt'
+                     WHEN gps.latitude IS NOT NULL AND gps.longitude IS NOT NULL
+                       THEN 'Location captured'
+                     ELSE 'Location not captured'
+                   END AS last_gps_status
+            FROM sales_reps r
+            LEFT JOIN (
+                SELECT a.id, a.rep_id, a.result, a.created_at,
+                       a.latitude, a.longitude
+                FROM delivery_attempts a
+                WHERE a.id = (
+                    SELECT MAX(latest.id)
+                    FROM delivery_attempts latest
+                    WHERE latest.rep_id = a.rep_id
+                )
+            ) gps ON gps.rep_id = r.id
+            WHERE r.active = 1 AND r.mobile_token_hash IS NOT NULL
+            ORDER BY r.name COLLATE NOCASE, r.id
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def rename_mobile_device(rep_id, device_name):
+    device_name = str(device_name or "").strip()
+    if not device_name or len(device_name) > 40:
+        raise ValueError("Device name is required and must be 40 characters or fewer.")
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """
+        UPDATE sales_reps SET mobile_device_name = ?
+        WHERE id = ? AND active = 1 AND mobile_token_hash IS NOT NULL
+        """,
+        (device_name, rep_id),
+    )
+    conn.commit()
+    conn.close()
+    return cursor.rowcount > 0
 
 
 def revoke_mobile_session(rep_id):
@@ -4048,7 +4872,9 @@ def revoke_mobile_session(rep_id):
     cursor = conn.execute(
         """
         UPDATE sales_reps
-        SET mobile_token_hash = NULL
+        SET mobile_token_hash = NULL, mobile_device_name = '',
+            mobile_user_agent = '', mobile_session_started_at = NULL,
+            mobile_last_seen_at = NULL
         WHERE id = ? AND mobile_token_hash IS NOT NULL
         """,
         (rep_id,),
@@ -5125,6 +5951,29 @@ def get_shop_active_sessions(shop_account_id):
     ).fetchall()
     conn.close()
     return [dict(row) for row in rows]
+
+
+def get_all_shop_active_sessions():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT s.id AS session_id, s.device_name, s.user_agent,
+                   s.created_at, s.last_used_at, s.expires_at,
+                   a.id AS shop_account_id, a.username, a.outlet_id,
+                   o.name AS outlet_name
+            FROM shop_sessions s
+            JOIN shop_accounts a ON a.id = s.shop_account_id
+            JOIN outlets o ON o.id = a.outlet_id
+            WHERE s.session_version = a.session_version
+              AND s.revoked_at IS NULL AND s.expires_at > ? AND a.active = 1
+            ORDER BY s.last_used_at DESC, s.id DESC
+            """,
+            (time.time(),),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
 
 
 def rename_shop_session(shop_account_id, session_id, device_name):
@@ -8674,12 +9523,17 @@ def update_rep(
         """
         UPDATE sales_reps
         SET code = ?, name = ?, active = ?, mobile_username = ?,
-            mobile_password_hash = ?, mobile_token_hash = ?, team = ?
+            mobile_password_hash = ?, mobile_token_hash = ?, team = ?,
+            mobile_device_name = CASE WHEN ? IS NULL THEN '' ELSE mobile_device_name END,
+            mobile_user_agent = CASE WHEN ? IS NULL THEN '' ELSE mobile_user_agent END,
+            mobile_session_started_at = CASE WHEN ? IS NULL THEN NULL ELSE mobile_session_started_at END,
+            mobile_last_seen_at = CASE WHEN ? IS NULL THEN NULL ELSE mobile_last_seen_at END
         WHERE id = ?
         """,
         (
             code, name, 1 if active else 0, username, password_hash,
-            token_hash, str(team or "").strip(), rep_id,
+            token_hash, str(team or "").strip(),
+            token_hash, token_hash, token_hash, token_hash, rep_id,
         ),
     )
     _capture_way_day(conn, _way_local_date())
@@ -9534,7 +10388,7 @@ def get_sales_report_rep_names():
         conn.close()
 
 
-def add_operating_expense(
+def _validate_operating_expense(
     spent_on, category, amount, note="", *, actor="", payment_method="cash"
 ):
     try:
@@ -9543,9 +10397,11 @@ def add_operating_expense(
         raise ValueError("Expense date must use YYYY-MM-DD format.") from None
     if parsed_date.isoformat() != spent_on:
         raise ValueError("Expense date must use YYYY-MM-DD format.")
+    if parsed_date > date.today():
+        raise ValueError("Expense date cannot be in the future.")
     category = str(category or "").strip()
-    if category not in {"Rent", "Transport", "Payroll", "Utilities", "Other"}:
-        raise ValueError("Choose a valid expense category.")
+    if not category or len(category) > 120:
+        raise ValueError("Expense category is required and must be 120 characters or fewer.")
     payment_method = str(payment_method or "cash").strip().lower()
     if payment_method not in {"cash", "digital", "bank", "other"}:
         raise ValueError("Choose a valid expense payment method.")
@@ -9556,18 +10412,206 @@ def add_operating_expense(
     actor = str(actor or "").strip()
     if len(note) > 500 or len(actor) > 120:
         raise ValueError("Expense details are too long.")
+    return parsed_date.isoformat(), category, amount, note, actor, payment_method
+
+
+def add_operating_expense(
+    spent_on,
+    category,
+    amount,
+    note="",
+    *,
+    actor="",
+    payment_method="cash",
+    denomination_json=None,
+):
+    spent_on, category, amount, note, actor, payment_method = (
+        _validate_operating_expense(
+            spent_on,
+            category,
+            amount,
+            note,
+            actor=actor,
+            payment_method=payment_method,
+        )
+    )
     conn = get_db_connection()
     try:
         cursor = conn.execute(
             """
             INSERT INTO operating_expenses
-                (spent_on, category, amount, payment_method, note, created_by)
-            VALUES (?, ?, ?, ?, ?, ?)
+                (spent_on, category, amount, payment_method, note,
+                 denomination_json, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (spent_on, category, amount, payment_method, note, actor),
+            (
+                spent_on,
+                category,
+                amount,
+                payment_method,
+                note,
+                denomination_json,
+                actor,
+            ),
         )
         conn.commit()
         return cursor.lastrowid
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_operating_expense(expense_id):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM operating_expenses WHERE id = ?",
+            (int(expense_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["denomination_counts"] = _parse_expense_denominations(
+            result.get("denomination_json")
+        )
+        return result
+    finally:
+        conn.close()
+
+
+def get_operating_expense_categories():
+    conn = get_db_connection()
+    try:
+        return [
+            row["category"]
+            for row in conn.execute(
+                """
+                SELECT DISTINCT category
+                FROM operating_expenses
+                WHERE TRIM(category) != ''
+                ORDER BY category COLLATE NOCASE
+                """
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def _parse_expense_denominations(value):
+    if not value:
+        return {}
+    counts = json.loads(value)
+    if not isinstance(counts, dict):
+        raise ValueError("Stored expense denomination data is invalid.")
+    return counts
+
+
+def update_operating_expense(
+    expense_id,
+    spent_on,
+    category,
+    amount,
+    note="",
+    *,
+    actor="",
+    payment_method="cash",
+    denomination_json=None,
+):
+    values = _validate_operating_expense(
+        spent_on,
+        category,
+        amount,
+        note,
+        actor=actor,
+        payment_method=payment_method,
+    )
+    spent_on, category, amount, note, actor, payment_method = values
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT * FROM operating_expenses WHERE id = ?",
+            (int(expense_id),),
+        ).fetchone()
+        if existing is None:
+            conn.rollback()
+            return False
+        conn.execute(
+            """
+            UPDATE operating_expenses
+            SET spent_on = ?, category = ?, amount = ?, payment_method = ?,
+                note = ?, denomination_json = ?
+            WHERE id = ?
+            """,
+            (
+                spent_on,
+                category,
+                amount,
+                payment_method,
+                note,
+                denomination_json,
+                expense_id,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO finance_audit_log(actor, event_type, details)
+            VALUES (?, 'expense_edit', ?)
+            """,
+            (
+                actor,
+                (
+                    f"Expense {expense_id} changed from "
+                    f"{existing['category']} {float(existing['amount']):.2f} Ks "
+                    f"({existing['spent_on']}) to {category} {amount:.2f} Ks "
+                    f"({spent_on})."
+                )[:500],
+            ),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def delete_operating_expense(expense_id, *, actor=""):
+    actor = str(actor or "").strip()
+    if len(actor) > 120:
+        raise ValueError("Expense details are too long.")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT * FROM operating_expenses WHERE id = ?",
+            (int(expense_id),),
+        ).fetchone()
+        if existing is None:
+            conn.rollback()
+            return None
+        conn.execute(
+            "DELETE FROM operating_expenses WHERE id = ?",
+            (expense_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO finance_audit_log(actor, event_type, details)
+            VALUES (?, 'expense_delete', ?)
+            """,
+            (
+                actor,
+                (
+                    f"Expense {expense_id} deleted: {existing['category']} "
+                    f"{float(existing['amount']):.2f} Ks ({existing['spent_on']})."
+                )[:500],
+            ),
+        )
+        conn.commit()
+        return dict(existing)
     except Exception:
         conn.rollback()
         raise
@@ -9612,6 +10656,84 @@ def get_team_announcements(limit=100):
             LIMIT ?
             """,
             (max(1, min(int(limit), 200)),),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def get_team_announcement_unread_count(staff_user_id):
+    try:
+        staff_user_id = int(staff_user_id)
+    except (TypeError, ValueError):
+        raise ValueError("A valid staff account is required.") from None
+    conn = get_db_connection()
+    try:
+        return conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM team_announcements announcements
+            WHERE NOT EXISTS (
+                SELECT 1 FROM team_announcement_reads reads
+                WHERE reads.staff_user_id = ?
+                  AND reads.announcement_id = announcements.id
+            )
+            """,
+            (staff_user_id,),
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def mark_team_announcements_read(staff_user_id):
+    try:
+        staff_user_id = int(staff_user_id)
+    except (TypeError, ValueError):
+        raise ValueError("A valid staff account is required.") from None
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM staff_users WHERE id = ? AND active = 1",
+            (staff_user_id,),
+        ).fetchone() is None:
+            raise ValueError("A valid active staff account is required.")
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO team_announcement_reads
+                (staff_user_id, announcement_id)
+            SELECT ?, id FROM team_announcements
+            """,
+            (staff_user_id,),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_team_announcements_for_staff(staff_user_id, limit=100):
+    try:
+        staff_user_id = int(staff_user_id)
+    except (TypeError, ValueError):
+        raise ValueError("A valid staff account is required.") from None
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT announcements.id, announcements.title, announcements.body,
+                   announcements.pinned, announcements.created_by,
+                   announcements.created_at, reads.read_at
+            FROM team_announcements announcements
+            LEFT JOIN team_announcement_reads reads
+              ON reads.announcement_id = announcements.id
+             AND reads.staff_user_id = ?
+            ORDER BY announcements.pinned DESC, announcements.id DESC
+            LIMIT ?
+            """,
+            (staff_user_id, max(1, min(int(limit), 200))),
         ).fetchall()
         return [dict(row) for row in rows]
     finally:
@@ -10259,6 +11381,292 @@ def get_rep_attendance_roster(work_date):
         conn.close()
 
 
+def get_daily_snapshot_data(date_str, *, location_ids=None):
+    """Return date activity and current operational state for a workbook export."""
+    scope = None if location_ids is None else sorted({int(item) for item in location_ids})
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN")
+
+        def order_scope(alias="o"):
+            if scope is None:
+                return "", []
+            if not scope:
+                return " AND 0", []
+            placeholders = ",".join("?" for _ in scope)
+            return (
+                f"""
+                AND EXISTS (
+                    SELECT 1 FROM delivery_assignments scope_da
+                    WHERE scope_da.order_id = {alias}.id
+                      AND scope_da.stock_location_id IN ({placeholders})
+                )
+                """,
+                list(scope),
+            )
+
+        order_clause, order_params = order_scope()
+        orders = conn.execute(
+            f"""
+            SELECT o.id, o.created_at, o.rep_name, o.outlet_name, o.status,
+                   o.total_retail, o.total_due, o.source
+            FROM orders o
+            WHERE date(o.created_at) = ? {order_clause}
+            ORDER BY o.id
+            """,
+            [date_str, *order_params],
+        ).fetchall()
+        order_ids = [row["id"] for row in orders]
+        order_lines = []
+        if order_ids:
+            placeholders = ",".join("?" for _ in order_ids)
+            rows = conn.execute(
+                f"""
+                SELECT oi.order_id, oi.product_id, oi.product_name,
+                       oi.quantity, oi.unit_price, oi.line_discount
+                FROM order_items oi
+                WHERE oi.order_id IN ({placeholders})
+                ORDER BY oi.order_id, oi.id
+                """,
+                order_ids,
+            ).fetchall()
+            lines_by_order = {}
+            for row in rows:
+                lines_by_order.setdefault(row["order_id"], []).append(row)
+            for order in orders:
+                lines = lines_by_order.get(order["id"], [])
+                if not lines:
+                    order_lines.append([
+                        order["id"], order["created_at"], order["rep_name"],
+                        order["outlet_name"], "", "", "", "", order["total_retail"],
+                        order["total_due"], order["status"], order["source"],
+                    ])
+                for line in lines:
+                    order_lines.append([
+                        order["id"], order["created_at"], order["rep_name"],
+                        order["outlet_name"], line["product_name"], line["product_id"],
+                        line["quantity"], line["unit_price"],
+                        (float(line["quantity"] or 0) * float(line["unit_price"] or 0)
+                         - float(line["line_discount"] or 0)),
+                        order["total_due"], order["status"], order["source"],
+                    ])
+
+        attempt_clause = ""
+        attempt_params = []
+        if scope is not None:
+            if scope:
+                placeholders = ",".join("?" for _ in scope)
+                attempt_clause = f" AND a.stock_location_id IN ({placeholders})"
+                attempt_params = list(scope)
+            else:
+                attempt_clause = " AND 0"
+        deliveries = conn.execute(
+            f"""
+            SELECT a.id, a.order_id, a.created_at, a.result, a.failure_reason,
+                   a.note, a.rep_id, a.latitude, a.longitude,
+                   o.outlet_name, r.name AS rep_name,
+                   oi.product_name, dai.quantity
+            FROM delivery_attempts a
+            LEFT JOIN orders o ON o.id = a.order_id
+            LEFT JOIN sales_reps r ON r.id = a.rep_id
+            LEFT JOIN delivery_attempt_items dai ON dai.attempt_id = a.id
+            LEFT JOIN order_items oi ON oi.id = dai.order_item_id
+            WHERE date(a.created_at) = ? {attempt_clause}
+            ORDER BY a.id, dai.id
+            """,
+            [date_str, *attempt_params],
+        ).fetchall()
+
+        payment_clause, payment_params = order_scope("o")
+        payments = [
+            dict(row)
+            for row in conn.execute(
+            f"""
+            SELECT p.paid_on, o.id AS order_id, o.outlet_name, p.amount,
+                   p.method, p.reference, p.created_by
+            FROM order_payments p
+            JOIN orders o ON o.id = p.order_id
+            WHERE p.paid_on = ? {payment_clause}
+            ORDER BY p.id
+            """,
+            [date_str, *payment_params],
+            ).fetchall()
+        ]
+        supplier_payment_clause = ""
+        supplier_payment_params = []
+        if scope is not None:
+            if scope:
+                placeholders = ",".join("?" for _ in scope)
+                supplier_payment_clause = (
+                    f" AND po.location_id IN ({placeholders})"
+                )
+                supplier_payment_params = list(scope)
+            else:
+                supplier_payment_clause = " AND 0"
+        supplier_payments = conn.execute(
+            f"""
+            SELECT sp.payment_date AS paid_on,
+                   'Settlement ' || s.settlement_code AS order_id,
+                   po.supplier AS outlet_name, sp.amount_ks AS amount,
+                   sp.method, sp.reference, sp.paid_by AS created_by
+            FROM supplier_settlement_payments sp
+            JOIN supplier_settlements s ON s.id = sp.settlement_id
+            JOIN purchase_orders po ON po.id = s.purchase_order_id
+            WHERE sp.payment_date = ? {supplier_payment_clause}
+            ORDER BY sp.id
+            """,
+            [date_str, *supplier_payment_params],
+        ).fetchall()
+        payments.extend(dict(row) for row in supplier_payments)
+        purchase_prepayments = conn.execute(
+            f"""
+            SELECT pp.payment_date AS paid_on,
+                   'Prepayment ' || po.order_code AS order_id,
+                   po.supplier AS outlet_name, pp.amount_ks AS amount,
+                   pp.method, pp.reference, pp.paid_by AS created_by
+            FROM purchase_order_prepayments pp
+            JOIN purchase_orders po ON po.id = pp.purchase_order_id
+            WHERE pp.payment_date = ?
+              AND pp.settlement_payment_id IS NULL
+              {supplier_payment_clause}
+            ORDER BY pp.id
+            """,
+            [date_str, *supplier_payment_params],
+        ).fetchall()
+        payments.extend(dict(row) for row in purchase_prepayments)
+        payments.sort(key=lambda row: (row.get("paid_on") or "", row.get("order_id") or ""))
+
+        receipt_clause = ""
+        receipt_params = []
+        if scope is not None:
+            if scope:
+                placeholders = ",".join("?" for _ in scope)
+                receipt_clause = f" AND b.stock_location_id IN ({placeholders})"
+                receipt_params = list(scope)
+            else:
+                receipt_clause = " AND 0"
+        receipts = conn.execute(
+            f"""
+            SELECT b.received_at, p.order_code, p.supplier, p.invoice_number,
+                   i.product_name, i.product_id, b.quantity, b.expiry_date,
+                   l.name AS location_name
+            FROM purchase_receipt_batches b
+            JOIN purchase_orders p ON p.id = b.purchase_order_id
+            JOIN purchase_order_items i ON i.id = b.purchase_order_item_id
+            LEFT JOIN stock_locations l ON l.id = b.stock_location_id
+            WHERE date(b.received_at) = ? {receipt_clause}
+            ORDER BY b.id
+            """,
+            [date_str, *receipt_params],
+        ).fetchall()
+
+        stock_params = []
+        stock_clause = ""
+        if scope is not None:
+            if scope:
+                placeholders = ",".join("?" for _ in scope)
+                stock_clause = f" AND b.location_id IN ({placeholders})"
+                stock_params = list(scope)
+            else:
+                stock_clause = " AND 0"
+        stock = conn.execute(
+            f"""
+            SELECT l.name AS location_name, p.product_id, p.product_name,
+                   p.unit, b.quantity, b.updated_at
+            FROM stock_balances b
+            JOIN products p ON p.id = b.product_pk
+            JOIN stock_locations l ON l.id = b.location_id
+            WHERE 1 = 1 {stock_clause}
+            ORDER BY l.name, p.product_name COLLATE NOCASE
+            """,
+            stock_params,
+        ).fetchall()
+
+        request_clause = ""
+        request_params = []
+        if scope is not None:
+            if scope:
+                placeholders = ",".join("?" for _ in scope)
+                request_clause = f"""
+                AND EXISTS (
+                    SELECT 1 FROM purchase_orders scoped_po
+                    WHERE scoped_po.request_id = r.id
+                      AND scoped_po.location_id IN ({placeholders})
+                )
+                """
+                request_params = list(scope)
+            else:
+                request_clause = " AND 0"
+        requests = conn.execute(
+            f"""
+            SELECT r.request_code, r.supplier, r.kind, r.status, r.created_by,
+                   i.product_name, i.product_id, i.quantity
+            FROM purchase_requests r
+            LEFT JOIN purchase_request_lines i ON i.request_id = r.id
+            WHERE r.status IN ('open', 'partial') {request_clause}
+            ORDER BY r.id, i.id
+            """,
+            request_params,
+        ).fetchall()
+
+        expenses = []
+        if scope is None:
+            expenses = conn.execute(
+                """
+                SELECT spent_on, category, amount, payment_method, note, created_by
+                FROM operating_expenses
+                WHERE spent_on = ? ORDER BY id
+                """,
+                (date_str,),
+            ).fetchall()
+
+        outstanding_clause, outstanding_params = order_scope("o")
+        outstanding = conn.execute(
+            f"""
+            SELECT o.id, o.outlet_name, o.created_at, o.status, o.total_due,
+                   COALESCE(SUM(p.amount), 0) AS paid
+            FROM orders o
+            LEFT JOIN order_payments p ON p.order_id = o.id
+            WHERE o.status != 'Cancelled' {outstanding_clause}
+            GROUP BY o.id
+            HAVING o.status = 'New' OR o.total_due - COALESCE(SUM(p.amount), 0) > 0.005
+            ORDER BY o.created_at, o.id
+            """,
+            outstanding_params,
+        ).fetchall()
+
+        return {
+            "orders": order_lines,
+            "deliveries": [
+                {
+                    **dict(row),
+                    "gps_captured": (
+                        "Yes"
+                        if row["latitude"] is not None or row["longitude"] is not None
+                        else "No"
+                    ),
+                }
+                for row in deliveries
+            ],
+            "payments": [dict(row) for row in payments],
+            "receipts": [dict(row) for row in receipts],
+            "stock": [dict(row) for row in stock],
+            "requests": [dict(row) for row in requests],
+            "expenses": [dict(row) for row in expenses],
+            "outstanding": [
+                {
+                    **dict(row),
+                    "balance": max(
+                        0.0, float(row["total_due"] or 0) - float(row["paid"] or 0)
+                    ),
+                }
+                for row in outstanding
+            ],
+        }
+    finally:
+        conn.close()
+
+
 def get_finance_report(start_date, end_date):
     conn = get_db_connection()
     try:
@@ -10299,6 +11707,15 @@ def get_finance_report(start_date, end_date):
             """,
             (start_date, end_date),
         ).fetchall()
+        expense_rows = [
+            {
+                **dict(row),
+                "denomination_counts": _parse_expense_denominations(
+                    row["denomination_json"]
+                ),
+            }
+            for row in expense_rows
+        ]
         expense_total = sum(float(row["amount"]) for row in expense_rows)
         total_sales = 0.0
         cost_covered_sales = 0.0
@@ -11458,7 +12875,7 @@ def get_order_dates():
     return [r["d"] for r in rows]
 
 
-def get_order(order_id):
+def get_order(order_id, *, include_finance_details=False):
     """A single order plus its line items, or (None, None) if not found."""
 
     conn = get_db_connection()
@@ -11472,7 +12889,15 @@ def get_order(order_id):
         return None, None
 
     items = conn.execute(
-        "SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC",
+        f"""
+        SELECT oi.*, p.wholesale AS current_wholesale,
+               {"p.actual_base" if include_finance_details else "NULL"}
+                   AS current_actual_base
+        FROM order_items oi
+        LEFT JOIN products p ON p.id = oi.product_pk
+        WHERE oi.order_id = ?
+        ORDER BY oi.id ASC
+        """,
         (order_id,),
     ).fetchall()
     delivery_rep = conn.execute("""
@@ -12889,13 +14314,36 @@ def _validated_stock_number(value, *, field_name, allow_zero=True):
     return number
 
 
+STOCK_LOCATION_CLASSIFICATIONS = {
+    "main_warehouse",
+    "sub_warehouse",
+    "sub_main_warehouse",
+    "hq_branch",
+    "main_branch",
+    "sub_branch",
+    "warehouse_shop",
+}
+STOCK_LOCATION_CLASSIFICATION_LABELS = {
+    "main_warehouse": "Main warehouse",
+    "sub_warehouse": "Sub-warehouse",
+    "sub_main_warehouse": "Sub-main warehouse",
+    "hq_branch": "Head-office branch",
+    "main_branch": "Main branch",
+    "sub_branch": "Sub-branch",
+    "warehouse_shop": "Shop + small warehouse",
+}
+
+
 def get_stock_locations():
     conn = get_db_connection()
     try:
         rows = conn.execute(
             """
-            SELECT id, name, is_default, parent_location_id, kind
+            SELECT id, name, is_default, parent_location_id, kind,
+                   classification, city, note, land_width, land_length,
+                   building_width, building_length, floors
             FROM stock_locations
+            WHERE active = 1
             ORDER BY is_default DESC, name COLLATE NOCASE
             """
         ).fetchall()
@@ -12905,7 +14353,19 @@ def get_stock_locations():
 
 
 def create_stock_location(
-    name, *, actor="", parent_location_id=None, kind="warehouse"
+    name,
+    *,
+    actor="",
+    parent_location_id=None,
+    kind="warehouse",
+    classification=None,
+    city="",
+    note="",
+    land_width=None,
+    land_length=None,
+    building_width=None,
+    building_length=None,
+    floors="",
 ) -> int:
     name = str(name or "").strip()
     actor = str(actor or "").strip()
@@ -12915,6 +14375,34 @@ def create_stock_location(
         raise ValueError("Location creator name is too long.")
     if kind not in {"warehouse", "warehouse_shop"}:
         raise ValueError("Choose a valid stock location type.")
+    if classification is None:
+        classification = (
+            "warehouse_shop" if kind == "warehouse_shop" else "sub_warehouse"
+        )
+    if classification not in STOCK_LOCATION_CLASSIFICATIONS - {"main_warehouse"}:
+        raise ValueError("Choose a valid location classification.")
+    city = str(city or "").strip()
+    note = str(note or "").strip()
+    floors = str(floors or "").strip()
+    if len(city) > 120 or len(note) > 1000 or len(floors) > 50:
+        raise ValueError("Location details exceed the allowed length.")
+    dimensions = []
+    for field_name, value in (
+        ("Land width", land_width),
+        ("Land length", land_length),
+        ("Building width", building_width),
+        ("Building length", building_length),
+    ):
+        if value in ("", None):
+            dimensions.append(None)
+            continue
+        try:
+            dimension = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{field_name} must be a positive number.") from None
+        if not math.isfinite(dimension) or not 0 < dimension <= 1_000_000:
+            raise ValueError(f"{field_name} must be a positive number.")
+        dimensions.append(dimension)
     if parent_location_id in ("", None):
         parent_location_id = None
     else:
@@ -12933,16 +14421,29 @@ def create_stock_location(
         ).fetchone():
             raise ValueError("A stock location with this name already exists.")
         if parent_location_id is not None and conn.execute(
-            "SELECT 1 FROM stock_locations WHERE id = ?",
+            "SELECT 1 FROM stock_locations WHERE id = ? AND active = 1",
             (parent_location_id,),
         ).fetchone() is None:
             raise ValueError("Choose a valid parent location.")
         cursor = conn.execute(
             """
-            INSERT INTO stock_locations (name, created_by, parent_location_id, kind)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO stock_locations
+                (name, created_by, parent_location_id, kind, classification,
+                 city, note, land_width, land_length, building_width,
+                 building_length, floors)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (name, actor, parent_location_id, kind),
+            (
+                name,
+                actor,
+                parent_location_id,
+                kind,
+                classification,
+                city,
+                note,
+                *dimensions,
+                floors,
+            ),
         )
         location_id = cursor.lastrowid
         if location_id is None:
@@ -12956,13 +14457,229 @@ def create_stock_location(
         conn.close()
 
 
+def update_stock_location(
+    location_id,
+    name,
+    *,
+    parent_location_id=None,
+    kind="warehouse",
+    classification="sub_warehouse",
+    city="",
+    note="",
+    land_width=None,
+    land_length=None,
+    building_width=None,
+    building_length=None,
+    floors="",
+):
+    try:
+        location_id = int(location_id)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a valid stock location.") from None
+    name = str(name or "").strip()
+    if not name or len(name) > 120:
+        raise ValueError("Location name is required and must be 120 characters or fewer.")
+    if kind not in {"warehouse", "warehouse_shop"}:
+        raise ValueError("Choose a valid stock location type.")
+    if classification not in STOCK_LOCATION_CLASSIFICATIONS:
+        raise ValueError("Choose a valid location classification.")
+    city = str(city or "").strip()
+    note = str(note or "").strip()
+    floors = str(floors or "").strip()
+    if len(city) > 120 or len(note) > 1000 or len(floors) > 50:
+        raise ValueError("Location details exceed the allowed length.")
+    dimensions = []
+    for field_name, value in (
+        ("Land width", land_width),
+        ("Land length", land_length),
+        ("Building width", building_width),
+        ("Building length", building_length),
+    ):
+        if value in ("", None):
+            dimensions.append(None)
+            continue
+        try:
+            dimension = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{field_name} must be a positive number.") from None
+        if not math.isfinite(dimension) or not 0 < dimension <= 1_000_000:
+            raise ValueError(f"{field_name} must be a positive number.")
+        dimensions.append(dimension)
+    if parent_location_id in ("", None):
+        parent_location_id = None
+    else:
+        try:
+            parent_location_id = int(parent_location_id)
+        except (TypeError, ValueError):
+            raise ValueError("Choose a valid parent location.") from None
+        if parent_location_id <= 0 or parent_location_id == location_id:
+            raise ValueError("Choose a valid parent location.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute(
+            "SELECT * FROM stock_locations WHERE id = ? AND active = 1",
+            (location_id,),
+        ).fetchone()
+        if current is None:
+            raise ValueError("Choose a valid stock location.")
+        if current["is_default"] and (
+            name != current["name"]
+            or parent_location_id is not None
+            or classification != "main_warehouse"
+            or kind != current["kind"]
+        ):
+            raise ValueError("The default stock location cannot be reclassified.")
+        if conn.execute(
+            """
+            SELECT 1 FROM stock_locations
+            WHERE lower(name) = lower(?) AND id != ?
+            """,
+            (name, location_id),
+        ).fetchone():
+            raise ValueError("A stock location with this name already exists.")
+        if parent_location_id is not None:
+            parent = conn.execute(
+                "SELECT 1 FROM stock_locations WHERE id = ? AND active = 1",
+                (parent_location_id,),
+            ).fetchone()
+            if parent is None:
+                raise ValueError("Choose a valid parent location.")
+            descendants = conn.execute(
+                """
+                WITH RECURSIVE descendants(id) AS (
+                    SELECT id FROM stock_locations WHERE parent_location_id = ?
+                    UNION ALL
+                    SELECT child.id FROM stock_locations child
+                    JOIN descendants ON child.parent_location_id = descendants.id
+                )
+                SELECT 1 FROM descendants WHERE id = ?
+                """,
+                (location_id, parent_location_id),
+            ).fetchone()
+            if descendants:
+                raise ValueError("A location cannot be moved beneath its own child.")
+        if kind != current["kind"] and conn.execute(
+            """
+            SELECT 1 FROM stock_display_balances
+            WHERE location_id = ? AND quantity != 0
+            """,
+            (location_id,),
+        ).fetchone():
+            raise ValueError("Move display stock before changing this location type.")
+        conn.execute(
+            """
+            UPDATE stock_locations
+            SET name = ?, parent_location_id = ?, kind = ?, classification = ?,
+                city = ?, note = ?, land_width = ?, land_length = ?,
+                building_width = ?, building_length = ?, floors = ?
+            WHERE id = ?
+            """,
+            (
+                name,
+                parent_location_id,
+                kind,
+                classification,
+                city,
+                note,
+                *dimensions,
+                floors,
+                location_id,
+            ),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def delete_stock_location(location_id):
+    try:
+        location_id = int(location_id)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a valid stock location.") from None
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        location = conn.execute(
+            "SELECT id, is_default FROM stock_locations WHERE id = ? AND active = 1",
+            (location_id,),
+        ).fetchone()
+        if location is None:
+            raise ValueError("Choose a valid stock location.")
+        if location["is_default"]:
+            raise ValueError("The default stock location cannot be deleted.")
+        blockers = (
+            (
+                "child locations",
+                "SELECT 1 FROM stock_locations WHERE parent_location_id = ? AND active = 1",
+            ),
+            (
+                "assigned staff",
+                "SELECT 1 FROM staff_user_stock_locations WHERE location_id = ?",
+            ),
+            (
+                "stock on hand",
+                "SELECT 1 FROM stock_balances WHERE location_id = ? AND quantity != 0",
+            ),
+            (
+                "display stock",
+                "SELECT 1 FROM stock_display_balances WHERE location_id = ? AND quantity != 0",
+            ),
+            (
+                "stock assigned to storage places",
+                """
+                SELECT 1
+                FROM stock_storage_places places
+                JOIN stock_place_balances balances ON balances.place_id = places.id
+                WHERE places.location_id = ?
+                  AND places.active = 1
+                  AND balances.quantity != 0
+                """,
+            ),
+            (
+                "open transfers",
+                """
+                SELECT 1 FROM stock_transfers
+                WHERE (from_location_id = ? OR to_location_id = ?)
+                  AND status IN ('pending', 'loading', 'transit', 'partial')
+                """,
+            ),
+        )
+        for label, query in blockers:
+            params = (
+                (location_id, location_id)
+                if "OR to_location_id" in query
+                else (location_id,)
+            )
+            if conn.execute(query, params).fetchone():
+                raise ValueError(f"Resolve {label} before deleting this location.")
+        conn.execute(
+            "UPDATE stock_storage_places SET active = 0 WHERE location_id = ?",
+            (location_id,),
+        )
+        conn.execute(
+            "UPDATE stock_locations SET active = 0 WHERE id = ?", (location_id,)
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def _validated_stock_location_id(conn, location_id):
     try:
         location_id = int(location_id)
     except (TypeError, ValueError):
         raise ValueError("Choose a valid stock location.") from None
     if location_id < 1 or conn.execute(
-        "SELECT 1 FROM stock_locations WHERE id = ?", (location_id,)
+        "SELECT 1 FROM stock_locations WHERE id = ? AND active = 1",
+        (location_id,),
     ).fetchone() is None:
         raise ValueError("Choose a valid stock location.")
     return location_id
@@ -15396,7 +17113,10 @@ def _demand_buy_list_rows(conn, day=None):
                            0,
                            CASE WHEN r.status = 'closed'
                                 THEN COALESCE(receipts.ordered, 0)
-                                ELSE l.quantity END
+                                ELSE MAX(
+                                    0,
+                                    l.quantity - COALESCE(l.cancelled_quantity, 0)
+                                ) END
                            - COALESCE(receipts.received, 0)
                        )
                    ) AS quantity
@@ -15404,7 +17124,7 @@ def _demand_buy_list_rows(conn, day=None):
             JOIN purchase_requests r ON r.id = l.request_id
             LEFT JOIN (
                 SELECT i.request_line_id,
-                       SUM(i.ordered_quantity) AS ordered,
+                       SUM(i.ordered_quantity - COALESCE(i.cancelled_quantity, 0)) AS ordered,
                        SUM(i.received_quantity) AS received
                 FROM purchase_order_items i
                 JOIN purchase_orders p ON p.id = i.purchase_order_id
@@ -15502,20 +17222,25 @@ def _purchase_request_lines(conn, request_id):
             """
             SELECT l.*,
                    COALESCE(p.base_price, 0) AS current_base_price,
+                   COALESCE(l.cancelled_quantity, 0) AS cancelled_quantity,
                    COALESCE(orders.ordered, 0) AS ordered_quantity,
                    COALESCE(orders.received, 0) AS received_quantity,
+                   COALESCE(shipments.shipped, 0) AS shipped_quantity,
                    COALESCE(orders.purchase_orders, '') AS purchase_orders,
                    COALESCE(orders.purchase_order_ids, '') AS purchase_order_ids,
-                   MAX(0, l.quantity - COALESCE(orders.ordered, 0))
+                   MAX(0, l.quantity - COALESCE(l.cancelled_quantity, 0)
+                       - COALESCE(orders.ordered, 0))
                        AS available_to_order,
-                   MAX(0, l.quantity - COALESCE(orders.received, 0))
+                   MAX(0, l.quantity - COALESCE(l.cancelled_quantity, 0)
+                       - MAX(COALESCE(orders.received, 0),
+                             COALESCE(shipments.shipped, 0)))
                        AS remaining_quantity
             FROM purchase_request_lines l
             LEFT JOIN products p
               ON p.id = l.product_pk AND p.generation = l.product_generation
             LEFT JOIN (
                 SELECT i.request_line_id,
-                       SUM(i.ordered_quantity) AS ordered,
+                       SUM(i.ordered_quantity - COALESCE(i.cancelled_quantity, 0)) AS ordered,
                        SUM(i.received_quantity) AS received,
                        GROUP_CONCAT(DISTINCT p.order_code) AS purchase_orders,
                        GROUP_CONCAT(DISTINCT p.id) AS purchase_order_ids
@@ -15525,6 +17250,12 @@ def _purchase_request_lines(conn, request_id):
                   AND i.request_line_id IS NOT NULL
                 GROUP BY i.request_line_id
             ) orders ON orders.request_line_id = l.id
+            LEFT JOIN (
+                SELECT si.request_line_id, SUM(si.quantity) AS shipped
+                FROM purchase_request_shipment_lines si
+                JOIN purchase_request_shipments s ON s.id = si.shipment_id
+                GROUP BY si.request_line_id
+            ) shipments ON shipments.request_line_id = l.id
             WHERE l.request_id = ?
             ORDER BY l.product_id COLLATE NOCASE
             """,
@@ -15537,7 +17268,9 @@ def _purchase_request_snapshot(conn, request_id):
     request = conn.execute(
         """
         SELECT r.*, COUNT(l.id) AS line_count,
-               COALESCE(SUM(l.quantity), 0) AS requested_quantity
+               COALESCE(SUM(
+                   MAX(0, l.quantity - COALESCE(l.cancelled_quantity, 0))
+               ), 0) AS requested_quantity
         FROM purchase_requests r
         LEFT JOIN purchase_request_lines l ON l.request_id = r.id
         WHERE r.id = ?
@@ -15549,6 +17282,153 @@ def _purchase_request_snapshot(conn, request_id):
         return None
     result = dict(request)
     result["items"] = _purchase_request_lines(conn, request_id)
+    shipment_rows = conn.execute(
+        """
+        SELECT s.*, l.id AS request_line_id, l.product_id, l.product_name,
+               l.unit, si.quantity
+        FROM purchase_request_shipments s
+        JOIN purchase_request_shipment_lines si ON si.shipment_id = s.id
+        JOIN purchase_request_lines l ON l.id = si.request_line_id
+        WHERE s.request_id = ?
+        ORDER BY s.shipment_date, s.id, l.product_name COLLATE NOCASE
+        """,
+        (request_id,),
+    ).fetchall()
+    shipments = {}
+    for row in shipment_rows:
+        shipment = shipments.setdefault(
+            row["id"],
+            {
+                "id": row["id"],
+                "shipment_date": row["shipment_date"],
+                "transport_method": row["transport_method"],
+                "transport_detail": row["transport_detail"],
+                "note": row["note"],
+                "created_by": row["created_by"],
+                "created_at": row["created_at"],
+                "items": [],
+            },
+        )
+        shipment["items"].append({
+            "request_line_id": row["request_line_id"],
+            "product_id": row["product_id"],
+            "product_name": row["product_name"],
+            "unit": row["unit"],
+            "quantity": row["quantity"],
+        })
+    result["shipments"] = list(shipments.values())
+    result["cancellations"] = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT c.id, c.quantity, c.reason, c.created_by, c.created_at,
+                   l.product_id, l.product_name, l.unit,
+                   COALESCE((
+                       SELECT SUM(pc.quantity)
+                       FROM purchase_order_line_cancellations pc
+                       WHERE pc.cancellation_id = c.id
+                   ), 0) AS linked_order_quantity
+            FROM purchase_request_line_cancellations c
+            JOIN purchase_request_lines l ON l.id = c.request_line_id
+            WHERE c.request_id = ?
+            ORDER BY c.created_at, c.id
+            """,
+            (request_id,),
+        ).fetchall()
+    ]
+    result["direct_adjustments"] = []
+    result["direct_returns"] = []
+    result["direct_return_lines"] = []
+    result["direct_purchase_orders"] = []
+    if result["kind"] == "direct":
+        result["direct_purchase_orders"] = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT p.id, p.order_code, p.order_date, p.status,
+                       p.location_id, s.id AS settlement_id
+                FROM purchase_orders p
+                LEFT JOIN supplier_settlements s
+                  ON s.purchase_order_id = p.id
+                WHERE p.request_id = ?
+                ORDER BY p.id
+                """,
+                (request_id,),
+            ).fetchall()
+        ]
+        result["direct_adjustments"] = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT a.*, p.order_code,
+                       sa.id AS settlement_adjustment_id
+                FROM purchase_request_adjustments a
+                JOIN purchase_orders p ON p.id = a.purchase_order_id
+                LEFT JOIN supplier_settlement_adjustments sa
+                  ON sa.source_request_adjustment_id = a.id
+                WHERE a.request_id = ?
+                ORDER BY a.adjustment_date, a.id
+                """,
+                (request_id,),
+            ).fetchall()
+        ]
+        result["direct_returns"] = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT r.*, p.order_code,
+                       sr.return_code AS settlement_return_code
+                FROM purchase_request_returns r
+                JOIN purchase_orders p ON p.id = r.purchase_order_id
+                LEFT JOIN supplier_returns sr
+                  ON sr.source_request_return_id = r.id
+                WHERE r.request_id = ?
+                ORDER BY r.return_date, r.id
+                """,
+                (request_id,),
+            ).fetchall()
+        ]
+        result["direct_return_lines"] = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT i.id AS purchase_order_item_id, i.purchase_order_id,
+                       p.order_code, p.order_date, p.location_id,
+                       locations.name AS location_name, i.product_pk,
+                       i.product_id, i.product_name, i.unit, i.generation,
+                       i.received_quantity, s.id AS settlement_id,
+                       MAX(
+                           0,
+                           i.received_quantity
+                           - COALESCE(direct_returns.quantity, 0)
+                           - COALESCE(settlement_returns.quantity, 0)
+                       ) AS returnable_quantity
+                FROM purchase_order_items i
+                JOIN purchase_orders p ON p.id = i.purchase_order_id
+                LEFT JOIN supplier_settlements s
+                  ON s.purchase_order_id = p.id
+                LEFT JOIN stock_locations locations ON locations.id = p.location_id
+                LEFT JOIN (
+                    SELECT purchase_order_item_id, SUM(quantity) AS quantity
+                    FROM purchase_request_returns
+                    GROUP BY purchase_order_item_id
+                ) direct_returns
+                  ON direct_returns.purchase_order_item_id = i.id
+                LEFT JOIN (
+                    SELECT purchase_order_id, product_pk, SUM(quantity) AS quantity
+                    FROM supplier_returns
+                    WHERE source_request_return_id IS NULL
+                    GROUP BY purchase_order_id, product_pk
+                ) settlement_returns
+                  ON settlement_returns.purchase_order_id = p.id
+                 AND settlement_returns.product_pk = i.product_pk
+                WHERE p.request_id = ? AND p.status != 'cancelled'
+                  AND i.received_quantity > 0
+                ORDER BY p.id, i.product_name COLLATE NOCASE
+                """,
+                (request_id,),
+            ).fetchall()
+        ]
     result["received_quantity"] = sum(
         float(line["received_quantity"] or 0) for line in result["items"]
     )
@@ -15571,6 +17451,586 @@ def get_purchase_request(request_id):
     conn = get_db_connection()
     try:
         return _purchase_request_snapshot(conn, request_id)
+    finally:
+        conn.close()
+
+
+def add_purchase_request_adjustment(
+    request_id,
+    purchase_order_id,
+    adjustment_date,
+    amount,
+    reason,
+    *,
+    actor="",
+    submission_token=None,
+):
+    reason = str(reason or "").strip()
+    actor = str(actor or "").strip()[:120]
+    try:
+        adjustment = float(str(amount or "").replace(",", "").strip())
+    except (TypeError, ValueError):
+        raise ValueError("Enter a valid adjustment amount.") from None
+    try:
+        day = date.fromisoformat(str(adjustment_date or "").strip())
+    except ValueError:
+        raise ValueError("Choose a valid adjustment date.") from None
+    if day.isoformat() != str(adjustment_date or "").strip() or day > date.today():
+        raise ValueError("Choose a valid adjustment date not in the future.")
+    if not math.isfinite(adjustment) or abs(adjustment) > 1_000_000_000 or abs(adjustment) <= 1e-9:
+        raise ValueError("Enter a non-zero valid adjustment amount.")
+    if not reason or len(reason) > 500:
+        raise ValueError("Enter an adjustment reason (500 characters or fewer).")
+    token = str(submission_token or uuid.uuid4().hex).strip()
+    if not token or len(token) > 80:
+        raise ValueError("Invalid adjustment form token.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        order = conn.execute(
+            """
+            SELECT r.kind, p.order_date, p.status
+            FROM purchase_requests r
+            JOIN purchase_orders p ON p.request_id = r.id
+            WHERE r.id = ? AND p.id = ?
+            """,
+            (request_id, purchase_order_id),
+        ).fetchone()
+        if order is None or order["kind"] != "direct":
+            raise ValueError("Direct supplier request purchase order not found.")
+        if order["status"] == "cancelled":
+            raise ValueError("Cancelled purchase orders cannot be adjusted.")
+        if day < date.fromisoformat(order["order_date"]):
+            raise ValueError("Adjustment date cannot be before the purchase order date.")
+        if conn.execute(
+            "SELECT 1 FROM supplier_settlements WHERE purchase_order_id = ?",
+            (purchase_order_id,),
+        ).fetchone():
+            raise ValueError("Use the existing supplier settlement to adjust this order.")
+        values = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(
+                    (i.ordered_quantity - i.cancelled_quantity) * i.unit_cost
+                ), 0) AS order_total,
+                COALESCE(SUM(
+                    i.received_quantity * COALESCE(product.actual_base, i.unit_cost)
+                ), 0) AS accepted_value
+            FROM purchase_order_items i
+            LEFT JOIN products product ON product.id = i.product_pk
+            WHERE i.purchase_order_id = ?
+            """,
+            (purchase_order_id,),
+        ).fetchone()
+        returned_value = conn.execute(
+            """
+            SELECT COALESCE(SUM(quantity * cost), 0) AS amount
+            FROM supplier_returns
+            WHERE purchase_order_id = ? AND source_request_return_id IS NULL
+            """,
+            (purchase_order_id,),
+        ).fetchone()["amount"]
+        returned_value += conn.execute(
+            """
+            SELECT COALESCE(SUM(quantity * cost), 0) AS amount
+            FROM purchase_request_returns WHERE purchase_order_id = ?
+            """,
+            (purchase_order_id,),
+        ).fetchone()["amount"]
+        existing_adjustment = conn.execute(
+            """
+            SELECT COALESCE(SUM(amount), 0) AS amount
+            FROM purchase_request_adjustments WHERE purchase_order_id = ?
+            """,
+            (purchase_order_id,),
+        ).fetchone()["amount"]
+        cap = (
+            max(0.0, float(values["accepted_value"] or 0) - returned_value)
+            if order["status"] == "received"
+            else float(values["order_total"] or 0)
+        )
+        base_payable = max(
+            0.0,
+            float(values["accepted_value"] or 0)
+            - returned_value,
+        )
+        cumulative = float(existing_adjustment or 0) + adjustment
+        if cumulative < -base_payable - 0.005 or cumulative > cap + 0.005:
+            raise ValueError(
+                "The cumulative adjustment cannot reduce payable below zero "
+                "or exceed the purchase value."
+            )
+        conn.execute(
+            """
+            INSERT INTO purchase_request_adjustments
+                (request_id, purchase_order_id, adjustment_date, amount, reason,
+                 created_by, submission_token)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                request_id,
+                purchase_order_id,
+                day.isoformat(),
+                adjustment,
+                reason,
+                actor,
+                token,
+            ),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        if "submission_token" in str(exc):
+            raise ValueError("This adjustment form was already submitted.") from None
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def add_purchase_request_return(
+    request_id,
+    purchase_order_item_id,
+    return_date,
+    quantity,
+    reason,
+    *,
+    cost=None,
+    actor="",
+    submission_token=None,
+):
+    quantity = _validated_stock_number(
+        quantity, field_name="Supplier return quantity", allow_zero=False
+    )
+    reason = str(reason or "").strip()
+    actor = str(actor or "").strip()[:120]
+    if not reason or len(reason) > 500:
+        raise ValueError("Enter a supplier return reason (500 characters or fewer).")
+    try:
+        day = date.fromisoformat(str(return_date or "").strip())
+    except ValueError:
+        raise ValueError("Choose a valid supplier return date.") from None
+    if day.isoformat() != str(return_date or "").strip() or day > date.today():
+        raise ValueError("Choose a valid supplier return date not in the future.")
+    token = str(submission_token or uuid.uuid4().hex).strip()
+    if not token or len(token) > 80:
+        raise ValueError("Invalid return form token.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        item = conn.execute(
+            """
+            SELECT r.kind, p.id AS purchase_order_id, p.order_date,
+                   p.status, p.location_id, i.*, product.actual_base,
+                   product.generation AS current_generation
+            FROM purchase_requests r
+            JOIN purchase_orders p ON p.request_id = r.id
+            JOIN purchase_order_items i ON i.purchase_order_id = p.id
+            JOIN products product ON product.id = i.product_pk
+            WHERE r.id = ? AND i.id = ?
+            """,
+            (request_id, purchase_order_item_id),
+        ).fetchone()
+        if item is None or item["kind"] != "direct":
+            raise ValueError("Direct supplier request purchase line not found.")
+        if item["status"] == "cancelled":
+            raise ValueError("Cancelled purchase orders cannot accept returns.")
+        if item["generation"] != item["current_generation"]:
+            raise ValueError("The product generation has changed.")
+        if day < date.fromisoformat(item["order_date"]):
+            raise ValueError("Return date cannot be before the purchase order date.")
+        if conn.execute(
+            "SELECT 1 FROM supplier_settlements WHERE purchase_order_id = ?",
+            (item["purchase_order_id"],),
+        ).fetchone():
+            raise ValueError("Use the existing supplier settlement to record this return.")
+        prior_direct = conn.execute(
+            """
+            SELECT COALESCE(SUM(quantity), 0) AS quantity
+            FROM purchase_request_returns WHERE purchase_order_item_id = ?
+            """,
+            (purchase_order_item_id,),
+        ).fetchone()["quantity"]
+        prior_settlement = conn.execute(
+            """
+            SELECT COALESCE(SUM(quantity), 0) AS quantity
+            FROM supplier_returns
+            WHERE purchase_order_id = ? AND product_pk = ?
+              AND source_request_return_id IS NULL
+            """,
+            (item["purchase_order_id"], item["product_pk"]),
+        ).fetchone()["quantity"]
+        returnable = float(item["received_quantity"] or 0) - float(prior_direct or 0) - float(prior_settlement or 0)
+        if quantity > returnable + 1e-9:
+            raise ValueError(
+                f"Return quantity cannot exceed the remaining received quantity ({max(returnable, 0):g})."
+            )
+        if cost is None or str(cost).strip() == "":
+            cost = item["actual_base"]
+        return_cost = _validated_stock_number(
+            cost, field_name="Supplier return unit cost", allow_zero=False
+        )
+        product = conn.execute(
+            """
+            SELECT id, product_id, product_name, unit, generation, pool_id
+            FROM products WHERE id = ?
+            """,
+            (item["product_pk"],),
+        ).fetchone()
+        base_product_pk = product["pool_id"] or product["id"]
+        allocations = _expiry_batch_allocations(
+            conn,
+            base_product_pk,
+            item["location_id"],
+            quantity * _stock_unit_factor(conn, item["product_pk"]),
+            purchase_order_id=item["purchase_order_id"],
+        )
+        conn.execute(
+            """
+            INSERT INTO purchase_request_returns
+                (request_id, purchase_order_id, purchase_order_item_id,
+                 return_date, quantity, cost, reason, product_pk,
+                 product_generation, product_id, product_name, unit,
+                 location_id, expiry_allocations_json, created_by,
+                 submission_token)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                request_id,
+                item["purchase_order_id"],
+                purchase_order_item_id,
+                day.isoformat(),
+                quantity,
+                return_cost,
+                reason,
+                product["id"],
+                product["generation"],
+                product["product_id"],
+                product["product_name"],
+                product["unit"] or "",
+                item["location_id"],
+                json.dumps(allocations),
+                actor,
+                token,
+            ),
+        )
+        return_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+        _record_stock_movement(
+            conn,
+            product,
+            -quantity,
+            "supplier_return",
+            f"PRR-{return_id}",
+            reason,
+            actor,
+            location_id=item["location_id"],
+            batch_purchase_order_id=item["purchase_order_id"],
+        )
+        conn.commit()
+        return return_id
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        if "submission_token" in str(exc):
+            raise ValueError("This return form was already submitted.") from None
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def add_purchase_request_shipment(
+    request_id,
+    shipment_date,
+    transport_method,
+    transport_detail,
+    note,
+    items,
+    *,
+    actor="",
+    submission_token=None,
+):
+    try:
+        shipment_day = date.fromisoformat(str(shipment_date or "").strip())
+    except ValueError:
+        raise ValueError("Choose a valid shipment date.") from None
+    if shipment_day.isoformat() != str(shipment_date or "").strip():
+        raise ValueError("Choose a valid shipment date.")
+    if shipment_day > date.today():
+        raise ValueError("Shipment date cannot be in the future.")
+
+    transport_method = str(transport_method or "").strip()
+    if transport_method not in {"Rail", "Road", "Sea", "Air"}:
+        raise ValueError("Choose a valid transport method.")
+    transport_detail = str(transport_detail or "").strip()
+    note = str(note or "").strip()
+    actor = str(actor or "").strip()[:120]
+    if len(transport_detail) > 160 or len(note) > 500:
+        raise ValueError("Shipment details are too long.")
+    token = str(submission_token or uuid.uuid4().hex).strip()
+    if not token or len(token) > 80:
+        raise ValueError("Invalid shipment form token.")
+
+    if not isinstance(items, list) or not items:
+        raise ValueError("Enter at least one shipped quantity.")
+    requested = {}
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid shipment line.")
+        try:
+            line_id = int(item.get("line_id"))
+        except (TypeError, ValueError):
+            raise ValueError("Choose a valid purchase request line.") from None
+        quantity = _validated_stock_number(
+            item.get("quantity"),
+            field_name="Shipped quantity",
+            allow_zero=False,
+        )
+        requested[line_id] = requested.get(line_id, 0) + quantity
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        purchase_request = _purchase_request_snapshot(conn, request_id)
+        if purchase_request is None or purchase_request["kind"] != "direct":
+            raise ValueError("Direct purchase request not found.")
+        if purchase_request["status"] not in {"open", "partial"}:
+            raise ValueError("Only open direct requests can record shipments.")
+        if shipment_day < date.fromisoformat(purchase_request["created_at"][:10]):
+            raise ValueError("Shipment date cannot be before the request date.")
+        lines_by_id = {line["id"]: line for line in purchase_request["items"]}
+        normalized = []
+        for line_id, quantity in requested.items():
+            line = lines_by_id.get(line_id)
+            if line is None:
+                raise ValueError("Shipment line does not belong to this request.")
+            remaining_to_ship = max(
+                0,
+                float(line["ordered_quantity"] or 0)
+                - max(
+                    float(line["received_quantity"] or 0),
+                    float(line["shipped_quantity"] or 0),
+                ),
+            )
+            if quantity > remaining_to_ship + 1e-9:
+                raise ValueError(
+                    f"Shipment quantity for {line['product_name']} exceeds "
+                    "the ordered quantity not yet received or shipped."
+                )
+            normalized.append((line_id, quantity))
+        cursor = conn.execute(
+            """
+            INSERT INTO purchase_request_shipments
+                (request_id, shipment_date, transport_method,
+                 transport_detail, note, created_by, submission_token)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                request_id,
+                shipment_day.isoformat(),
+                transport_method,
+                transport_detail,
+                note,
+                actor,
+                token,
+            ),
+        )
+        shipment_id = cursor.lastrowid
+        conn.executemany(
+            """
+            INSERT INTO purchase_request_shipment_lines
+                (shipment_id, request_line_id, quantity)
+            VALUES (?, ?, ?)
+            """,
+            [
+                (shipment_id, line_id, quantity)
+                for line_id, quantity in normalized
+            ],
+        )
+        conn.commit()
+        return shipment_id
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        if "submission_token" in str(exc):
+            raise ValueError("This shipment form was already submitted.") from None
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def cancel_purchase_request_line(
+    request_id,
+    line_id,
+    quantity,
+    reason,
+    *,
+    actor="",
+    submission_token=None,
+):
+    quantity = _validated_stock_number(
+        quantity, field_name="Cancelled quantity", allow_zero=False
+    )
+    reason = str(reason or "").strip()
+    if not reason or len(reason) > 500:
+        raise ValueError("Cancellation reason is required and must be 500 characters or fewer.")
+    actor = str(actor or "").strip()[:120]
+    token = str(submission_token or uuid.uuid4().hex).strip()
+    if not token or len(token) > 80:
+        raise ValueError("Invalid cancellation form token.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        purchase_request = _purchase_request_snapshot(conn, request_id)
+        if purchase_request is None or purchase_request["kind"] != "direct":
+            raise ValueError("Direct purchase request not found.")
+        if purchase_request["status"] not in {"open", "partial"}:
+            raise ValueError("Only open direct requests can cancel request lines.")
+        line = next(
+            (line for line in purchase_request["items"] if line["id"] == line_id),
+            None,
+        )
+        if line is None:
+            raise ValueError("Purchase request line not found.")
+        if quantity > float(line["remaining_quantity"] or 0) + 1e-9:
+            raise ValueError(
+                "Only unreceived and unshipped request quantities can be cancelled."
+            )
+        cancellation_cursor = conn.execute(
+            """
+            INSERT INTO purchase_request_line_cancellations
+                (request_id, request_line_id, quantity, reason, created_by,
+                 submission_token)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (request_id, line_id, quantity, reason, actor, token),
+        )
+        unordered = min(quantity, float(line["available_to_order"] or 0))
+        ordered_to_cancel = max(0.0, quantity - unordered)
+        if ordered_to_cancel > 1e-9:
+            order_lines = conn.execute(
+                """
+                SELECT i.id, i.ordered_quantity, i.cancelled_quantity,
+                       i.received_quantity
+                FROM purchase_order_items i
+                JOIN purchase_orders p ON p.id = i.purchase_order_id
+                WHERE i.request_line_id = ?
+                  AND p.status IN ('open', 'partial')
+                  AND p.checked_at IS NULL
+                ORDER BY p.id DESC, i.id DESC
+                """,
+                (line_id,),
+            ).fetchall()
+            remaining_to_cancel = ordered_to_cancel
+            for order_line in order_lines:
+                reducible = max(
+                    0.0,
+                    float(order_line["ordered_quantity"])
+                    - float(order_line["cancelled_quantity"] or 0)
+                    - float(order_line["received_quantity"] or 0),
+                )
+                reduction = min(reducible, remaining_to_cancel)
+                if reduction <= 1e-9:
+                    continue
+                conn.execute(
+                    """
+                    UPDATE purchase_order_items
+                    SET cancelled_quantity = cancelled_quantity + ?
+                    WHERE id = ?
+                    """,
+                    (reduction, order_line["id"]),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO purchase_order_line_cancellations
+                        (cancellation_id, purchase_order_item_id, quantity)
+                    VALUES (?, ?, ?)
+                    """,
+                    (cancellation_cursor.lastrowid, order_line["id"], reduction),
+                )
+                remaining_to_cancel -= reduction
+                if remaining_to_cancel <= 1e-9:
+                    break
+            if remaining_to_cancel > 1e-9:
+                raise ValueError(
+                    "The linked purchase order quantities changed; only "
+                    f"{ordered_to_cancel - remaining_to_cancel:g} ordered "
+                    "quantity can be cancelled."
+                )
+            order_ids = [
+                row["purchase_order_id"]
+                for row in conn.execute(
+                    """
+                    SELECT DISTINCT i.purchase_order_id
+                    FROM purchase_order_items i
+                    WHERE i.request_line_id = ?
+                    """,
+                    (line_id,),
+                ).fetchall()
+            ]
+            for purchase_order_id in order_ids:
+                totals = conn.execute(
+                    """
+                    SELECT
+                        SUM(i.ordered_quantity - i.cancelled_quantity) AS ordered,
+                        SUM(i.received_quantity) AS received
+                    FROM purchase_order_items i
+                    WHERE i.purchase_order_id = ?
+                    """,
+                    (purchase_order_id,),
+                ).fetchone()
+                remaining_count = conn.execute(
+                    """
+                    SELECT COUNT(*) AS remaining
+                    FROM purchase_order_items
+                    WHERE purchase_order_id = ?
+                      AND received_quantity < ordered_quantity - cancelled_quantity
+                    """,
+                    (purchase_order_id,),
+                ).fetchone()["remaining"]
+                next_status = (
+                    "received" if remaining_count == 0 and totals["received"]
+                    else "cancelled" if remaining_count == 0
+                    else "partial" if totals["received"]
+                    else "open"
+                )
+                conn.execute(
+                    """
+                    UPDATE purchase_orders
+                    SET status = ?,
+                        received_at = CASE WHEN ? = 'received'
+                            THEN COALESCE(received_at, CURRENT_TIMESTAMP)
+                            ELSE received_at END
+                    WHERE id = ? AND status IN ('open', 'partial')
+                    """,
+                    (next_status, next_status, purchase_order_id),
+                )
+        conn.execute(
+            """
+            UPDATE purchase_request_lines
+            SET cancelled_quantity = COALESCE(cancelled_quantity, 0) + ?
+            WHERE id = ? AND request_id = ?
+            """,
+            (quantity, line_id, request_id),
+        )
+        _refresh_purchase_request_status(conn, request_id)
+        conn.commit()
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        if "submission_token" in str(exc):
+            raise ValueError("This cancellation form was already submitted.") from None
+        raise
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -15769,19 +18229,33 @@ def update_purchase_request(request_id, supplier, note, quantities):
                 field_name="Requested quantity",
                 allow_zero=False,
             )
-            ordered = conn.execute(
+            order_totals = conn.execute(
                 """
-                SELECT COALESCE(SUM(i.ordered_quantity), 0) AS quantity
+                SELECT COALESCE(SUM(i.ordered_quantity - i.cancelled_quantity), 0) AS ordered,
+                       COALESCE(SUM(i.received_quantity), 0) AS received
                 FROM purchase_order_items i
                 JOIN purchase_orders p ON p.id = i.purchase_order_id
                 WHERE i.request_line_id = ? AND p.status != 'cancelled'
                 """,
                 (line["id"],),
+            ).fetchone()
+            shipped = conn.execute(
+                """
+                SELECT COALESCE(SUM(quantity), 0) AS quantity
+                FROM purchase_request_shipment_lines
+                WHERE request_line_id = ?
+                """,
+                (line["id"],),
             ).fetchone()["quantity"]
-            if quantity + 1e-9 < float(ordered or 0):
+            minimum_quantity = max(
+                float(order_totals["ordered"] or 0),
+                float(order_totals["received"] or 0),
+                float(shipped or 0),
+            ) + float(line["cancelled_quantity"] or 0)
+            if quantity + 1e-9 < minimum_quantity:
                 raise ValueError(
                     f"{line['product_id']} cannot be reduced below its "
-                    "quantity already ordered."
+                    "quantity already ordered or cancelled."
                 )
             if request["kind"] == "demand":
                 current_need = {
@@ -15863,7 +18337,7 @@ def add_purchase_request_line(request_id, product_pk, quantity):
             next_quantity = float(existing["quantity"]) + quantity
             ordered = conn.execute(
                 """
-                SELECT COALESCE(SUM(i.ordered_quantity), 0) AS quantity
+                SELECT COALESCE(SUM(i.ordered_quantity - i.cancelled_quantity), 0) AS quantity
                 FROM purchase_order_items i
                 JOIN purchase_orders p ON p.id = i.purchase_order_id
                 WHERE i.request_line_id = ? AND p.status != 'cancelled'
@@ -15930,6 +18404,20 @@ def remove_purchase_request_line(request_id, line_id):
         ).fetchone()
         if linked:
             raise ValueError("Cancel linked purchase orders before removing this line.")
+        history = conn.execute(
+            """
+            SELECT 1 FROM purchase_request_shipments s
+            JOIN purchase_request_shipment_lines si ON si.shipment_id = s.id
+            WHERE si.request_line_id = ?
+            UNION ALL
+            SELECT 1 FROM purchase_request_line_cancellations
+            WHERE request_line_id = ?
+            LIMIT 1
+            """,
+            (line_id, line_id),
+        ).fetchone()
+        if history:
+            raise ValueError("A line with shipment or cancellation history cannot be removed.")
         conn.execute("DELETE FROM purchase_request_lines WHERE id = ?", (line_id,))
         remaining = conn.execute(
             "SELECT 1 FROM purchase_request_lines WHERE request_id = ? LIMIT 1",
@@ -15980,6 +18468,19 @@ def merge_purchase_requests(source_id, target_id):
         ).fetchone()
         if linked:
             raise ValueError("Cancel linked purchase orders before merging requests.")
+        history = conn.execute(
+            """
+            SELECT 1 FROM purchase_request_shipments
+            WHERE request_id IN (?, ?)
+            UNION ALL
+            SELECT 1 FROM purchase_request_line_cancellations
+            WHERE request_id IN (?, ?)
+            LIMIT 1
+            """,
+            (source_id, target_id, source_id, target_id),
+        ).fetchone()
+        if history:
+            raise ValueError("Requests with shipment or line-cancellation history cannot be merged.")
         combined_note = target["note"] or ""
         if source["note"]:
             suffix = f"\nMerged from {source['request_code']}: {source['note']}"
@@ -16222,7 +18723,7 @@ def link_purchase_order_to_request(request_id, purchase_order_id):
                 raise ValueError("A purchase order line is already linked elsewhere.")
             ordered = conn.execute(
                 """
-                SELECT COALESCE(SUM(i.ordered_quantity), 0) AS quantity
+                SELECT COALESCE(SUM(i.ordered_quantity - i.cancelled_quantity), 0) AS quantity
                 FROM purchase_order_items i
                 JOIN purchase_orders p ON p.id = i.purchase_order_id
                 WHERE i.request_line_id = ? AND p.status != 'cancelled'
@@ -16427,7 +18928,7 @@ def create_purchase_order(
                     raise ValueError("A purchase request line has changed.")
                 already_ordered = conn.execute(
                     """
-                    SELECT COALESCE(SUM(i.ordered_quantity), 0) AS quantity
+                    SELECT COALESCE(SUM(i.ordered_quantity - i.cancelled_quantity), 0) AS quantity
                     FROM purchase_order_items i
                     JOIN purchase_orders p ON p.id = i.purchase_order_id
                     WHERE i.request_line_id = ? AND p.status != 'cancelled'
@@ -16542,9 +19043,11 @@ def get_purchase_orders():
     rows = conn.execute("""
         SELECT p.*, locations.name AS location_name,
                COUNT(i.id) AS line_count,
-               COALESCE(SUM(i.ordered_quantity * i.unit_cost), 0) AS total_cost,
+               COALESCE(SUM(
+                   (i.ordered_quantity - i.cancelled_quantity) * i.unit_cost
+               ), 0) AS total_cost,
                COALESCE(SUM(i.received_quantity), 0) AS received_quantity,
-               COALESCE(SUM(i.ordered_quantity), 0) AS ordered_quantity
+               COALESCE(SUM(i.ordered_quantity - i.cancelled_quantity), 0) AS ordered_quantity
         FROM purchase_orders p
         LEFT JOIN stock_locations locations ON locations.id = p.location_id
         LEFT JOIN purchase_order_items i ON i.purchase_order_id = p.id
@@ -16571,6 +19074,11 @@ def get_purchase_order(purchase_order_id):
         return None, []
     items = conn.execute("""
         SELECT i.*, p.base_price AS current_base_price,
+               MAX(
+                   0,
+                   i.ordered_quantity - i.cancelled_quantity
+                   - i.received_quantity
+               ) AS remaining_quantity,
                COALESCE(p.risk_pct, 0) AS risk_pct
         FROM purchase_order_items i
         LEFT JOIN products p ON p.id = i.product_pk
@@ -16579,6 +19087,291 @@ def get_purchase_order(purchase_order_id):
     """, (purchase_order_id,)).fetchall()
     conn.close()
     return dict(order), [dict(item) for item in items]
+
+
+def get_purchase_order_prepayments(purchase_order_id):
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, payment_date, amount_ks, method, reference, note,
+                   foreign_amount, currency, fx_rate, paid_by, created_at,
+                   settlement_payment_id
+            FROM purchase_order_prepayments
+            WHERE purchase_order_id = ?
+            ORDER BY payment_date, id
+            """,
+            (purchase_order_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def record_purchase_order_prepayment(
+    purchase_order_id,
+    payment_date,
+    amount_ks,
+    method,
+    reference="",
+    *,
+    foreign_amount=None,
+    currency="",
+    fx_rate=None,
+    note="",
+    actor="",
+    submission_token=None,
+):
+    amount_ks = _validated_stock_number(
+        amount_ks, field_name="Payment amount (Ks)", allow_zero=False
+    )
+    try:
+        payment_day = date.fromisoformat(str(payment_date or "").strip())
+    except ValueError:
+        raise ValueError("Choose a valid payment date.") from None
+    if payment_day.isoformat() != str(payment_date or "").strip():
+        raise ValueError("Choose a valid payment date.")
+    if payment_day > date.today():
+        raise ValueError("Payment date cannot be in the future.")
+    method = str(method or "").strip()
+    if method not in {"cash", "bank_transfer", "other"}:
+        raise ValueError("Choose a valid supplier payment method.")
+    reference = str(reference or "").strip()
+    note = str(note or "").strip()
+    actor = str(actor or "").strip()
+    currency = str(currency or "").strip().upper()
+    if len(reference) > 120 or len(note) > 500 or len(actor) > 120:
+        raise ValueError("Supplier payment details are too long.")
+    foreign_amount_value = None
+    if str(foreign_amount or "").strip():
+        foreign_amount_value = _validated_stock_number(
+            foreign_amount,
+            field_name="Foreign payment amount",
+            allow_zero=False,
+        )
+    fx_rate_value = None
+    if str(fx_rate or "").strip():
+        fx_rate_value = _validated_stock_number(
+            fx_rate, field_name="Exchange rate", allow_zero=False
+        )
+    if (
+        foreign_amount_value is not None
+        or fx_rate_value is not None
+        or currency
+    ) and (
+        foreign_amount_value is None
+        or fx_rate_value is None
+        or not currency
+        or len(currency) > 10
+    ):
+        raise ValueError(
+            "Enter a currency, foreign amount, and exchange rate together."
+        )
+    token = str(submission_token or uuid.uuid4().hex).strip()
+    if not token or len(token) > 80:
+        raise ValueError("Invalid payment form token.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        purchase = conn.execute(
+            """
+            SELECT p.status, p.order_date, p.checked_at, p.request_id,
+                   r.kind AS request_kind
+            FROM purchase_orders p
+            LEFT JOIN purchase_requests r ON r.id = p.request_id
+            WHERE p.id = ?
+            """,
+            (purchase_order_id,),
+        ).fetchone()
+        if purchase is None:
+            raise ValueError("Purchase order not found.")
+        if purchase["request_kind"] != "direct":
+            raise ValueError(
+                "Prepayments are available only for direct supplier requests."
+            )
+        if purchase["status"] not in {"open", "partial", "received"}:
+            raise ValueError("This purchase order cannot accept a prepayment.")
+        if purchase["status"] == "received" and not purchase["checked_at"]:
+            raise ValueError(
+                "Complete the finance check before paying for fully received goods."
+            )
+        if payment_day < date.fromisoformat(purchase["order_date"]):
+            raise ValueError("Payment date cannot be before the purchase order date.")
+        existing_settlement = conn.execute(
+            """
+            SELECT id FROM supplier_settlements WHERE purchase_order_id = ?
+            """,
+            (purchase_order_id,),
+        ).fetchone()
+        if existing_settlement:
+            raise ValueError(
+                "A settlement exists for this purchase order; record payment there."
+            )
+        conn.execute(
+            """
+            INSERT INTO purchase_order_prepayments
+                (purchase_order_id, payment_date, amount_ks, method, reference,
+                 note, foreign_amount, currency, fx_rate, paid_by,
+                 submission_token)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                purchase_order_id,
+                payment_day.isoformat(),
+                amount_ks,
+                method,
+                reference,
+                note,
+                foreign_amount_value,
+                currency,
+                fx_rate_value,
+                actor,
+                token,
+            ),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        if "submission_token" in str(exc):
+            raise ValueError("This payment form was already submitted.") from None
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _transfer_purchase_order_prepayments(conn, purchase_order_id, settlement_id):
+    rows = conn.execute(
+        """
+        SELECT * FROM purchase_order_prepayments
+        WHERE purchase_order_id = ? AND settlement_payment_id IS NULL
+        ORDER BY payment_date, id
+        """,
+        (purchase_order_id,),
+    ).fetchall()
+    for row in rows:
+        cursor = conn.execute(
+            """
+            INSERT INTO supplier_settlement_payments
+                (settlement_id, payment_date, amount_ks, method, reference,
+                 note, foreign_amount, currency, fx_rate, paid_by,
+                 submission_token, source_prepayment_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                settlement_id,
+                row["payment_date"],
+                row["amount_ks"],
+                row["method"],
+                row["reference"],
+                row["note"],
+                row["foreign_amount"],
+                row["currency"],
+                row["fx_rate"],
+                row["paid_by"],
+                f"po-prepayment:{row['id']}",
+                row["id"],
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE purchase_order_prepayments
+            SET settlement_payment_id = ? WHERE id = ?
+            """,
+            (cursor.lastrowid, row["id"]),
+        )
+
+
+def _transfer_purchase_request_finance(conn, purchase_order_id, settlement_id):
+    adjustments = conn.execute(
+        """
+        SELECT a.* FROM purchase_request_adjustments a
+        LEFT JOIN supplier_settlement_adjustments sa
+          ON sa.source_request_adjustment_id = a.id
+        WHERE a.purchase_order_id = ? AND sa.id IS NULL
+        ORDER BY a.adjustment_date, a.id
+        """,
+        (purchase_order_id,),
+    ).fetchall()
+    for row in adjustments:
+        conn.execute(
+            """
+            INSERT INTO supplier_settlement_adjustments
+                (settlement_id, adjustment_date, amount, reason, created_by,
+                 submission_token, source_request_adjustment_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                settlement_id,
+                row["adjustment_date"],
+                row["amount"],
+                row["reason"],
+                row["created_by"],
+                f"request-adjustment:{row['id']}",
+                row["id"],
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE supplier_settlements
+            SET adjust = COALESCE(adjust, 0) + ?,
+                adjust_note = CASE WHEN COALESCE(adjust_note, '') = ''
+                    THEN ? ELSE adjust_note || '; ' || ? END
+            WHERE id = ?
+            """,
+            (row["amount"], row["reason"], row["reason"], settlement_id),
+        )
+
+    returns = conn.execute(
+        """
+        SELECT r.* FROM purchase_request_returns r
+        WHERE r.purchase_order_id = ? AND r.settlement_return_id IS NULL
+        ORDER BY r.return_date, r.id
+        """,
+        (purchase_order_id,),
+    ).fetchall()
+    for row in returns:
+        cursor = conn.execute(
+            """
+            INSERT INTO supplier_returns
+                (return_code, settlement_id, purchase_order_id, product_pk,
+                 product_generation, product_id, product_name, unit,
+                 location_id, quantity, cost, reason, created_by,
+                 expiry_allocations_json, source_request_return_id)
+            VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                settlement_id,
+                purchase_order_id,
+                row["product_pk"],
+                row["product_generation"],
+                row["product_id"],
+                row["product_name"],
+                row["unit"],
+                row["location_id"],
+                row["quantity"],
+                row["cost"],
+                row["reason"],
+                row["created_by"],
+                row["expiry_allocations_json"],
+                row["id"],
+            ),
+        )
+        return_id = cursor.lastrowid
+        conn.execute(
+            "UPDATE supplier_returns SET return_code = ? WHERE id = ?",
+            (f"SRT-{return_id:05d}", return_id),
+        )
+        conn.execute(
+            """
+            UPDATE purchase_request_returns
+            SET settlement_return_id = ? WHERE id = ?
+            """,
+            (return_id, row["id"]),
+        )
 
 
 def review_purchase_order(purchase_order_id, base_prices, *, actor=""):
@@ -16606,6 +19399,8 @@ def review_purchase_order(purchase_order_id, base_prices, *, actor=""):
             raise ValueError("The submitted review does not match this purchase order.")
 
         for line in lines:
+            if line["received_quantity"] <= 0:
+                continue
             raw_value = base_prices[line["id"]]
             if raw_value is None or str(raw_value).strip() == "":
                 continue
@@ -16701,7 +19496,11 @@ def receive_purchase_order(
                     raw_value, field_name="Received quantity", allow_zero=True
                 )
             )
-            remaining = line["ordered_quantity"] - line["received_quantity"]
+            remaining = (
+                line["ordered_quantity"]
+                - line["cancelled_quantity"]
+                - line["received_quantity"]
+            )
             if quantity > remaining + 1e-9:
                 raise ValueError(
                     f"Cannot receive more than the remaining {remaining:g} "
@@ -16791,7 +19590,8 @@ def receive_purchase_order(
             """
             SELECT COUNT(*) AS remaining
             FROM purchase_order_items
-            WHERE purchase_order_id = ? AND received_quantity < ordered_quantity
+            WHERE purchase_order_id = ?
+              AND received_quantity < ordered_quantity - cancelled_quantity
             """,
             (purchase_order_id,),
         ).fetchone()["remaining"]
@@ -17090,6 +19890,46 @@ def get_supplier_settlement(settlement_id):
         settlement["figures"] = figures
         settlement["items"] = [dict(item) for item in items]
         settlement["supplier_returns"] = figures["returns"]
+        settlement["payments"] = [
+            dict(payment)
+            for payment in conn.execute(
+                """
+                SELECT id, payment_date, amount_ks, method, reference, note,
+                       foreign_amount, currency, fx_rate, paid_by, created_at,
+                       source_prepayment_id
+                FROM supplier_settlement_payments
+                WHERE settlement_id = ?
+                ORDER BY payment_date, id
+                """,
+                (settlement_id,),
+            ).fetchall()
+        ]
+        settlement["adjustments"] = [
+            dict(adjustment)
+            for adjustment in conn.execute(
+                """
+                SELECT id, adjustment_date, amount, reason, created_by, created_at
+                FROM supplier_settlement_adjustments
+                WHERE settlement_id = ?
+                ORDER BY adjustment_date, id
+                """,
+                (settlement_id,),
+            ).fetchall()
+        ]
+        settlement["paid_total"] = sum(
+            float(payment["amount_ks"] or 0)
+            for payment in settlement["payments"]
+        )
+        payable = float(
+            settlement["final_amount"]
+            if settlement["final_amount"] is not None
+            else figures["payable"]
+        )
+        settlement["balance_due"] = (
+            0.0
+            if settlement["status"] == "paid"
+            else max(0.0, payable - settlement["paid_total"])
+        )
         return settlement
     finally:
         conn.close()
@@ -17151,6 +19991,12 @@ def create_supplier_settlement(purchase_order_id, *, actor=""):
             (purchase_order_id,),
         ).fetchone()
         if existing:
+            _transfer_purchase_order_prepayments(
+                conn, purchase_order_id, existing["id"]
+            )
+            _transfer_purchase_request_finance(
+                conn, purchase_order_id, existing["id"]
+            )
             conn.commit()
             return existing["id"]
 
@@ -17167,6 +20013,12 @@ def create_supplier_settlement(purchase_order_id, *, actor=""):
         conn.execute(
             "UPDATE supplier_settlements SET settlement_code = ? WHERE id = ?",
             (settlement_code, settlement_id),
+        )
+        _transfer_purchase_order_prepayments(
+            conn, purchase_order_id, settlement_id
+        )
+        _transfer_purchase_request_finance(
+            conn, purchase_order_id, settlement_id
         )
         conn.commit()
         return settlement_id
@@ -17341,6 +20193,10 @@ def delete_supplier_return(settlement_id, return_id, *, actor=""):
         ).fetchone()
         if returned is None:
             raise ValueError("Supplier return not found.")
+        if returned["source_request_return_id"] is not None:
+            raise ValueError(
+                "This request-level return is part of the direct purchase history."
+            )
         product = conn.execute(
             """
             SELECT id, product_id, product_name, unit, generation
@@ -17375,7 +20231,13 @@ def delete_supplier_return(settlement_id, return_id, *, actor=""):
 
 
 def update_supplier_settlement_adjustment(
-    settlement_id, adjustment, note=""
+    settlement_id,
+    adjustment,
+    note="",
+    *,
+    adjustment_date=None,
+    actor="",
+    submission_token=None,
 ):
     if isinstance(adjustment, bool):
         raise ValueError("Settlement adjustment must be a valid number.")
@@ -17386,14 +20248,26 @@ def update_supplier_settlement_adjustment(
     if not math.isfinite(adjustment):
         raise ValueError("Settlement adjustment must be a valid number.")
     note = str(note or "").strip()
+    actor = str(actor or "").strip()
+    adjustment_date = str(adjustment_date or date.today().isoformat()).strip()
+    try:
+        if date.fromisoformat(adjustment_date).isoformat() != adjustment_date:
+            raise ValueError
+    except ValueError:
+        raise ValueError("Choose a valid adjustment date.") from None
     if len(note) > 500:
         raise ValueError("Settlement adjustment note is too long.")
+    if len(actor) > 120:
+        raise ValueError("Settlement adjustment editor name is too long.")
+    token = str(submission_token or uuid.uuid4().hex).strip()
+    if not token or len(token) > 80:
+        raise ValueError("Invalid adjustment form token.")
 
     conn = get_db_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
         settlement = conn.execute(
-            "SELECT status FROM supplier_settlements WHERE id = ?",
+            "SELECT status, adjust FROM supplier_settlements WHERE id = ?",
             (settlement_id,),
         ).fetchone()
         if settlement is None:
@@ -17402,13 +20276,34 @@ def update_supplier_settlement_adjustment(
             raise ValueError("Only draft supplier settlements can be adjusted.")
         conn.execute(
             """
+            INSERT INTO supplier_settlement_adjustments
+                (settlement_id, adjustment_date, amount, reason, created_by,
+                 submission_token)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                settlement_id,
+                adjustment_date,
+                adjustment,
+                note or "Adjustment",
+                actor,
+                token,
+            ),
+        )
+        conn.execute(
+            """
             UPDATE supplier_settlements
-            SET adjust = ?, adjust_note = ?
+            SET adjust = COALESCE(adjust, 0) + ?, adjust_note = ?
             WHERE id = ?
             """,
             (adjustment, note, settlement_id),
         )
         conn.commit()
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        if "submission_token" in str(exc):
+            raise ValueError("This adjustment form was already submitted.") from None
+        raise
     except Exception:
         conn.rollback()
         raise
@@ -17487,6 +20382,45 @@ def confirm_supplier_settlement(settlement_id):
             if exists is None:
                 raise ValueError("Supplier settlement not found.")
             raise ValueError("Only sent supplier settlements can be confirmed.")
+        prepaid_total = conn.execute(
+            """
+            SELECT COALESCE(SUM(amount_ks), 0) AS total
+            FROM supplier_settlement_payments WHERE settlement_id = ?
+            """,
+            (settlement_id,),
+        ).fetchone()["total"]
+        settlement = conn.execute(
+            "SELECT final_amount FROM supplier_settlements WHERE id = ?",
+            (settlement_id,),
+        ).fetchone()
+        if (
+            prepaid_total > 0
+            and prepaid_total >= float(settlement["final_amount"] or 0) - 1e-9
+        ):
+            last_payment = conn.execute(
+                """
+                SELECT payment_date, method, reference, paid_by
+                FROM supplier_settlement_payments
+                WHERE settlement_id = ?
+                ORDER BY payment_date DESC, id DESC LIMIT 1
+                """,
+                (settlement_id,),
+            ).fetchone()
+            conn.execute(
+                """
+                UPDATE supplier_settlements
+                SET status = 'paid', paid_at = ?, pay_method = ?,
+                    pay_ref = ?, paid_by = ?
+                WHERE id = ?
+                """,
+                (
+                    last_payment["payment_date"],
+                    last_payment["method"],
+                    last_payment["reference"],
+                    last_payment["paid_by"],
+                    settlement_id,
+                ),
+            )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -17501,6 +20435,12 @@ def pay_supplier_settlement(
     pay_method,
     pay_ref="",
     *,
+    amount=None,
+    foreign_amount=None,
+    currency="",
+    fx_rate=None,
+    note="",
+    submission_token=None,
     actor="",
 ):
     paid_at = str(paid_at or "").strip()
@@ -17513,31 +20453,123 @@ def pay_supplier_settlement(
     if pay_method not in {"cash", "bank_transfer", "other"}:
         raise ValueError("Choose a valid supplier payment method.")
     pay_ref = str(pay_ref or "").strip()
+    note = str(note or "").strip()
     actor = str(actor or "").strip()
-    if len(pay_ref) > 120 or len(actor) > 120:
+    currency = str(currency or "").strip().upper()
+    if len(pay_ref) > 120 or len(note) > 500 or len(actor) > 120:
         raise ValueError("Supplier payment details are too long.")
+    foreign_amount_value = None
+    if str(foreign_amount or "").strip():
+        foreign_amount_value = _validated_stock_number(
+            foreign_amount, field_name="Foreign payment amount", allow_zero=False
+        )
+    fx_rate_value = None
+    if str(fx_rate or "").strip():
+        fx_rate_value = _validated_stock_number(
+            fx_rate, field_name="Exchange rate", allow_zero=False
+        )
+    if (
+        (foreign_amount_value is not None or fx_rate_value is not None or currency)
+        and (
+            foreign_amount_value is None
+            or fx_rate_value is None
+            or not currency
+            or len(currency) > 10
+        )
+    ):
+        raise ValueError(
+            "Enter a currency, foreign amount, and exchange rate together."
+        )
+    token = str(submission_token or uuid.uuid4().hex).strip()
+    if not token or len(token) > 80:
+        raise ValueError("Invalid payment form token.")
 
     conn = get_db_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        cursor = conn.execute(
+        settlement = conn.execute(
             """
-            UPDATE supplier_settlements
-            SET status = 'paid', paid_at = ?, pay_method = ?,
-                pay_ref = ?, paid_by = ?
-            WHERE id = ? AND status = 'confirmed'
+            SELECT * FROM supplier_settlements WHERE id = ?
             """,
-            (paid_at, pay_method, pay_ref, actor, settlement_id),
-        )
-        if cursor.rowcount == 0:
-            exists = conn.execute(
-                "SELECT id FROM supplier_settlements WHERE id = ?",
-                (settlement_id,),
-            ).fetchone()
-            if exists is None:
-                raise ValueError("Supplier settlement not found.")
+            (settlement_id,),
+        ).fetchone()
+        if settlement is None:
+            raise ValueError("Supplier settlement not found.")
+        if settlement["status"] != "confirmed":
+            if settlement["status"] == "paid":
+                raise ValueError("This supplier settlement is already paid.")
             raise ValueError("Only confirmed supplier settlements can be paid.")
+        if settlement["final_amount"] is None:
+            raise ValueError("Confirm the settlement amount before recording payment.")
+        payable = float(settlement["final_amount"])
+        paid_total = float(
+            conn.execute(
+                """
+                SELECT COALESCE(SUM(amount_ks), 0) AS total
+                FROM supplier_settlement_payments WHERE settlement_id = ?
+                """,
+                (settlement_id,),
+            ).fetchone()["total"]
+            or 0
+        )
+        balance_due = max(0.0, payable - paid_total)
+        if amount is None:
+            payment_amount = balance_due
+        else:
+            payment_amount = _validated_stock_number(
+                amount, field_name="Payment amount", allow_zero=True
+            )
+            if payment_amount <= 1e-9 and balance_due > 1e-9:
+                raise ValueError("Payment amount must be greater than zero.")
+        if payment_amount > balance_due + 1e-9:
+            raise ValueError("Payment amount cannot exceed the remaining balance.")
+
+        if payment_amount > 1e-9:
+            conn.execute(
+                """
+                INSERT INTO supplier_settlement_payments
+                    (settlement_id, payment_date, amount_ks, method, reference,
+                     note, foreign_amount, currency, fx_rate, paid_by,
+                     submission_token)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    settlement_id,
+                    paid_at,
+                    payment_amount,
+                    pay_method,
+                    pay_ref,
+                    note,
+                    foreign_amount_value,
+                    currency,
+                    fx_rate_value,
+                    actor,
+                    token,
+                ),
+            )
+        new_paid_total = paid_total + payment_amount
+        fully_paid = new_paid_total >= payable - 1e-9
+        if fully_paid:
+            conn.execute(
+                """
+                UPDATE supplier_settlements
+                SET status = 'paid', paid_at = ?, pay_method = ?,
+                    pay_ref = ?, paid_by = ?
+                WHERE id = ? AND status = 'confirmed'
+                """,
+                (paid_at, pay_method, pay_ref, actor, settlement_id),
+            )
         conn.commit()
+        return {
+            "paid": fully_paid,
+            "paid_total": new_paid_total,
+            "balance_due": max(0.0, payable - new_paid_total),
+        }
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        if "submission_token" in str(exc):
+            raise ValueError("This payment form was already submitted.") from None
+        raise
     except Exception:
         conn.rollback()
         raise

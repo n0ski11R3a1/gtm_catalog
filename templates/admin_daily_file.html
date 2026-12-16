@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Daily operations snapshot{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Daily operations snapshot</h2>
+        <p class="text-muted mb-0">Download a workbook of activity for one date and current operational balances.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ staff_landing_url }}"><i class="bi bi-speedometer2"></i> Workspace</a>
+</div>
+{% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+<section class="dashboard-card">
+    <form method="get" class="row g-3 align-items-end">
+        <div class="col-sm-8 col-lg-5">
+            <label class="form-label" for="snapshotDate">Activity date</label>
+            <input id="snapshotDate" class="form-control" type="date" name="date" value="{{ date_str }}" max="{{ today }}" required>
+        </div>
+        <input type="hidden" name="download" value="1">
+        <div class="col-sm-4 col-lg-3"><button class="btn btn-primary w-100" type="submit"><i class="bi bi-file-earmark-spreadsheet"></i> Download Excel</button></div>
+    </form>
+    <p class="form-text mt-3 mb-0">Activity sheets use the selected date. Stock and outstanding balances reflect the time of download. Location-scoped staff only receive data for assigned stock locations.</p>
+</section>
+{% endblock %}

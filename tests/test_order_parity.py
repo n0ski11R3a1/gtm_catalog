@@ -17,6 +17,7 @@ def order_client(tmp_path, monkeypatch):
         "unit": "Box",
         "retail": 100,
         "wholesale": 70,
+        "actual_base": 65,
         "category": "Test",
         "status": "In Stock",
         "description": "",
@@ -31,7 +32,7 @@ def order_client(tmp_path, monkeypatch):
 
 
 def test_order_uses_server_tier_prices_and_applies_discounts(order_client):
-    _client, product_pk = order_client
+    client, product_pk = order_client
 
     order_id, retail, wholesale = db.create_order(
         "T-1 (Test Rep)",
@@ -55,6 +56,11 @@ def test_order_uses_server_tier_prices_and_applies_discounts(order_client):
     assert order["invoice_discount"] == 10
     assert order["total_due"] == 125
     assert order["balance_due"] == 125
+    detail = client.get(f"/admin/orders/{order_id}")
+    assert detail.status_code == 200
+    assert b"Finance pricing flags" in detail.data
+    assert b"below current Wholesale" in detail.data
+    assert b"below Actual Base" in detail.data
 
     with pytest.raises(ValueError, match="cannot exceed"):
         db.create_order(

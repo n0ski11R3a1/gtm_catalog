@@ -34,6 +34,18 @@
 
 </div>
 
+{% if finance_flags %}
+<div class="alert alert-warning" role="status">
+    <div class="fw-semibold"><i class="bi bi-exclamation-triangle"></i> Finance pricing flags</div>
+    <ul class="mb-0 mt-2">{% for flag in finance_flags %}<li>{{ flag }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% if offline_stock_warning %}
+<div class="alert alert-warning" role="status">
+    <i class="bi bi-wifi-off"></i> This order was captured offline and exceeded stock available at submission; review its fulfillment.
+</div>
+{% endif %}
+
 <div class="row g-3 mb-3">
     <div class="col-md-3">
         <div class="dashboard-card">

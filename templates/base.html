@@ -128,6 +128,9 @@
             <a class="admin-side-nav-child {% if request.endpoint in ('admin_receivables', 'admin_receivable_payment_add', 'admin_receivable_due_date_set', 'admin_receivable_promise_add', 'admin_receivable_reminder_add') %}active{% endif %}" href="{{ url_for('admin_receivables') }}"><i class="bi bi-wallet2"></i><span>Receivables</span></a>
             <a class="admin-side-nav-child {% if request.endpoint in ('admin_tax', 'admin_tax_rate') %}active{% endif %}" href="{{ url_for('admin_tax') }}"><i class="bi bi-receipt-cutoff"></i><span>Tax estimate</span></a>
             {% endif %}
+            {% if staff_can('finance.manage') or staff_can('inventory.manage') or staff_can('purchases.manage') %}
+            <a class="admin-side-nav-child {% if request.endpoint == 'admin_daily_file' %}active{% endif %}" href="{{ url_for('admin_daily_file') }}"><i class="bi bi-file-earmark-spreadsheet"></i><span>Daily snapshot</span></a>
+            {% endif %}
             {% if staff_can('inventory.manage') %}
             <a class="{% if request.endpoint == 'admin_inventory' %}active{% endif %}" href="{{ url_for('admin_inventory') }}"><i class="bi bi-boxes"></i><span>Inventory</span></a>
             <a class="admin-side-nav-child {% if request.endpoint == 'admin_expiry' %}active{% endif %}" href="{{ url_for('admin_expiry') }}"><i class="bi bi-hourglass-split"></i><span>Expiry watch</span></a>
@@ -151,8 +154,14 @@
             {% if staff_can('attendance.view') %}
             <a class="{% if request.endpoint == 'admin_attendance' %}active{% endif %}" href="{{ url_for('admin_attendance') }}"><i class="bi bi-clock-history"></i><span>Attendance</span></a>
             {% endif %}
+            {% if current_staff and current_staff.id and current_staff.role_name != 'owner' %}
+            <a class="{% if request.endpoint == 'admin_announcement_feed' %}active{% endif %}" href="{{ url_for('admin_announcement_feed') }}">
+                <i class="bi bi-megaphone"></i><span>Announcements</span>
+                {% if announcement_unread_count %}<span class="badge rounded-pill text-bg-danger ms-auto">{{ announcement_unread_count }}</span>{% endif %}
+            </a>
+            {% endif %}
             {% if staff_can('communications.manage') %}
-            <a class="{% if request.endpoint in ('admin_announcements', 'admin_announcement_pin', 'admin_announcement_delete') %}active{% endif %}" href="{{ url_for('admin_announcements') }}"><i class="bi bi-megaphone"></i><span>Announcements</span></a>
+            <a class="{% if request.endpoint in ('admin_announcements', 'admin_announcement_pin', 'admin_announcement_delete') %}active{% endif %}" href="{{ url_for('admin_announcements') }}"><i class="bi bi-megaphone"></i><span>Manage announcements</span></a>
             <a class="{% if request.endpoint in ('admin_chat', 'admin_chat_group', 'admin_chat_member_add', 'admin_chat_member_remove') %}active{% endif %}" href="{{ url_for('admin_chat') }}"><i class="bi bi-chat-dots"></i><span>Team chat</span></a>
             {% endif %}
             {% if staff_can('backup.manage') %}
@@ -167,6 +176,8 @@
             {% endif %}
             {% if current_staff and (current_staff.is_legacy_admin or current_staff.role_name == 'owner') %}
             <a class="{% if request.endpoint in ('admin_audit', 'admin_audit_handled') %}active{% endif %}" href="{{ url_for('admin_audit') }}"><i class="bi bi-clipboard-data"></i><span>Audit review</span></a>
+            <a class="{% if request.endpoint in ('admin_devices', 'admin_staff_device_rename', 'admin_staff_device_revoke', 'admin_mobile_device_rename') %}active{% endif %}" href="{{ url_for('admin_devices') }}"><i class="bi bi-phone"></i><span>Device monitoring</span></a>
+            <a class="{% if request.endpoint in ('admin_push_monitor', 'admin_push_device_rename') %}active{% endif %}" href="{{ url_for('admin_push_monitor') }}"><i class="bi bi-bell"></i><span>Push monitoring</span></a>
             {% endif %}
         </nav>
 
