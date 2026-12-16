@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+
+{% block title %}Printer Setup{% endblock %}
+
+{% block content %}
+<div class="admin-page-header mb-4">
+    <h2 class="fw-bold mb-1">Printer Setup</h2>
+    <p class="text-muted mb-0">Save paper preferences for this device. The browser still handles printer pairing and selection.</p>
+</div>
+
+<div class="dashboard-card mb-4">
+    <h5 class="fw-bold">Connect and print</h5>
+    <ol class="mb-2">
+        <li>Pair the printer in your device's Bluetooth, USB, or Wi-Fi settings.</li>
+        <li>Save its connection type and paper size below.</li>
+        <li>Open an invoice or settlement print view and choose the printer in the browser dialog.</li>
+    </ol>
+    <p class="text-muted small mb-0">This app stores preferences; it does not discover or connect directly to printers.</p>
+</div>
+
+<div class="dashboard-card mb-4">
+    <h5 class="fw-bold">Saved printers</h5>
+    {% if profiles %}
+    <div class="table-responsive">
+        <table class="table align-middle">
+            <thead><tr><th>Name</th><th>Connection</th><th>Paper</th><th>Device</th><th>Actions</th></tr></thead>
+            <tbody>
+                {% for printer in profiles %}
+                <tr>
+                    <td>
+                        <strong>{{ printer.name }}</strong>
+                        {% if printer.device_key == device_key and printer.is_default %}
+                        <span class="badge text-bg-success">Default on this device</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ printer.connection|title }}</td>
+                    <td>
+                        {% if printer.paper == 'custom' %}Thermal {{ printer.width_mm }} mm
+                        {% elif printer.paper in ('t58', 't80') %}Thermal {{ printer.width_mm }} mm
+                        {% else %}{{ printer.paper|upper }}{% endif %}
+                    </td>
+                    <td>{{ 'This device' if printer.device_key == device_key else 'Other device' }}</td>
+                    <td class="text-nowrap">
+                        {% if not printer.is_default %}
+                        <form method="POST" class="d-inline">
+                            <input type="hidden" name="device_key" value="{{ device_key }}">
+                            <input type="hidden" name="profile_id" value="{{ printer.id }}">
+                            <input type="hidden" name="action" value="default">
+                            <button class="btn btn-sm btn-outline-primary" type="submit">Set default</button>
+                        </form>
+                        {% endif %}
+                        <form method="POST" class="d-inline"
+                              data-confirm-message="Remove printer {{ printer.name }}?">
+                            <input type="hidden" name="device_key" value="{{ device_key }}">
+                            <input type="hidden" name="profile_id" value="{{ printer.id }}">
+                            <input type="hidden" name="action" value="delete">
+                            <button class="btn btn-sm btn-outline-danger" type="submit">Remove</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted mb-0">No printer profiles saved yet.</p>
+    {% endif %}
+</div>
+
+<div class="dashboard-card">
+    <h5 class="fw-bold">Add a printer</h5>
+    <form method="POST" class="row g-3">
+        <input type="hidden" name="action" value="add">
+        <input type="hidden" name="device_key" value="{{ device_key }}">
+        <div class="col-md-5">
+            <label class="form-label" for="printerName">Printer name</label>
+            <input id="printerName" name="name" class="form-control" maxlength="80"
+                   placeholder="e.g. POS-80" required>
+        </div>
+        <div class="col-md-3">
+            <label class="form-label" for="printerConnection">Connection</label>
+            <select id="printerConnection" name="connection" class="form-select">
+                <option value="bluetooth">Bluetooth</option>
+                <option value="cable">Cable / USB</option>
+                <option value="network">Network</option>
+            </select>
+        </div>
+        <div class="col-md-3">
+            <label class="form-label" for="printerPaper">Paper size</label>
+            <select id="printerPaper" name="paper" class="form-select">
+                <option value="a4">A4</option>
+                <option value="a5" selected>A5</option>
+                <option value="t58">Thermal 58 mm</option>
+                <option value="t80">Thermal 80 mm</option>
+                <option value="custom">Custom thermal</option>
+            </select>
+        </div>
+        <div class="col-md-3" id="customWidthWrap" hidden>
+            <label class="form-label" for="customWidth">Width (mm)</label>
+            <input id="customWidth" name="width_mm" type="number" min="20" max="300"
+                   class="form-control" placeholder="76">
+        </div>
+        <div class="col-12">
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" name="is_default" id="defaultPrinter" checked>
+                <label class="form-check-label" for="defaultPrinter">Make default for this device</label>
+            </div>
+        </div>
+        <div class="col-12"><button class="btn btn-primary" type="submit">Save printer</button></div>
+    </form>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(() => {
+    const current = {{ device_key|tojson }};
+    let stored = null;
+    let storageAvailable = true;
+    try {
+        stored = localStorage.getItem("gtm_device_key");
+    } catch (error) {
+        storageAvailable = false;
+        console.warn("Could not read the saved device key.", error);
+    }
+    let key = stored || current;
+    if (!stored && storageAvailable) {
+        const candidate = `dev-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+        try {
+            localStorage.setItem("gtm_device_key", candidate);
+            key = candidate;
+        } catch (error) {
+            storageAvailable = false;
+            key = current;
+            console.warn("Could not save the device key; using this page's default.", error);
+        }
+    }
+    if (key !== current) {
+        location.replace(`${location.pathname}?d=${encodeURIComponent(key)}`);
+        return;
+    }
+
+    const preferenceKey = `gtm_printer_default:${document.body.dataset.printerUser}`;
+    const printer = {{ current_default|tojson }};
+    if (storageAvailable) {
+        try {
+            if (printer) localStorage.setItem(preferenceKey, JSON.stringify(printer));
+            else localStorage.removeItem(preferenceKey);
+        } catch (error) {
+            console.warn("Could not save the printer paper preference.", error);
+        }
+    }
+
+    const paper = document.getElementById("printerPaper");
+    const width = document.getElementById("customWidthWrap");
+    const syncWidth = () => { width.hidden = paper.value !== "custom"; };
+    paper.addEventListener("change", syncWidth);
+    syncWidth();
+})();
+</script>
+{% endblock %}

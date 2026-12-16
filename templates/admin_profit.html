@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block title %}Profit &amp; Loss{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Profit &amp; Loss</h2>
+        <p class="text-muted mb-0">Delivered invoices, cost basis, operating expenses, and cash movement.</p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_finance') }}">Finance</a>
+        <a class="btn btn-outline-secondary" href="{{ staff_landing_url }}"><i class="bi bi-speedometer2"></i> Workspace</a>
+    </div>
+</div>
+
+<form method="get" class="dashboard-card row g-3 align-items-end mb-4">
+    <div class="col-md-3">
+        <label class="form-label" for="profitMode">Period</label>
+        <select class="form-select" name="mode" id="profitMode" data-profit-mode>
+            <option value="m" {% if mode == 'm' %}selected{% endif %}>Month</option>
+            <option value="mr" {% if mode == 'mr' %}selected{% endif %}>Month range</option>
+            <option value="y" {% if mode == 'y' %}selected{% endif %}>Year</option>
+            <option value="r" {% if mode == 'r' %}selected{% endif %}>Date range</option>
+        </select>
+    </div>
+    <div class="col-md-3" data-profit-fields="m">
+        <label class="form-label" for="profitMonth">Month</label>
+        <input class="form-control" id="profitMonth" type="month" name="m" value="{{ month }}">
+    </div>
+    <div class="col-md-3" data-profit-fields="mr">
+        <label class="form-label" for="profitMonthStart">From month</label>
+        <input class="form-control" id="profitMonthStart" type="month" name="m1" value="{{ month_start }}">
+    </div>
+    <div class="col-md-3" data-profit-fields="mr">
+        <label class="form-label" for="profitMonthEnd">To month</label>
+        <input class="form-control" id="profitMonthEnd" type="month" name="m2" value="{{ month_end }}">
+    </div>
+    <div class="col-md-3" data-profit-fields="y">
+        <label class="form-label" for="profitYear">Year</label>
+        <input class="form-control" id="profitYear" type="number" name="y" min="1900" max="2100" value="{{ year }}">
+    </div>
+    <div class="col-md-3" data-profit-fields="r">
+        <label class="form-label" for="profitDateStart">From date</label>
+        <input class="form-control" id="profitDateStart" type="date" name="d1" value="{{ start_date }}">
+    </div>
+    <div class="col-md-3" data-profit-fields="r">
+        <label class="form-label" for="profitDateEnd">To date</label>
+        <input class="form-control" id="profitDateEnd" type="date" name="d2" value="{{ end_date }}">
+    </div>
+    <div class="col-md-3">
+        <button class="btn btn-primary w-100" type="submit"><i class="bi bi-funnel"></i> Apply</button>
+    </div>
+</form>
+
+<p class="small text-muted mb-3">Report period: <strong>{{ start_date }} – {{ end_date }}</strong>. Sales are from fulfilled orders. A checked return reduces sales in the return period; good returns also reverse cost. Cost snapshots are used where available, with current cost as the historical fallback.</p>
+{% if report.missing_actual_cost_lines %}
+<div class="alert alert-warning">Actual Base is unavailable for {{ report.missing_actual_cost_lines }} delivered product line(s); those lines are treated as zero cost. Actual margin may therefore be overstated.</div>
+{% endif %}
+{% if report.actual_fallback_lines or report.base_fallback_lines %}
+<div class="alert alert-info">Some older lines do not have a saved cost snapshot. Actual Base fell back on {{ report.actual_fallback_lines }} line(s); Base Price fell back on {{ report.base_fallback_lines }} line(s).</div>
+{% endif %}
+
+<section class="ops-overview mb-4" aria-label="Profit and loss totals">
+    <article class="ops-card ops-card-primary"><div class="ops-card-icon"><i class="bi bi-cash-stack"></i></div><div><span>Net delivered sales</span><strong>{{ "{:,.2f}".format(report.sales) }} <em>Ks</em></strong><small>{{ report.sales_count }} fulfilled invoice(s) · checked returns reversed: {{ "{:,.2f}".format(report.returned_sales) }} Ks</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-box-seam"></i></div><div><span>Cost of goods · Actual</span><strong>{{ "{:,.2f}".format(report.cogs_actual) }} <em>Ks</em></strong><small>Margin {{ "{:,.2f}".format(report.actual_profit) }} Ks · {{ "%.1f"|format(report.actual_margin_pct) }}%</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-calculator"></i></div><div><span>Cost of goods · Base</span><strong>{{ "{:,.2f}".format(report.cogs_base) }} <em>Ks</em></strong><small>Margin {{ "{:,.2f}".format(report.base_profit) }} Ks · {{ "%.1f"|format(report.base_margin_pct) }}%</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-graph-up-arrow"></i></div><div><span>Net after costs and expenses · Actual</span><strong>{{ "{:,.2f}".format(report.net_actual) }} <em>Ks</em></strong><small>{{ "%.1f"|format(report.net_actual_margin_pct) }}% of sales</small></div></article>
+</section>
+
+<section class="ops-overview mb-4" aria-label="Cash and obligations">
+    <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-arrow-down-left-circle"></i></div><div><span>Invoice payments received</span><strong>{{ "{:,.2f}".format(report.cash_in.amount) }} <em>Ks</em></strong><small>{{ report.cash_in.count }} payment(s) in period</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-hourglass-split"></i></div><div><span>Current outstanding invoices</span><strong>{{ "{:,.2f}".format(report.outstanding.amount) }} <em>Ks</em></strong><small>{{ report.outstanding.count }} fulfilled invoice(s)</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-truck"></i></div><div><span>Supplier settlements paid</span><strong>{{ "{:,.2f}".format(report.supplier_paid.amount) }} <em>Ks</em></strong><small>{{ report.supplier_paid.count }} settlement(s)</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon"><i class="bi bi-arrow-left-right"></i></div><div><span>Cash movement</span><strong>{{ "{:,.2f}".format(report.cash_movement) }} <em>Ks</em></strong><small>Invoice payments less settlements and expenses</small></div></article>
+</section>
+
+<section class="ops-overview mb-4" aria-label="Period costs and interest">
+    <article class="ops-card"><div class="ops-card-icon is-violet"><i class="bi bi-graph-up"></i></div><div><span>Net after costs and expenses · Base</span><strong>{{ "{:,.2f}".format(report.net_base) }} <em>Ks</em></strong><small>{{ "%.1f"|format(report.net_base_margin_pct) }}% of sales</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-cart-dash"></i></div><div><span>Checked purchase extras</span><strong>{{ "{:,.2f}".format(report.purchase_extras.amount) }} <em>Ks</em></strong><small>{{ report.purchase_extras.count }} purchase(s)</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-receipt"></i></div><div><span>Operating expenses</span><strong>{{ "{:,.2f}".format(report.expense_total) }} <em>Ks</em></strong><small>Recorded in the period</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-green"><i class="bi bi-plus-circle"></i></div><div><span>Loan interest received</span><strong>{{ "{:,.2f}".format(report.interest_received) }} <em>Ks</em></strong><small>Principal excluded</small></div></article>
+    <article class="ops-card"><div class="ops-card-icon is-amber"><i class="bi bi-dash-circle"></i></div><div><span>Loan interest paid</span><strong>{{ "{:,.2f}".format(report.interest_paid) }} <em>Ks</em></strong><small>Principal excluded</small></div></article>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Cash summary</h3>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Activity</th><th class="text-end">Count</th><th class="text-end">Amount</th></tr></thead>
+        <tbody>
+            {% for method in report.cash_in_methods %}
+            <tr><td>Invoice payments · {{ method.method|title }}</td><td class="text-end">{{ method.count }}</td><td class="text-end">{{ "{:,.2f}".format(method.amount) }} Ks</td></tr>
+            {% endfor %}
+            <tr><td>Supplier settlements paid</td><td class="text-end">{{ report.supplier_paid.count }}</td><td class="text-end">− {{ "{:,.2f}".format(report.supplier_paid.amount) }} Ks</td></tr>
+            <tr><td>Operating expenses</td><td class="text-end">{{ report.expense_categories|sum(attribute='count') }}</td><td class="text-end">− {{ "{:,.2f}".format(report.expense_total) }} Ks</td></tr>
+            <tr class="fw-bold"><td>Net cash movement (not a bank balance)</td><td></td><td class="text-end">{{ "{:,.2f}".format(report.cash_movement) }} Ks</td></tr>
+        </tbody>
+    </table></div>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Operating expenses by category</h3>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Category</th><th class="text-end">Entries</th><th class="text-end">Amount</th></tr></thead>
+        <tbody>
+            {% for item in report.expense_categories %}
+            <tr><td>{{ item.category }}</td><td class="text-end">{{ item.count }}</td><td class="text-end">{{ "{:,.2f}".format(item.amount) }} Ks</td></tr>
+            {% else %}
+            <tr><td colspan="3" class="text-center text-muted py-4">No expenses in this period.</td></tr>
+            {% endfor %}
+            <tr class="fw-bold"><td>Total</td><td></td><td class="text-end">{{ "{:,.2f}".format(report.expense_total) }} Ks</td></tr>
+        </tbody>
+    </table></div>
+</section>
+
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Profit by sales representative</h3>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Sales representative</th><th class="text-end">Invoices</th><th class="text-end">Net sales</th><th class="text-end">Actual Base cost</th><th class="text-end">Actual margin</th><th class="text-end">Base cost</th><th class="text-end">Base margin</th></tr></thead>
+        <tbody>
+            {% for rep in report.reps %}
+            <tr><td>{{ rep.name }}</td><td class="text-end">{{ rep.orders }}</td><td class="text-end">{{ "{:,.2f}".format(rep.sales) }} Ks</td><td class="text-end">{{ "{:,.2f}".format(rep.cogs_actual) }} Ks</td><td class="text-end">{{ "{:,.2f}".format(rep.profit_actual) }} Ks</td><td class="text-end">{{ "{:,.2f}".format(rep.cogs_base) }} Ks</td><td class="text-end">{{ "{:,.2f}".format(rep.profit_base) }} Ks</td></tr>
+            {% else %}
+            <tr><td colspan="7" class="text-center text-muted py-4">No fulfilled sales in this period.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% endblock %}
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const mode = document.querySelector("[data-profit-mode]");
+    const fields = document.querySelectorAll("[data-profit-fields]");
+    if (!mode) return;
+    const update = () => {
+        fields.forEach((field) => {
+            field.hidden = field.dataset.profitFields !== mode.value;
+        });
+    };
+    mode.addEventListener("change", update);
+    update();
+});
+</script>
+{% endblock %}

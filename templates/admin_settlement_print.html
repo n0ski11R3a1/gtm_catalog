@@ -20,7 +20,12 @@
 </div>
 <article class="settlement-print-sheet">
     <header class="d-flex justify-content-between align-items-start border-bottom pb-3 mb-3">
-        <div><h1 class="h3 fw-bold mb-1">GTM Catalog</h1><p class="text-muted mb-0">Supplier settlement</p></div>
+        <div>
+            <h1 class="h3 fw-bold mb-1">{{ business_profile.name }}</h1>
+            {% if business_profile.address %}<div class="small text-muted" style="white-space: pre-line">{{ business_profile.address }}</div>{% endif %}
+            {% if business_profile.phones %}<div class="small text-muted">{{ business_profile.phones }}</div>{% endif %}
+            <p class="text-muted mb-0">Supplier settlement</p>
+        </div>
         <div class="text-end"><div class="fw-bold">{{ settlement.settlement_code }}</div><div>{{ settlement.created_at|sqlitedatetime }}</div></div>
     </header>
     <section class="row g-3 mb-4">
@@ -46,5 +51,14 @@
         </table>
     </div>
     {% if settlement.adjust_note %}<p class="small text-muted border-top pt-3 mb-0">Adjustment note: {{ settlement.adjust_note }}</p>{% endif %}
+    {% if business_profile.pay_unpaid or business_profile.thanks %}
+    <div class="small text-muted border-top pt-3">
+        {% if business_profile.pay_unpaid %}<p class="mb-1">{{ business_profile.pay_unpaid }}</p>{% endif %}
+        {% if business_profile.thanks %}<p class="mb-0">{{ business_profile.thanks }}</p>{% endif %}
+    </div>
+    {% endif %}
 </article>
+{% endblock %}
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/printer-paper.js', v='1') }}"></script>
 {% endblock %}

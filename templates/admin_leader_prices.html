@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block title %}Leader Prices{% endblock %}
+
+{% block content %}
+<div class="admin-page-header d-flex align-items-center justify-content-between flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Leader Prices</h2>
+        <p class="text-muted mb-0">Base Price and price margins only. Actual Base and B2C are not exposed here.</p>
+    </div>
+    {% if can_toggle %}
+    <form method="POST" action="{{ url_for('admin_leader_prices_toggle') }}">
+        <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" role="switch" id="leaderPricesEnabled"
+                   name="enabled" {% if enabled %}checked{% endif %}>
+            <label class="form-check-label" for="leaderPricesEnabled">Leader access enabled</label>
+        </div>
+        <button type="submit" class="btn btn-sm btn-outline-primary mt-2">Save access</button>
+    </form>
+    {% endif %}
+</div>
+
+<div class="dashboard-card mb-4">
+    <form method="GET" class="row g-2 align-items-end">
+        <div class="col-md-6">
+            <label class="form-label" for="leaderSearch">Search products</label>
+            <input id="leaderSearch" name="q" class="form-control" value="{{ search }}"
+                   placeholder="Product ID or name">
+        </div>
+        <div class="col-md-4">
+            <label class="form-label" for="leaderCategory">Category</label>
+            <select id="leaderCategory" name="category" class="form-select">
+                <option value="">All categories</option>
+                {% for category in categories %}
+                <option value="{{ category }}" {% if category == selected_category %}selected{% endif %}>
+                    {{ category }}
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-md-2">
+            <button type="submit" class="btn btn-primary w-100">Filter</button>
+        </div>
+    </form>
+</div>
+
+<div class="dashboard-card">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle">
+            <thead>
+                <tr>
+                    <th>Product</th>
+                    <th>Category</th>
+                    <th>Unit</th>
+                    <th class="text-end">Base Price</th>
+                    <th class="text-end">Retail</th>
+                    <th class="text-end">Retail margin</th>
+                    <th class="text-end">Wholesale</th>
+                    <th class="text-end">Wholesale margin</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for product in products %}
+                <tr>
+                    <td>
+                        <strong>{{ product.product_name }}</strong>
+                        <small class="d-block text-muted">{{ product.product_id }}</small>
+                    </td>
+                    <td>{{ product.category }}</td>
+                    <td>{{ product.unit }}</td>
+                    <td class="text-end">{{ "{:,.0f}".format(product.base_price or 0) }} Ks</td>
+                    <td class="text-end">{{ "{:,.0f}".format(product.retail or 0) }} Ks</td>
+                    <td class="text-end">
+                        {% if product.retail_margin is not none %}{{ "{:.1f}".format(product.retail_margin) }}%{% else %}-{% endif %}
+                    </td>
+                    <td class="text-end">{{ "{:,.0f}".format(product.wholesale or 0) }} Ks</td>
+                    <td class="text-end">
+                        {% if product.wholesale_margin is not none %}{{ "{:.1f}".format(product.wholesale_margin) }}%{% else %}-{% endif %}
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="8" class="text-center text-muted py-4">No products match these filters.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

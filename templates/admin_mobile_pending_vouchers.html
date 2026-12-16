@@ -16,10 +16,11 @@
     <div class="card-header-custom mb-3"><i class="bi bi-receipt"></i> Pending vouchers <span class="text-muted">({{ vouchers|length }})</span></div>
     <div class="table-responsive">
         <table class="table align-middle product-table mb-0">
-            <thead><tr><th>Rep</th><th>Outlet</th><th>Area</th><th>Re-delivery</th><th>Items</th><th class="text-end">Selling total</th><th>Status</th><th>Voucher</th></tr></thead>
+            <thead><tr><th>Mobile order</th><th>Rep</th><th>Outlet</th><th>Area</th><th>Re-delivery</th><th>Items</th><th class="text-end">Selling total</th><th>Status</th><th>Voucher</th></tr></thead>
             <tbody>
             {% for voucher in vouchers %}
                 <tr>
+                    <td>#{{ voucher.mobile_order_id }}</td>
                     <td>{{ voucher.seller_code }} — {{ voucher.seller_name }}</td>
                     <td>{{ voucher.outlet_name }}</td>
                     <td>{{ voucher.area }}</td>
@@ -34,7 +35,7 @@
                     <td>{% if voucher.order_id %}<a href="{{ url_for('admin_order_detail', order_id=voucher.order_id) }}">#{{ voucher.order_id }}</a>{% else %}—{% endif %}</td>
                 </tr>
             {% else %}
-                <tr><td colspan="8" class="text-center text-muted py-4">No mobile pending vouchers have been submitted.</td></tr>
+                <tr><td colspan="9" class="text-center text-muted py-4">No mobile pending vouchers have been submitted.</td></tr>
             {% endfor %}
             </tbody>
         </table>

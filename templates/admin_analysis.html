@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}Sales Analysis{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Sales Analysis</h2>
+        <p class="text-muted mb-0">Outlet activity, demand, product margin, and expenses.</p>
+    </div>
+    <a class="btn btn-outline-primary" href="{{ url_for('admin_profit') }}">Profit &amp; Loss</a>
+</div>
+
+<section class="dashboard-card mb-4">
+    <nav class="d-flex flex-wrap gap-2" aria-label="Sales analysis reports">
+        {% for key in sections %}
+        <a class="btn {{ 'btn-primary' if section == key else 'btn-outline-primary' }}"
+           href="{{ url_for('admin_analysis', s=key, month=month) }}">
+            {% if key == 'shops' %}Outlets by purchases
+            {% elif key == 'visits' %}Outlet visits
+            {% elif key == 'products' %}All-time demand
+            {% elif key == 'month' %}Monthly demand
+            {% elif key == 'profit' %}Product profit
+            {% else %}Expense categories{% endif %}
+        </a>
+        {% endfor %}
+    </nav>
+    <p class="small text-muted mt-3 mb-0">Ranked results split into top, middle, and bottom thirds. Outlet and quantity rankings include non-cancelled orders; profit includes fulfilled orders only. Checked returns reduce quantity and profit in the return month.</p>
+</section>
+
+{% if section != 'products' %}
+<form method="get" class="dashboard-card row g-3 align-items-end mb-4">
+    <input type="hidden" name="s" value="{{ section }}">
+    <div class="col-sm-6 col-lg-4">
+        <label class="form-label" for="analysisMonth">Month</label>
+        <input class="form-control" id="analysisMonth" type="month" name="month" value="{{ month }}">
+    </div>
+    <div class="col-sm-4 col-lg-2"><button class="btn btn-primary w-100" type="submit">Apply</button></div>
+</form>
+{% endif %}
+
+{% if section == 'shops' %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Outlet purchases by shop type</h3>
+    <p class="small text-muted">Counts non-cancelled orders belonging to outlets visited in {{ month }}. Unlinked orders are matched only when the outlet name is unique.</p>
+    <p class="mb-3">Purchases: <strong>{{ report.shops.total_purchases }}</strong></p>
+    {% for shop_type, group in report.shops.by_type.items() %}
+    <div class="mb-4">
+        <h4 class="h6 fw-bold">{{ shop_type }}</h4>
+        <div class="table-responsive"><table class="table align-middle product-table mb-2">
+            <thead><tr><th>Rank</th><th>Outlet</th><th>Area</th><th class="text-end">Orders</th><th>Band</th></tr></thead>
+            <tbody>
+                {% for outlet in group.ranked %}
+                <tr><td>{{ outlet.rank }}</td><td>{{ outlet.name }}</td><td>{{ outlet.area or '—' }}</td><td class="text-end">{{ outlet.purchases }}</td><td>{{ outlet.band|title }}</td></tr>
+                {% else %}
+                <tr><td colspan="5" class="text-center text-muted py-3">No purchases for visited outlets of this type.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table></div>
+        {% if group.never %}
+        <p class="small text-muted mb-1">Visited but no purchase</p>
+        <ul class="small text-muted mb-0">{% for outlet in group.never %}<li>{{ outlet.name }}{% if outlet.area %} · {{ outlet.area }}{% endif %}</li>{% endfor %}</ul>
+        {% endif %}
+    </div>
+    {% else %}
+    <p class="text-muted mb-0">No outlet visits recorded in this month.</p>
+    {% endfor %}
+</section>
+{% elif section == 'visits' %}
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Outlets by visit frequency</h3>
+    <p class="mb-3">Visits: <strong>{{ report.visits.total }}</strong></p>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Rank</th><th>Outlet</th><th>Area</th><th>Shop type</th><th class="text-end">Visits</th><th class="text-end">Order visits</th><th>Band</th></tr></thead>
+        <tbody>
+            {% for outlet in report.visits.ranked %}
+            <tr><td>{{ outlet.rank }}</td><td>{{ outlet.name }}</td><td>{{ outlet.area or '—' }}</td><td>{{ outlet.shop_type }}</td><td class="text-end">{{ outlet.visits }}</td><td class="text-end">{{ outlet.order_visits }}</td><td>{{ outlet.band|title }}</td></tr>
+            {% else %}
+            <tr><td colspan="7" class="text-center text-muted py-4">No outlet visits recorded in this month.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% elif section in ('products', 'month') %}
+{% set products = report.products_all if section == 'products' else report.products_month %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">{% if section == 'products' %}Products by all-time order quantity{% else %}Products by order quantity · {{ month }}{% endif %}</h3>
+    <p class="small text-muted">Checked returns are subtracted. These are order quantities, including orders not yet fulfilled.</p>
+    <p class="mb-3">Net quantity: <strong>{{ '%g'|format(products.total_quantity) }}</strong></p>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Rank</th><th>Product</th><th>Product ID</th><th class="text-end">Net quantity</th><th>Band</th></tr></thead>
+        <tbody>
+            {% for product in products.ranked %}
+            <tr><td>{{ product.rank }}</td><td>{{ product.name }}</td><td>{{ product.id }}</td><td class="text-end">{{ '%g'|format(product.quantity) }} {{ product.unit }}</td><td>{{ product.band|title }}</td></tr>
+            {% else %}
+            <tr><td colspan="5" class="text-center text-muted py-4">No product sales in this period.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% if products.unsold %}
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Currently sellable products with no sales</h3>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Product</th><th>Product ID</th><th>Unit</th></tr></thead>
+        <tbody>{% for product in products.unsold %}<tr><td>{{ product.name }}</td><td>{{ product.id }}</td><td>{{ product.unit or '—' }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+</section>
+{% endif %}
+{% elif section == 'profit' %}
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Estimated product profit · {{ month }}</h3>
+    <p class="small text-muted">Uses the actual cost snapshot on each order line when available, otherwise the current Actual Base. Invoice discounts are allocated across lines by gross value.</p>
+    {% if report.profit.missing_cost_lines %}<div class="alert alert-warning">Actual Base is unavailable for {{ report.profit.missing_cost_lines }} line(s); those lines are treated as zero cost.</div>{% endif %}
+    <p class="mb-3">Total estimated profit: <strong>{{ '{:,.2f}'.format(report.profit.total) }} Ks</strong></p>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Rank</th><th>Product</th><th>Product ID</th><th class="text-end">Estimated profit</th><th>Band</th></tr></thead>
+        <tbody>
+            {% for product in report.profit.ranked %}
+            <tr><td>{{ product.rank }}</td><td>{{ product.name }}</td><td>{{ product.id }}</td><td class="text-end">{{ '{:,.2f}'.format(product.profit) }} Ks</td><td>{{ product.band|title }}</td></tr>
+            {% else %}
+            <tr><td colspan="5" class="text-center text-muted py-4">No fulfilled sales in this month.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% elif section == 'expenses' %}
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">Operating expenses by category · {{ month }}</h3>
+    <p class="mb-3">Total: <strong>{{ '{:,.2f}'.format(report.expenses.total) }} Ks</strong></p>
+    <div class="table-responsive"><table class="table align-middle product-table mb-0">
+        <thead><tr><th>Rank</th><th>Category</th><th class="text-end">Entries</th><th class="text-end">Amount</th><th>Band</th></tr></thead>
+        <tbody>
+            {% for item in report.expenses.ranked %}
+            <tr><td>{{ item.rank }}</td><td>{{ item.name }}</td><td class="text-end">{{ item.count }}</td><td class="text-end">{{ '{:,.2f}'.format(item.amount) }} Ks</td><td>{{ item.band|title }}</td></tr>
+            {% else %}
+            <tr><td colspan="5" class="text-center text-muted py-4">No expenses in this month.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table></div>
+</section>
+{% endif %}
+{% endblock %}

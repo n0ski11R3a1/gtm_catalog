@@ -75,19 +75,44 @@ def test_mobile_pending_voucher_is_idempotent_and_converts_to_order(
     )
     assert created.status_code == 201
     pending_id = created.get_json()["pending_voucher_id"]
+    mobile_order_id = created.get_json()["mobile_order_id"]
     retried = client.post(
         "/api/mobile/pending-vouchers", headers=auth, json=payload
     )
     assert retried.status_code == 200
     assert retried.get_json()["pending_voucher_id"] == pending_id
+    assert retried.get_json()["mobile_order_id"] == mobile_order_id
     assert retried.get_json()["already_exists"] is True
+
+    second_payload = _voucher_payload(product_pk, outlet_id, snapshot_id)
+    second = client.post(
+        "/api/mobile/pending-vouchers",
+        headers=auth,
+        json=second_payload,
+    )
+    second_id = second.get_json()["pending_voucher_id"]
+    assert second.get_json()["mobile_order_id"] == mobile_order_id
+    assert client.get(
+        "/api/mobile/pending-vouchers?date=2027-01-15", headers=auth
+    ).get_json()["pending_vouchers"][0]["mobile_order_id"] == mobile_order_id
+    assert client.get(
+        "/api/mobile/pending-orders", headers=auth
+    ).get_json()["mobile_orders"][0]["pending_count"] == 2
+    blocked_close = client.post(
+        f"/api/mobile/pending-orders/{mobile_order_id}/close", headers=auth
+    )
+    assert blocked_close.status_code == 409
+    assert client.post(
+        f"/api/mobile/pending-vouchers/{second_id}/cancel", headers=auth
+    ).status_code == 200
 
     listed = client.get("/api/mobile/pending-vouchers", headers=auth).get_json()[
         "pending_vouchers"
     ]
-    assert len(listed) == 1
-    assert listed[0]["items"][0]["unit_price"] == 75
-    assert listed[0]["total"] == 150
+    pending = next(voucher for voucher in listed if voucher["id"] == pending_id)
+    assert len(listed) == 2
+    assert pending["items"][0]["unit_price"] == 75
+    assert pending["total"] == 150
     assert "actual_base" not in str(listed)
     assert "supplier" not in str(listed)
     with client.session_transaction() as session:
@@ -109,13 +134,26 @@ def test_mobile_pending_voucher_is_idempotent_and_converts_to_order(
     assert retried_conversion.get_json()["order_id"] == order_id
     assert retried_conversion.get_json()["already_converted"] is True
 
-    voucher = db.get_mobile_pending_vouchers(rep_id=1)[0]
+    voucher = next(
+        voucher
+        for voucher in db.get_mobile_pending_vouchers(rep_id=1)
+        if voucher["id"] == pending_id
+    )
     assert voucher["status"] == "converted"
     assert voucher["order_id"] == order_id
     order, _items = db.get_order(order_id)
     assert order["total_due"] == 150
     assert order["outlet_name"] == "Pending Voucher Outlet"
     assert db.get_inventory_products()[0]["quantity"] == 0
+    assert client.post(
+        f"/api/mobile/pending-orders/{mobile_order_id}/close", headers=auth
+    ).get_json()["status"] == "closed"
+    new_pending = client.post(
+        "/api/mobile/pending-vouchers",
+        headers=auth,
+        json=_voucher_payload(product_pk, outlet_id, snapshot_id),
+    ).get_json()
+    assert new_pending["mobile_order_id"] != mobile_order_id
 
 
 def test_pending_voucher_is_rep_scoped_and_cancel_blocks_conversion(
@@ -147,6 +185,13 @@ def test_pending_voucher_is_rep_scoped_and_cancel_blocks_conversion(
     )
     assert cancelled.status_code == 200
     assert cancelled.get_json()["status"] == "cancelled"
+    mobile_order_id = created.get_json()["mobile_order_id"]
+    closed = client.post(
+        f"/api/mobile/pending-orders/{mobile_order_id}/close",
+        headers=first_auth,
+    )
+    assert closed.status_code == 200
+    assert closed.get_json()["status"] == "closed"
     assert client.post(
         f"/api/mobile/pending-vouchers/{pending_id}/convert",
         headers=first_auth,

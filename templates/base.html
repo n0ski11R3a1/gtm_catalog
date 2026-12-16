@@ -66,7 +66,7 @@
     </style>
 </head>
 
-<body>
+<body data-printer-user="{{ printer_user_key }}">
 
 {% if admin_ui %}
 <div class="admin-app-shell">
@@ -93,8 +93,12 @@
             <a class="{% if request.endpoint in ('admin_images', 'admin_upload_images') %}active{% endif %}" href="{{ url_for('admin_images') }}"><i class="bi bi-images"></i><span>Media Library</span></a>
             <a class="{% if request.endpoint in ('admin_market_prices', 'admin_market_price_delete') %}active{% endif %}" href="{{ url_for('admin_market_prices') }}"><i class="bi bi-tags"></i><span>Market prices</span></a>
             {% endif %}
+            {% if staff_can('leader_prices.view') %}
+            <a class="{% if request.endpoint == 'admin_leader_prices' %}active{% endif %}" href="{{ url_for('admin_leader_prices') }}"><i class="bi bi-bar-chart-line"></i><span>Leader prices</span></a>
+            {% endif %}
             {% if staff_can('orders.manage') %}
             <a class="{% if request.endpoint in ('admin_orders', 'admin_order_detail', 'admin_order_invoice') %}active{% endif %}" href="{{ url_for('admin_orders') }}"><i class="bi bi-receipt"></i><span>Orders</span></a>
+            <a class="{% if request.endpoint == 'admin_printers' %}active{% endif %}" href="{{ url_for('admin_printers') }}"><i class="bi bi-printer"></i><span>Printers</span></a>
             {% endif %}
             {% if staff_can('deliveries.manage') %}
             <a class="{% if request.endpoint in ('admin_deliveries', 'admin_delivery_assign', 'admin_delivery_handover_verify', 'admin_delivery_gps_review', 'admin_delivery_gps_settings', 'admin_delivery_gps_mismatch_review') %}active{% endif %}" href="{{ url_for('admin_deliveries') }}"><i class="bi bi-truck"></i><span>Deliveries</span></a>
@@ -104,6 +108,9 @@
             {% endif %}
             {% if staff_can('outlets.manage') %}
             <a class="{% if request.endpoint in ('admin_outlets', 'admin_outlet_detail', 'admin_outlet_edit', 'admin_outlet_alias_add', 'admin_outlet_alias_delete', 'admin_outlet_merge', 'admin_outlet_duplicate_dismiss', 'admin_outlet_duplicate_restore', 'admin_outlet_location_reset', 'admin_outlet_location_settings') %}active{% endif %}" href="{{ url_for('admin_outlets') }}"><i class="bi bi-shop"></i><span>Outlets</span></a>
+            {% endif %}
+            {% if staff_can('areas.manage') %}
+            <a class="{% if request.endpoint in ('admin_areas', 'admin_area_delete') %}active{% endif %}" href="{{ url_for('admin_areas') }}"><i class="bi bi-geo-alt"></i><span>Sales areas</span></a>
             {% endif %}
             {% if staff_can('sales_report.view') %}
             <a class="{% if request.endpoint == 'admin_sales_report' %}active{% endif %}" href="{{ url_for('admin_sales_report') }}"><i class="bi bi-graph-up-arrow"></i><span>Sales report</span></a>
@@ -139,6 +146,7 @@
             {% endif %}
             {% if staff_can('team.manage') %}
             <a class="{% if request.endpoint in ('admin_reps', 'admin_rep_add', 'admin_rep_edit') %}active{% endif %}" href="{{ url_for('admin_reps') }}"><i class="bi bi-people"></i><span>Sales Team</span></a>
+            <a class="{% if request.endpoint in ('admin_ways', 'admin_way_delete', 'admin_way_history') %}active{% endif %}" href="{{ url_for('admin_ways') }}"><i class="bi bi-signpost-split"></i><span>Way Plan</span></a>
             {% endif %}
             {% if staff_can('attendance.view') %}
             <a class="{% if request.endpoint == 'admin_attendance' %}active{% endif %}" href="{{ url_for('admin_attendance') }}"><i class="bi bi-clock-history"></i><span>Attendance</span></a>
@@ -166,6 +174,12 @@
             <details class="admin-settings-menu">
                 <summary><i class="bi bi-gear"></i><span>Settings</span></summary>
                 <div class="admin-settings-panel">
+                    {% if staff_can('business.manage') %}
+                    <a class="admin-theme-settings-link {% if request.endpoint == 'admin_business_profile' %}active{% endif %}"
+                       href="{{ url_for('admin_business_profile') }}">
+                        <i class="bi bi-building"></i><span>Business profile</span>
+                    </a>
+                    {% endif %}
                     <label class="ui-language-control" for="uiLanguage">
                         <span>Language</span>
                         <select id="uiLanguage" data-language-selector aria-label="Language">

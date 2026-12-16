@@ -42,7 +42,8 @@ Browser / installed PWA
 - **Offline field sales (`/api/mobile/*`)**: reps can sign in to the
   catalog PWA, download a price snapshot, save encrypted orders and
   standalone outlet visits while offline, and explicitly sync them when
-  connected.
+  connected. `/api/mobile/way-plan` returns only the authenticated rep's
+  current team route, weekday areas, fuel, and Sunday next-week preview.
 - **Outlets (`/admin/outlets`)**: admin-managed outlet profiles, areas,
   shop type, aliases, linked order history, and field visit history.
   Offline capture can match aliases and requires an explicit choice when
@@ -55,9 +56,17 @@ Browser / installed PWA
   without deleting visit GPS history. Outlet settings also retain an optional
   office pin; visits captured within 20 meters of it are not logged or used
   to learn an outlet pin.
+- **Sales areas (`/admin/areas`)**: manage the named area directory.
+  Mobile catalog responses combine these names with areas already used by
+  outlets, so removing a directory entry never erases outlet history.
 - **Sales report (`/admin/sales-report`)**: date- and rep-filtered order
   totals, status counts, per-product quantities, daily activity, field
   visits by rep/type, distinct outlets visited, and order-linked visits.
+- **Sales analysis (`/admin/analysis`)**: finance-gated ranked outlet
+  purchases by shop type, visit frequency, all-time and monthly product
+  demand, product profit, and expense categories. Demand excludes cancelled
+  orders and nets checked returns; profit uses fulfilled orders and saved
+  Actual Base snapshots with an explicit current-cost fallback.
 - **Admin (`/admin/...`)**: permission-gated catalog, inventory, order,
   finance, delivery GPS discrepancy review, staff-account, and
   role/permission management. Owners can set the shared workspace accent
@@ -74,6 +83,25 @@ Browser / installed PWA
   add/remove holidays that block check-in, and add/edit/delete rep attendance
   notes. Late minutes are snapshotted at check-in and are not recalculated
   when office hours later change.
+- **Sales Way Plan (`/admin/ways`)**: team managers configure six weekday
+  route-area cells, fuel amounts, a four-week team rotation, and its Monday
+  cycle anchor. Reps are assigned to a team on the Sales Team form; mobile
+  self-orders are routed only when the outlet area, weekday Way, rotation,
+  and active rep are each unique. Ambiguous or missing matches remain
+  unassigned. Daily assignment snapshots are available at
+  `/admin/way-history`.
+- **Leader prices (`/admin/leader-prices`)**: separately permissioned sales
+  leaders can view Base Price and margins against Retail/Wholesale. Actual
+  Base and B2C fields are not queried for this view; owners can disable
+  access through the page's access control.
+- **Printer setup (`/admin/printers`)**: save per-user, per-device printer
+  names, connection hints, default choices, and A4/A5/thermal paper widths.
+  The browser remains responsible for printer discovery, pairing, and print
+  dialog selection.
+- **Business profile (`/admin/business-profile`)**: manage business name,
+  address, phone numbers, and invoice/settlement payment and thank-you text.
+  The profile is stored in `business_settings` and appears on printed invoices
+  and supplier settlements.
 - **Guided Ask (`/admin/ask`)**: finance-permission-gated, read-only guided
   answers for today's submitted/fulfilled sales, month-to-date estimated
   margin and expenses, outstanding/oldest invoices, and open orders affected
@@ -82,6 +110,12 @@ Browser / installed PWA
   selected-product market price, supplier purchase history, and current-cost
   context. Answers link to their source reports; margin is labeled as an
   estimate based on current cost data and never changes catalog prices.
+- **Profit & Loss (`/admin/profit`)**: finance-permission-gated month, year,
+  month-range, and date-range reports for fulfilled sales, checked returns,
+  Actual/Base cost and margins, expenses, checked purchase extras, invoice
+  payments, supplier settlements, loan interest, current receivables, and
+  representative totals. New order lines snapshot both Actual Base and Base
+  Price; older rows use current costs and are identified as fallbacks.
 - **Updates & Status**: private catalog modal showing the activity feed,
   service-worker version, last offline sync, push subscription toggle,
   and a force-refresh action.
@@ -185,16 +219,21 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `admin_upload.html` | Excel import instructions for the standard Product Catalog and bilingual GTM Stock worksheet, warehouse stock reconciliation notes, audit/export links, and import warnings. |
 | `admin_upload_images.html` | ZIP image upload rules and per-file processing results. |
 | `admin_catalog_audit.html` | Duplicate Product ID checks for SQLite and an uploaded workbook, cleaned preview, and cleaned-workbook download. |
-| `admin_reps.html` | Managed sales-rep list with active status, mobile-account/session state, and edit, session-revoke, and delete actions. |
-| `rep_form.html` | Add/edit sales rep code/name, active toggle, and optional mobile username/password. |
+| `admin_reps.html` | Managed sales-rep list with team, active status, mobile-account/session state, and edit, session-revoke, and delete actions. |
+| `rep_form.html` | Add/edit sales rep code/name/team, active toggle, and optional mobile username/password. |
+| `admin_ways.html` | Edit route areas and fuel by weekday, team list, four-week rotation, and cycle anchor. |
+| `admin_way_history.html` | Filter and review daily Way/team/rep assignment snapshots. |
+| `admin_leader_prices.html` | Permission-gated Base Price and Retail/Wholesale margin view, with an owner-controlled access switch. |
+| `admin_printers.html` | Per-device printer preferences and paper-size setup; actual device connection remains in the browser/OS. |
 | `admin_attendance.html` | Daily rep check-in roster with late status, holiday management, and owner-managed attendance notes. |
 | `admin_attendance_settings.html` | Owner-only office-hour configuration for classifying future mobile check-ins. |
-| `admin_orders.html` | Order list, date filter, summary statistics, per-rep totals, view/delete actions, and mobile price-review flags. |
+| `admin_orders.html` | Order list, date filter, summary statistics, per-rep totals, view/delete actions, mobile price-review flags, and scheduled Way/visit details. |
 | `admin_order_detail.html` | One order's rep/outlet/time/status, line snapshots/totals, mobile price-review metadata, and status update form. |
 | `admin_deliveries.html` | Delivery assignment board, per-line stock-aware assignment, cash-handover verification, and GPS review link/count. |
 | `admin_delivery_gps_review.html` | Configurable delivery GPS mismatch threshold, rep/date filters, sale/outlet-to-delivery distance review, map links, and review markers. |
 | `admin_notifications.html` | Permission-scoped operational alerts, recent order edits, and a per-staff unread-order-change count. |
 | `admin_outlets.html` | Outlet directory, order-derived sales/visit summary, new outlet form, duplicate review/dismiss/restore, and merge controls. |
+| `admin_areas.html` | Manage the named sales-area directory used by mobile forms. |
 | `admin_outlet_detail.html` | Outlet profile editing, alias management, merged-source audit history, learned-pin reset, linked visits, and recent orders. |
 | `admin_outlet_location_settings.html` | Configurable duplicate-proximity radius and optional office reference coordinates. |
 | `admin_sales_report.html` | Date/rep-filtered submitted/fulfilled totals, performance by rep, product activity, and daily order totals. |
@@ -288,14 +327,18 @@ legacy screens. SQLite access is centralized in `db.py`.
 | `price_history` | Append-only retail/wholesale price changes keyed by business Product ID and generation, with old/new values, timestamp, and source (`manual` or import source). |
 | `activity_log` | Unified public notification/activity rows: product added/replaced, price changed, out of stock, back in stock. Has Product ID, generation, name, details, source, and timestamp. Current-feed queries join to the current product generation. |
 | `id_counter` | One-row, monotonically increasing `next_number` for auto-generated GTM IDs. |
-| `sales_reps` | Admin-managed rep `code`, `name`, and active flag. Mobile login adds nullable `mobile_username`, Werkzeug `mobile_password_hash`, and SHA-256 `mobile_token_hash`; API reads do not return password/token hashes. Active reps with mobile credentials can be assigned delivery work. |
-| `orders` | Order header: rep label, outlet name and optional `outlet_id`, status, retail/wholesale totals, timestamp, optional payment `due_date`, browser `idempotency_key`, mobile `rep_id`, `client_order_id`, `catalog_snapshot_id`, `price_mismatch`, offline `overstock` review flag, `sync_received_at`, and optional `delivery_rep_id`. |
+| `sales_reps` | Admin-managed rep `code`, `name`, team, and active flag. Mobile login adds nullable `mobile_username`, Werkzeug `mobile_password_hash`, and SHA-256 `mobile_token_hash`; API reads do not return password/token hashes. Active reps with mobile credentials can be assigned delivery work. |
+| `orders` | Order header: rep label, outlet name and optional `outlet_id`, status, retail/wholesale totals, timestamp, optional payment `due_date`, browser `idempotency_key`, mobile `rep_id`, `client_order_id`, `catalog_snapshot_id`, `price_mismatch`, offline `overstock` review flag, `sync_received_at`, optional `delivery_rep_id`, and optional Way team/Way/visit-date snapshots for routed self-orders. |
+| `way_areas`, `way_rotation`, `way_settings` | Editable Way/day areas and fuel; team-to-Way assignments for four rotating weeks; and configured teams plus the Monday cycle anchor. |
+| `way_assignment_snapshot` | Daily snapshot of assigned Way, cycle week, and active rep labels per team for Way history. |
+| `printer_profiles` | User/device-scoped printer metadata and print-paper preferences; no hardware credentials are stored. |
 | `order_items` | Order line snapshots: order ID, product identity/name, unit retail/wholesale, Actual Base at order time, quantity, line totals, and the internal `product_pk`/generation snapshot used to post delivery stock safely. Legacy lines are linked only when a generation-1 product identity is unambiguous; historical cost is backfilled only from recorded price history. |
 | `order_risk_marks` / `price_review_marks` | Finance review acknowledgements for order-line cost risk and product cost changes. Acknowledgements retain the Actual Base value they reviewed, so a later cost increase reopens the item. |
 | `order_payments` | Appendable customer payment records attached to an order, including amount, paid date, method, reference, note and staff actor; the cashbook derives customer-payment lines from these records. |
 | `order_payment_promises` | Collection promises attached to fulfilled invoices, with promised date/amount, note, and staff actor. |
 | `order_collection_reminders` | Manually logged collection contacts with date, channel, note, and staff actor; records activity but does not send SMS/email. |
 | `outlets` | Structured customer identity with name, area, note, shop type, optional credit limit/GPS fields, and timestamps. Historical free-text orders are linked on the first schema migration when identity is unambiguous. |
+| `areas` | Admin-managed mobile area names; mobile area lists also include distinct areas currently used by outlets. |
 | `outlet_aliases` | Alternate outlet spellings used for offline and online order matching. Collisions across outlets are allowed but never guessed automatically. |
 | `outlet_merge_log` | Source outlet profile snapshots and actor/time records for reviewed merges into a surviving outlet. |
 | `outlet_duplicate_decisions` | Reversible "mark as separate" decisions for outlet pairs, with staff actor/time. |
@@ -833,7 +876,13 @@ their documented bearer-token authentication.
 | POST | `/api/push/subscribe`, `/api/push/unsubscribe` | `catalog.view` | Manage browser push subscriptions. |
 | POST | `/order/submit` | `orders.manage` | Validates rep/outlet/cart then creates or returns idempotent order. |
 | POST | `/api/mobile/login` | Public credentials | Rep username/password → bearer token and rep identity; a new login replaces the rep's previous token. |
-| GET | `/api/mobile/catalog` | Mobile bearer | Creates/reuses and returns public-safe catalog and outlet/alias data plus immutable SHA-256 product snapshot ID. |
+| GET | `/api/mobile/catalog` | Mobile bearer | Creates/reuses and returns public-safe catalog and outlets/aliases with immutable product snapshot ID, plus the area directory and its separate `area_snapshot_id`. |
+| GET/POST | `/admin/areas` | `areas.manage` | View and add names in the mobile area directory. |
+| POST | `/admin/areas/<int:area_id>/delete` | `areas.manage` | Remove a managed area name without changing outlet records. |
+| GET | `/api/mobile/way-plan` | Mobile bearer | Returns the authenticated rep's current Way/day areas/fuel, or a Sunday preview of next Monday. |
+| GET | `/admin/leader-prices` | `leader_prices.view` | Show Base Price and Base-based selling margins without Actual Base or B2C values. |
+| POST | `/admin/leader-prices/toggle` | `leader_prices.toggle` | Enable or disable leader-price access. |
+| GET/POST | `/admin/printers` | `orders.manage` | Manage per-user/per-device printer profiles and paper sizes. |
 | POST | `/api/mobile/sync` | Mobile bearer | Accepts 1–50 orders; each order gets an independent result. Prices use the referenced saved snapshot; selected outlet IDs are verified and ambiguous free-text matches are not guessed. |
 | GET | `/api/mobile/orders` | Mobile bearer | Returns up to 100 recent orders owned by the authenticated rep, including order-time line and price snapshots but no internal cost data. |
 | POST | `/api/mobile/visits/sync` | Mobile bearer | Sync standalone outlet visits in retry-safe batches, with optional validated GPS. |
@@ -866,6 +915,9 @@ their documented bearer-token authentication.
 | GET/POST | `/admin/reps/<int:rep_id>/edit` | Admin | Edit rep and active flag. |
 | POST | `/admin/reps/<int:rep_id>/revoke-mobile-session` | Admin | Revoke the rep's active mobile bearer session. |
 | POST | `/admin/reps/<int:rep_id>/delete` | Admin | Delete rep. |
+| GET/POST | `/admin/ways` | `team.manage` | Manage route areas/fuel, team rotation, and cycle anchor. |
+| POST | `/admin/ways/add`, `/admin/ways/<way>/delete` | `team.manage` | Add or remove a route Way. |
+| GET | `/admin/way-history` | `team.manage` | Review daily snapshots of team, Way, and active reps. |
 | GET | `/admin/orders` | Admin | Order list and optional `?date=YYYY-MM-DD` filter. |
 | GET | `/admin/deliveries` | Admin | Assign open orders to mobile-enabled reps and review same-day cash handovers. |
 | POST | `/admin/deliveries/<int:order_id>/assign` | Admin | Assign or reassign a new order to an active rep with mobile credentials and a stock source location. |

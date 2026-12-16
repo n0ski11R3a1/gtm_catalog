@@ -4,6 +4,7 @@ import dataclasses
 import enum
 from io import BytesIO
 import hashlib
+import hmac
 import json
 import math
 import re
@@ -277,6 +278,16 @@ _ENDPOINT_PERMISSIONS = {
     "admin_rep_add": "team.manage",
     "admin_rep_edit": "team.manage",
     "admin_rep_delete": "team.manage",
+    "admin_ways": "team.manage",
+    "admin_way_add": "team.manage",
+    "admin_way_delete": "team.manage",
+    "admin_way_history": "team.manage",
+    "admin_areas": "areas.manage",
+    "admin_area_delete": "areas.manage",
+    "admin_leader_prices": "leader_prices.view",
+    "admin_leader_prices_toggle": "leader_prices.toggle",
+    "admin_printers": "orders.manage",
+    "admin_business_profile": "business.manage",
     "admin_orders": "orders.manage",
     "admin_deliveries": "deliveries.manage",
     "admin_delivery_assign": "deliveries.manage",
@@ -302,6 +313,8 @@ _ENDPOINT_PERMISSIONS = {
     "admin_outlet_location_settings": "outlets.manage",
     "admin_sales_report": "sales_report.view",
     "admin_finance": "finance.manage",
+    "admin_profit": "finance.manage",
+    "admin_analysis": "finance.manage",
     "admin_at_risk": "finance.manage",
     "admin_at_risk_mark": "finance.manage",
     "admin_at_risk_unmark": "finance.manage",
@@ -589,6 +602,7 @@ def inject_staff_user():
         )
     return {
         "current_staff": user,
+        "printer_user_key": current_printer_user_key(),
         "staff_can": has_staff_permission,
         "notification_unread_count": notification_unread_count,
         "staff_landing_url": (
@@ -721,6 +735,493 @@ def get_mobile_rep():
         return None
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     return db.get_mobile_rep_by_token_hash(token_hash)
+
+
+def current_printer_user_key():
+    user = current_staff_user()
+    if user is None:
+        return ""
+    if user.get("id") is not None:
+        return f"staff:{user['id']}"
+    return f"legacy:{user.get('username') or ADMIN_USERNAME}"
+
+
+def requested_printer_device_key():
+    device_key = (
+        request.args.get("d")
+        or request.form.get("device_key")
+        or request.cookies.get("gtm_device")
+        or ""
+    ).strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", device_key):
+        return "this-device"
+    return device_key
+
+
+def _messenger_signature_valid(secret, payload, header):
+    if not secret or not header or not header.startswith("sha256="):
+        return False
+    expected = hmac.new(
+        secret.encode("utf-8"), payload, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, header[7:])
+
+
+def _send_messenger_text(chat_user_id, text):
+    config_values = db.get_messenger_config()
+    token = config_values["page_token"]
+    if not token or not chat_user_id:
+        return False
+    import urllib.error
+    import urllib.request
+
+    body = json.dumps({
+        "recipient": {"id": chat_user_id},
+        "message": {"text": str(text or "")[:2000]},
+        "messaging_type": "RESPONSE",
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        "https://graph.facebook.com/v26.0/me/messages",
+        data=body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as response:
+            return 200 <= response.status < 300
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
+        app.logger.warning("Messenger message send failed.")
+        return False
+
+
+def _messenger_cart_lines(chat_user_id, link):
+    state = db.get_messenger_chat_session(chat_user_id)
+    if state is None:
+        return None, []
+    cart_lines = []
+    for item in state["cart"]:
+        try:
+            product_pk = int(item["product_pk"])
+            quantity = int(item["quantity"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        product = db.get_messenger_products(
+            str(item.get("product_id", product_pk)), link["outlet_id"], limit=8
+        )
+        exact = next(
+            (
+                row for row in product
+                if row["product_id"].casefold()
+                == str(item.get("product_id", "")).casefold()
+            ),
+            None,
+        )
+        if exact and quantity > 0:
+            cart_lines.append({
+                "product_pk": product_pk,
+                "product_id": exact["product_id"],
+                "product_name": exact["product_name"],
+                "unit": exact["unit"],
+                "quantity": quantity,
+                "tier": exact["tier"],
+                "unit_price": float(exact["price"]),
+            })
+    return state, cart_lines
+
+
+def _messenger_help_text():
+    return (
+        "GTM shop assistant\n"
+        "Commands:\n"
+        "search <name or SKU> — find products\n"
+        "add <SKU> <quantity> — add to cart\n"
+        "cart — review current prices\n"
+        "remove <SKU> — remove an item\n"
+        "clear — empty the cart\n"
+        "stop / start — manage price and availability notices\n"
+        "confirm — submit the order"
+    )
+
+
+def _notify_messenger_catalog_change(event, product_name, retail=0, wholesale=0):
+    headers = {
+        "price": "Product price updated:",
+        "new": "New product available:",
+        "closed": "Product sales paused:",
+        "reopened": "Product available again:",
+    }
+    if event not in headers:
+        return 0
+    sent = 0
+    for link in db.get_messenger_links():
+        if not link["subscribed"]:
+            continue
+        message = f"{headers[event]}\n{product_name}"
+        if event == "price":
+            tier = db.shop_price_tier(link["shop_type"]) or "retail"
+            price = wholesale if tier == "wholesale" else retail
+            if price and price > 0:
+                message += f"\n{tier.title()}: {price:g} Ks"
+        if _send_messenger_text(link["chat_user_id"], message):
+            sent += 1
+    return sent
+
+
+def _handle_messenger_text(chat_user_id, text):
+    text = str(text or "").strip()
+    if not text:
+        return
+    link = db.get_messenger_link(chat_user_id)
+    if link is None:
+        if not re.fullmatch(r"\d{6}", text):
+            _send_messenger_text(
+                chat_user_id,
+                "This chat is not linked to a shop. Ask the office for a link code and send the 6-digit code here.",
+            )
+            return
+        status, outlet = db.link_messenger_outlet(text, chat_user_id)
+        messages = {
+            "invalid": "That link code is invalid or expired. Ask the office for a new code.",
+            "already": "This Messenger account is already linked to a shop.",
+            "taken": "That shop is already linked to another Messenger account.",
+        }
+        _send_messenger_text(
+            chat_user_id,
+            f"Linked to {outlet['outlet_name']}. Send “help” to see order commands."
+            if status == "linked"
+            else messages[status],
+        )
+        return
+
+    folded = text.casefold()
+    state, cart = _messenger_cart_lines(chat_user_id, link)
+    idempotency_key = state["idempotency_key"] if state else ""
+    if folded in {"help", "menu"}:
+        _send_messenger_text(chat_user_id, _messenger_help_text())
+        return
+    if folded == "stop":
+        db.set_messenger_subscription(chat_user_id, False)
+        _send_messenger_text(chat_user_id, "Product update notifications are turned off. Send “start” to turn them back on.")
+        return
+    if folded == "start":
+        if not link["subscribed"]:
+            db.set_messenger_subscription(chat_user_id, True)
+            _send_messenger_text(chat_user_id, "Product update notifications are turned on.")
+        else:
+            _send_messenger_text(chat_user_id, _messenger_help_text())
+        return
+    if folded == "clear":
+        db.save_messenger_chat_session(chat_user_id, link["outlet_id"], [])
+        _send_messenger_text(chat_user_id, "Cart cleared.")
+        return
+    if folded == "cart":
+        if not cart:
+            _send_messenger_text(chat_user_id, "Your cart is empty. Search for a product first.")
+            return
+        total = sum(line["quantity"] * line["unit_price"] for line in cart)
+        summary = "\n".join(
+            f"{line['product_id']} — {line['product_name']} × {line['quantity']} "
+            f"@ {line['unit_price']:g} Ks"
+            for line in cart
+        )
+        _send_messenger_text(
+            chat_user_id,
+            f"{summary}\nTotal: {total:g} Ks\nSend “confirm” to submit.",
+        )
+        return
+    if folded.startswith("search "):
+        search = text[7:].strip()
+        products = db.get_messenger_products(search, link["outlet_id"], limit=8)
+        if not products:
+            _send_messenger_text(chat_user_id, "No matching sellable products. Try a SKU or another name.")
+            return
+        results = "\n".join(
+            f"{product['product_id']} — {product['product_name']} "
+            f"({product['unit'] or 'unit'}), {product['price']:g} Ks "
+            f"{product['tier']}"
+            for product in products
+        )
+        _send_messenger_text(
+            chat_user_id,
+            f"Products:\n{results}\nAdd one with: add <SKU> <quantity>",
+        )
+        return
+    if folded.startswith("add "):
+        try:
+            sku, raw_quantity = text[4:].rsplit(None, 1)
+            quantity = int(raw_quantity)
+        except (ValueError, TypeError):
+            _send_messenger_text(chat_user_id, "Use: add <SKU> <quantity>")
+            return
+        if not 1 <= quantity <= 999:
+            _send_messenger_text(chat_user_id, "Quantity must be between 1 and 999.")
+            return
+        products = db.get_messenger_products(sku, link["outlet_id"], limit=8)
+        product = next(
+            (
+                row for row in products
+                if row["product_id"].casefold() == sku.casefold()
+            ),
+            None,
+        )
+        if product is None:
+            _send_messenger_text(chat_user_id, "No exact sellable SKU match. Search first.")
+            return
+        current = next(
+            (
+                item for item in cart
+                if item["product_id"].casefold() == product["product_id"].casefold()
+            ),
+            None,
+        )
+        if current:
+            current["quantity"] += quantity
+            if current["quantity"] > 999:
+                _send_messenger_text(chat_user_id, "A product quantity cannot exceed 999.")
+                return
+        else:
+            if len(cart) >= 20:
+                _send_messenger_text(chat_user_id, "A cart can contain at most 20 product lines.")
+                return
+            cart.append({
+                "product_pk": product["id"],
+                "product_id": product["product_id"],
+                "quantity": quantity,
+            })
+        db.save_messenger_chat_session(
+            chat_user_id, link["outlet_id"], cart, idempotency_key
+        )
+        _send_messenger_text(
+            chat_user_id,
+            f"Added {product['product_id']} × {quantity}. Send “cart” to review.",
+        )
+        return
+    if folded.startswith("remove "):
+        sku = text[7:].strip().casefold()
+        updated = [
+            item for item in cart
+            if str(item.get("product_id", "")).casefold() != sku
+        ]
+        if len(updated) == len(cart):
+            _send_messenger_text(chat_user_id, "That SKU is not in your cart.")
+            return
+        db.save_messenger_chat_session(
+            chat_user_id, link["outlet_id"], updated
+        )
+        _send_messenger_text(chat_user_id, "Product removed from your cart.")
+        return
+    if folded == "confirm":
+        if not cart:
+            _send_messenger_text(chat_user_id, "Your cart is empty.")
+            return
+        if not idempotency_key:
+            idempotency_key = f"messenger:{chat_user_id}:{uuid.uuid4()}"
+            db.save_messenger_chat_session(
+                chat_user_id, link["outlet_id"], state["cart"], idempotency_key
+            )
+        try:
+            order_id, total_retail, total_wholesale = db.create_order(
+                f"Messenger: {link['outlet_name']}",
+                [
+                    {
+                        "product_pk": line["product_pk"],
+                        "quantity": line["quantity"],
+                    }
+                    for line in cart
+                ],
+                link["outlet_name"],
+                idempotency_key=idempotency_key,
+                source="messenger",
+                messenger_outlet_id=link["outlet_id"],
+            )
+        except ValueError as exc:
+            _send_messenger_text(chat_user_id, f"Could not submit order: {exc}")
+            return
+        tier = db.shop_price_tier(link["shop_type"]) or "retail"
+        total = total_wholesale if tier == "wholesale" else total_retail
+        db.save_messenger_chat_session(chat_user_id, link["outlet_id"], [])
+        _send_messenger_text(
+            chat_user_id,
+            f"Order submitted: #{order_id}\nTotal: {total:g} Ks\nThe office will confirm delivery.",
+        )
+        return
+    _send_messenger_text(chat_user_id, _messenger_help_text())
+
+
+def _require_messenger_admin():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    user = current_staff_user()
+    if user:
+        if not user.get("is_legacy_admin") and user.get("role_name") != "owner":
+            abort(403)
+    elif not session.get("admin"):
+        abort(403)
+    return None
+
+
+@app.route("/webhook/messenger", methods=["GET", "POST"])
+def webhook_messenger():
+    config_values = db.get_messenger_config()
+    if request.method == "GET":
+        mode = request.args.get("hub.mode", "")
+        token = request.args.get("hub.verify_token", "")
+        challenge = request.args.get("hub.challenge", "")
+        expected = config_values["verify_token"]
+        if (
+            mode == "subscribe"
+            and expected
+            and token
+            and hmac.compare_digest(token, expected)
+        ):
+            return challenge, 200, {"Content-Type": "text/plain"}
+        return "forbidden", 403, {"Content-Type": "text/plain"}
+
+    raw_payload = request.get_data()
+    if not _messenger_signature_valid(
+        config_values["app_secret"],
+        raw_payload,
+        request.headers.get("X-Hub-Signature-256", ""),
+    ):
+        return jsonify({"ok": False}), 403
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"ok": True})
+    entries = payload.get("entry", [])
+    if not isinstance(entries, list):
+        return jsonify({"ok": True})
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        messages = entry.get("messaging", [])
+        if not isinstance(messages, list):
+            continue
+        for event in messages:
+            if not isinstance(event, dict):
+                continue
+            sender = event.get("sender") or {}
+            if not isinstance(sender, dict):
+                continue
+            chat_user_id = str(sender.get("id") or "")
+            if not chat_user_id:
+                continue
+            message = event.get("message") or {}
+            if not isinstance(message, dict):
+                message = {}
+            quick_reply = message.get("quick_reply") or {}
+            if not isinstance(quick_reply, dict):
+                quick_reply = {}
+            postback = event.get("postback") or {}
+            if not isinstance(postback, dict):
+                postback = {}
+            text = (
+                message.get("text")
+                or quick_reply.get("payload")
+                or postback.get("payload")
+                or ""
+            )
+            message_id = message.get("mid")
+            event_id = (
+                message_id
+                if isinstance(message_id, str) and message_id
+                else f"pb:{chat_user_id}:{event.get('timestamp', '')}:{text}"
+            )
+            if len(event_id) > 255:
+                event_id = "sha256:" + hashlib.sha256(
+                    event_id.encode("utf-8")
+                ).hexdigest()
+            try:
+                if not db.claim_messenger_event(event_id):
+                    continue
+                _handle_messenger_text(chat_user_id, text)
+            except Exception:
+                app.logger.exception("Messenger webhook event processing failed.")
+    return jsonify({"ok": True})
+
+
+@app.route("/admin/integrations/messenger", methods=["GET", "POST"])
+def admin_messenger_settings():
+    redirect_response = _require_messenger_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if request.method == "POST":
+        action = request.form.get("action", "save")
+        actor = session.get("admin_username", "owner")
+        if action == "test":
+            links = db.get_messenger_links()
+            if not links:
+                flash("Link an outlet before sending a test message.", "warning")
+            elif _send_messenger_text(
+                links[0]["chat_user_id"], "GTM Messenger connection test."
+            ):
+                flash(f"Test message sent to {links[0]['outlet_name']}.", "success")
+            else:
+                flash("Test message failed. Check the Page access token and Page setup.", "danger")
+            return redirect(url_for("admin_messenger_settings"))
+        if action == "issue":
+            try:
+                result = db.issue_messenger_link_code(
+                    request.form.get("outlet_id", ""),
+                    actor=actor,
+                )
+            except ValueError as exc:
+                flash(str(exc), "danger")
+            else:
+                flash(
+                    f"Link code for {result['outlet_name']}: {result['code']} "
+                    f"(expires {result['expires_at']} UTC).",
+                    "success",
+                )
+            return redirect(url_for("admin_messenger_settings"))
+        if action != "save":
+            abort(400)
+        try:
+            db.save_messenger_config(
+                {
+                    "page_id": request.form.get("page_id", ""),
+                    "page_token": request.form.get("page_token", ""),
+                    "app_secret": request.form.get("app_secret", ""),
+                    "verify_token": request.form.get("verify_token", ""),
+                },
+                actor=actor,
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash("Messenger settings saved. Blank secret fields keep their saved values.", "success")
+        return redirect(url_for("admin_messenger_settings"))
+
+    config_values = db.get_messenger_config()
+    masked = {
+        key: (f"••••{value[-4:]}" if value else "Not configured")
+        for key, value in config_values.items()
+    }
+    return render_template(
+        "admin_messenger_settings.html",
+        config_status=masked,
+        outlets=db.get_all_outlets(),
+        links=db.get_messenger_links(),
+        webhook_url=request.url_root.rstrip("/") + url_for("webhook_messenger"),
+    )
+
+
+@app.route(
+    "/admin/integrations/messenger/outlets/<int:outlet_id>/unlink",
+    methods=["POST"],
+)
+def admin_messenger_unlink(outlet_id):
+    redirect_response = _require_messenger_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if db.unlink_messenger_outlet(outlet_id):
+        flash("Messenger shop link removed.", "success")
+    else:
+        flash("This outlet does not have a Messenger link.", "warning")
+    return redirect(url_for("admin_messenger_settings"))
 
 
 def _shop_webauthn_server():
@@ -1552,7 +2053,21 @@ def api_mobile_catalog():
     rep = get_mobile_rep()
     if rep is None:
         return jsonify({"error": "Authentication required."}), 401
-    return jsonify(db.create_mobile_catalog_snapshot())
+    catalog = db.create_mobile_catalog_snapshot()
+    areas = db.get_mobile_area_list()
+    catalog["areas"] = areas
+    catalog["area_snapshot_id"] = hashlib.sha256(
+        json.dumps(areas, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return jsonify(catalog)
+
+
+@app.route("/api/mobile/way-plan")
+def api_mobile_way_plan():
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    return jsonify({"way_plan": db.get_way_plan_for_rep(rep["id"])})
 
 
 @app.route("/api/mobile/announcements")
@@ -1989,9 +2504,18 @@ def api_mobile_pending_vouchers():
         limit = request.args.get("limit", 100, type=int)
         if limit is None or limit < 1:
             return jsonify({"error": "Limit must be a positive integer."}), 400
+        redeliver_date = request.args.get("date", "").strip()
+        if redeliver_date:
+            try:
+                if date.fromisoformat(redeliver_date).isoformat() != redeliver_date:
+                    raise ValueError
+            except ValueError:
+                return jsonify({"error": "Date must use YYYY-MM-DD format."}), 400
         return jsonify({
             "pending_vouchers": db.get_mobile_pending_vouchers(
-                rep_id=rep["id"], limit=limit
+                rep_id=rep["id"],
+                redeliver_date=redeliver_date or None,
+                limit=limit,
             )
         })
 
@@ -2023,6 +2547,44 @@ def api_mobile_pending_vouchers():
     return jsonify({"ok": True, **result}), (
         200 if result["already_exists"] else 201
     )
+
+
+@app.route("/api/mobile/pending-orders")
+def api_mobile_pending_orders():
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    limit = request.args.get("limit", 100, type=int)
+    if limit is None or limit < 1:
+        return jsonify({"error": "Limit must be a positive integer."}), 400
+    return jsonify({
+        "mobile_orders": db.get_mobile_pending_orders(
+            rep_id=rep["id"], limit=limit
+        )
+    })
+
+
+@app.route(
+    "/api/mobile/pending-orders/<int:mobile_order_id>/close",
+    methods=["POST"],
+)
+def api_mobile_pending_order_close(mobile_order_id):
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    try:
+        order = db.close_mobile_pending_order(mobile_order_id, rep["id"])
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 409
+    return jsonify({
+        "ok": True,
+        "mobile_order_id": order["id"],
+        "status": order["status"],
+    })
 
 
 @app.route(
@@ -2503,6 +3065,10 @@ STAFF_PERMISSION_OPTIONS = (
     ("team.manage", "Sales representative management"),
     ("user_management.manage", "Staff accounts"),
     ("role_management.manage", "Roles and permissions"),
+    ("leader_prices.view", "Leader prices and margins (Base Price only)"),
+    ("leader_prices.toggle", "Enable or disable leader-price access"),
+    ("areas.manage", "Manage sales-area directory"),
+    ("business.manage", "Business profile and print letterhead"),
 )
 
 
@@ -2979,6 +3545,12 @@ def admin_product_add():
                 before_id = db.get_latest_activity_id()
                 product_pk = db.reuse_product_id(reuse_id, data)
                 notify_activity_since(before_id)
+                _notify_messenger_catalog_change(
+                    "new",
+                    data["product_name"],
+                    data.get("retail", 0),
+                    data.get("wholesale", 0),
+                )
 
                 # Handle image upload for reused product
                 uploaded_image = request.files.get("product_image")
@@ -3036,6 +3608,12 @@ def admin_product_add():
             before_id = db.get_latest_activity_id()
             db.add_product(data)
             notify_activity_since(before_id)
+            _notify_messenger_catalog_change(
+                "new",
+                data["product_name"],
+                data.get("retail", 0),
+                data.get("wholesale", 0),
+            )
 
             flash(f"Added \"{data['product_name']}\" as {next_id}.", "success")
 
@@ -3136,6 +3714,17 @@ def admin_product_edit(product_id):
         before_id = db.get_latest_activity_id()
         db.update_product(product_id, data)
         notify_activity_since(before_id)
+        if (
+            float(data.get("retail") or 0) != float(product.get("Retail") or 0)
+            or float(data.get("wholesale") or 0)
+            != float(product.get("Wholesale") or 0)
+        ):
+            _notify_messenger_catalog_change(
+                "price",
+                data["product_name"],
+                data.get("retail", 0),
+                data.get("wholesale", 0),
+            )
 
         flash(f"Updated \"{data['product_name']}\".", "success")
 
@@ -3245,8 +3834,15 @@ def admin_product_sellable(product_id):
     wanted_state = request.form.get("want")
     if wanted_state not in ("0", "1"):
         abort(400)
+    product = db.get_product(product_id)
+    if not product:
+        abort(404)
     if not db.set_product_sellable(product_id, wanted_state == "1"):
         abort(404)
+    _notify_messenger_catalog_change(
+        "reopened" if wanted_state == "1" else "closed",
+        product["Product Name"],
+    )
 
     flash(
         "Sales enabled for this product."
@@ -3314,6 +3910,101 @@ def admin_reps():
     return render_template("admin_reps.html", reps=reps)
 
 
+@app.route("/admin/ways", methods=["GET", "POST"])
+def admin_ways():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+
+    if request.method == "POST":
+        areas = {}
+        fuels = {}
+        rotations = {}
+        for key, value in request.form.items():
+            for kind, target in (
+                ("area", areas),
+                ("fuel", fuels),
+                ("rotation", rotations),
+            ):
+                prefix = f"{kind}:"
+                if key.startswith(prefix):
+                    try:
+                        first, second = key[len(prefix):].rsplit(":", 1)
+                    except ValueError:
+                        flash("Invalid Way Plan field.", "danger")
+                        return redirect(url_for("admin_ways"))
+                    target[(first, second)] = value
+                    break
+        teams = [
+            team.strip()
+            for team in request.form.get("teams", "").split(",")
+            if team.strip()
+        ]
+        try:
+            db.save_way_plan(
+                areas,
+                fuels,
+                rotations,
+                teams,
+                request.form.get("cycle_anchor", ""),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash("Way Plan saved.", "success")
+            return redirect(url_for("admin_ways"))
+
+    return render_template("admin_ways.html", plan=db.get_way_plan_admin())
+
+
+@app.route("/admin/ways/add", methods=["POST"])
+def admin_way_add():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.add_way(request.form.get("way", ""))
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Way added.", "success")
+    return redirect(url_for("admin_ways"))
+
+
+@app.route("/admin/ways/<path:way>/delete", methods=["POST"])
+def admin_way_delete(way):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    try:
+        db.delete_way(way)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash(f"{way} deleted from the Way Plan.", "success")
+    return redirect(url_for("admin_ways"))
+
+
+@app.route("/admin/way-history")
+def admin_way_history():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    date_from = request.args.get("from", "").strip() or None
+    date_to = request.args.get("to", "").strip() or None
+    try:
+        rows = db.get_way_assignment_history(date_from, date_to)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        rows = []
+    return render_template(
+        "admin_way_history.html",
+        rows=rows,
+        date_from=date_from,
+        date_to=date_to,
+    )
+
+
 @app.route("/admin/reps/add", methods=["GET", "POST"])
 def admin_rep_add():
 
@@ -3327,6 +4018,7 @@ def admin_rep_add():
         name = request.form.get("name", "").strip()
         username = request.form.get("mobile_username", "").strip().lower() or None
         password = request.form.get("mobile_password", "")
+        team = request.form.get("team", "").strip()
 
         if not code or not name:
             flash("Both Code and Name are required.", "danger")
@@ -3348,6 +4040,7 @@ def admin_rep_add():
                 name,
                 username=username,
                 password_hash=generate_password_hash(password) if password else None,
+                team=team,
             )
         except sqlite3.IntegrityError:
             flash("That mobile username is already assigned to another rep.", "danger")
@@ -3380,6 +4073,7 @@ def admin_rep_edit(rep_id):
         active = request.form.get("active") == "on"
         username = request.form.get("mobile_username", "").strip().lower() or None
         password = request.form.get("mobile_password", "")
+        team = request.form.get("team", "").strip()
 
         if not code or not name:
             flash("Both Code and Name are required.", "danger")
@@ -3406,6 +4100,7 @@ def admin_rep_edit(rep_id):
                 active,
                 username=username,
                 password_hash=generate_password_hash(password) if password else None,
+                team=team,
             )
         except sqlite3.IntegrityError:
             flash("That mobile username is already assigned to another rep.", "danger")
@@ -3447,6 +4142,54 @@ def admin_rep_revoke_mobile_session(rep_id):
     else:
         flash("No active mobile session was found for that rep.", "info")
     return redirect(url_for("admin_reps"))
+
+
+@app.route("/admin/printers", methods=["GET", "POST"])
+def admin_printers():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    user_key = current_printer_user_key()
+    device_key = requested_printer_device_key()
+    if request.method == "POST":
+        action = request.form.get("action", "add")
+        try:
+            if action == "add":
+                db.add_printer_profile(
+                    user_key,
+                    device_key,
+                    request.form.get("name", ""),
+                    request.form.get("connection", ""),
+                    request.form.get("paper", ""),
+                    request.form.get("width_mm"),
+                    request.form.get("is_default") == "on",
+                )
+                flash("Printer saved for this device.", "success")
+            elif action == "default":
+                db.set_printer_default(user_key, request.form.get("profile_id"))
+                flash("Default printer updated for its device.", "success")
+            elif action == "delete":
+                db.delete_printer_profile(user_key, request.form.get("profile_id"))
+                flash("Printer removed.", "success")
+            else:
+                raise ValueError("Choose a valid printer action.")
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        return redirect(url_for("admin_printers", d=device_key))
+    profiles = db.get_printer_profiles(user_key)
+    current_default = next(
+        (
+            profile for profile in profiles
+            if profile["device_key"] == device_key and profile["is_default"]
+        ),
+        None,
+    )
+    return render_template(
+        "admin_printers.html",
+        profiles=profiles,
+        device_key=device_key,
+        current_default=current_default,
+    )
 
 
 @app.route("/admin/orders")
@@ -3728,6 +4471,38 @@ def admin_return_check(return_id):
     else:
         flash(f"Return RET-{return_id} checked.", "success")
     return redirect(url_for("admin_returns"))
+
+
+@app.route("/admin/areas", methods=["GET", "POST"])
+def admin_areas():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if request.method == "POST":
+        name = request.form.get("name", "")
+        try:
+            added = db.add_area(name)
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash(
+                "Area added." if added else "That area is already listed.",
+                "success" if added else "info",
+            )
+        return redirect(url_for("admin_areas"))
+    return render_template("admin_areas.html", areas=db.get_area_directory())
+
+
+@app.route("/admin/areas/<int:area_id>/delete", methods=["POST"])
+def admin_area_delete(area_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if db.delete_area(area_id):
+        flash("Area removed from the area list.", "success")
+    else:
+        flash("Area not found.", "danger")
+    return redirect(url_for("admin_areas"))
 
 
 @app.route("/admin/outlets", methods=["GET", "POST"])
@@ -4747,6 +5522,126 @@ def admin_finance():
     )
 
 
+def _profit_period(args):
+    today = datetime.now().date()
+    current_month = today.strftime("%Y-%m")
+    mode = (args.get("mode") or "m").strip()
+    if mode not in {"m", "mr", "y", "r"}:
+        mode = "m"
+
+    def month_start(raw):
+        value = (raw or current_month).strip()
+        try:
+            return datetime.strptime(value, "%Y-%m").date().replace(day=1)
+        except ValueError:
+            return today.replace(day=1)
+
+    def month_end(start):
+        next_month = (
+            start.replace(year=start.year + 1, month=1)
+            if start.month == 12
+            else start.replace(month=start.month + 1)
+        )
+        return next_month - timedelta(days=1)
+
+    if mode == "y":
+        year_value = (args.get("y") or str(today.year)).strip()
+        if not re.fullmatch(r"\d{4}", year_value) or not (
+            1900 <= int(year_value) <= 2100
+        ):
+            year_value = str(today.year)
+        start = datetime.strptime(f"{year_value}-01-01", "%Y-%m-%d").date()
+        end = datetime.strptime(f"{year_value}-12-31", "%Y-%m-%d").date()
+        return mode, start, end, current_month, year_value, current_month, current_month
+    if mode == "r":
+        start_value = (args.get("d1") or today.isoformat()).strip()
+        end_value = (args.get("d2") or today.isoformat()).strip()
+        try:
+            start = datetime.strptime(start_value, "%Y-%m-%d").date()
+        except ValueError:
+            start = today
+        try:
+            end = datetime.strptime(end_value, "%Y-%m-%d").date()
+        except ValueError:
+            end = today
+        if end < start:
+            start, end = end, start
+        return mode, start, end, current_month, str(today.year), current_month, current_month
+    if mode == "mr":
+        first_month = month_start(args.get("m1"))
+        last_month = month_start(args.get("m2"))
+        if last_month < first_month:
+            first_month, last_month = last_month, first_month
+        return (
+            mode,
+            first_month,
+            month_end(last_month),
+            current_month,
+            str(today.year),
+            first_month.strftime("%Y-%m"),
+            last_month.strftime("%Y-%m"),
+        )
+    start = month_start(args.get("m"))
+    return (
+        mode,
+        start,
+        month_end(start),
+        start.strftime("%Y-%m"),
+        str(today.year),
+        start.strftime("%Y-%m"),
+        start.strftime("%Y-%m"),
+    )
+
+
+@app.route("/admin/profit")
+def admin_profit():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    mode, start, end, month, year, month_start, month_end = _profit_period(
+        request.args
+    )
+    interest_summary = capital.get_interest_summary(
+        start.isoformat(),
+        end.isoformat(),
+    )
+    report = db.get_profit_report(
+        start.isoformat(),
+        end.isoformat(),
+        interest_summary,
+    )
+    return render_template(
+        "admin_profit.html",
+        report=report,
+        mode=mode,
+        month=month,
+        year=year,
+        month_start=month_start,
+        month_end=month_end,
+        start_date=start.isoformat(),
+        end_date=end.isoformat(),
+    )
+
+
+@app.route("/admin/analysis")
+def admin_analysis():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    month = _reporting_month(request.args.get("month")).strftime("%Y-%m")
+    sections = ("shops", "visits", "products", "month", "profit", "expenses")
+    section = request.args.get("s", "shops").strip()
+    if section not in sections:
+        section = "shops"
+    return render_template(
+        "admin_analysis.html",
+        report=db.get_sales_analysis(month),
+        month=month,
+        section=section,
+        sections=sections,
+    )
+
+
 def _at_risk_redirect(*, anchor=None):
     values = {}
     if request.form.get("all") == "1":
@@ -5404,6 +6299,34 @@ def admin_tax_rate():
     return redirect(url_for("admin_tax", month=request.form.get("month", "")))
 
 
+@app.route("/admin/business-profile", methods=["GET", "POST"])
+def admin_business_profile():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if request.method == "POST":
+        try:
+            db.save_business_profile(
+                {
+                    "name": request.form.get("name", ""),
+                    "address": request.form.get("address", ""),
+                    "phones": request.form.get("phones", ""),
+                    "pay_unpaid": request.form.get("pay_unpaid", ""),
+                    "thanks": request.form.get("thanks", ""),
+                },
+                actor=session.get("admin_username", ADMIN_USERNAME),
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+        else:
+            flash("Business profile saved.", "success")
+            return redirect(url_for("admin_business_profile"))
+    return render_template(
+        "admin_business_profile.html",
+        profile=db.get_business_profile(),
+    )
+
+
 @app.route("/admin/theme", methods=["GET", "POST"])
 def admin_theme():
     redirect_response = require_admin()
@@ -5472,6 +6395,54 @@ def admin_market_price_delete(note_id):
         abort(404)
     flash("Market price note deleted.", "success")
     return redirect(url_for("admin_market_prices"))
+
+
+@app.route("/admin/leader-prices")
+def admin_leader_prices():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    enabled = db.get_leader_prices_enabled()
+    can_toggle = has_staff_permission("leader_prices.toggle")
+    if not enabled and not can_toggle:
+        abort(403)
+
+    search = request.args.get("q", "").strip()[:100]
+    category = request.args.get("category", "").strip()[:100]
+    products, categories = db.get_leader_price_products(search, category)
+    for product in products:
+        for field in ("retail", "wholesale"):
+            price = float(product[field] or 0)
+            base = float(product["base_price"] or 0)
+            product[f"{field}_margin"] = (
+                (price - base) / price * 100 if price > 0 else None
+            )
+    return render_template(
+        "admin_leader_prices.html",
+        products=products,
+        categories=categories,
+        search=search,
+        selected_category=category,
+        enabled=enabled,
+        can_toggle=can_toggle,
+    )
+
+
+@app.route("/admin/leader-prices/toggle", methods=["POST"])
+def admin_leader_prices_toggle():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    enabled = request.form.get("enabled") == "on"
+    db.set_leader_prices_enabled(
+        enabled,
+        actor=session.get("admin_username", ADMIN_USERNAME),
+    )
+    flash(
+        "Leader-price access enabled." if enabled else "Leader-price access disabled.",
+        "success",
+    )
+    return redirect(url_for("admin_leader_prices"))
 
 
 @app.route("/admin/announcements", methods=["GET", "POST"])
@@ -7861,7 +8832,11 @@ def admin_supplier_settlement_print(settlement_id):
         flash("Supplier settlement not found.", "danger")
         return redirect(url_for("admin_settlements"))
     _require_stock_location_access(settlement["location_id"])
-    return render_template("admin_settlement_print.html", settlement=settlement)
+    return render_template(
+        "admin_settlement_print.html",
+        settlement=settlement,
+        business_profile=db.get_business_profile(),
+    )
 
 
 @app.route("/admin/orders/<int:order_id>")
@@ -7894,7 +8869,12 @@ def admin_order_invoice(order_id):
     if order is None:
         flash("Order not found.", "danger")
         return redirect(url_for("admin_orders"))
-    return render_template("admin_invoice.html", order=order, items=items)
+    return render_template(
+        "admin_invoice.html",
+        order=order,
+        items=items,
+        business_profile=db.get_business_profile(),
+    )
 
 
 @app.route("/admin/orders/<int:order_id>/edit", methods=["GET", "POST"])

@@ -16,6 +16,7 @@
             const searchable = [
                 row.dataset.code,
                 row.dataset.name,
+                row.dataset.team,
                 row.dataset.status,
                 row.dataset.mobileUsername,
             ].join(" ").toLocaleLowerCase();

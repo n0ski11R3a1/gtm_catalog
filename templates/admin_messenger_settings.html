@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Messenger integration{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Messenger integration</h2>
+        <p class="text-muted mb-0">Configure Meta's webhook, link shop accounts, and accept product orders without exposing internal cost data.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_outlets') }}" class="btn btn-outline-primary"><i class="bi bi-shop"></i> Outlets</a>
+        <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+    </div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Meta credentials</h3>
+    <p class="small text-muted">Credentials are stored in the app database and are never shown again. Leave a field blank to keep its saved value.</p>
+    <form method="post" class="row g-3">
+        <input type="hidden" name="action" value="save">
+        <div class="col-md-6">
+            <label class="form-label" for="messengerPageId">Page ID <small class="text-muted">({{ config_status.page_id }})</small></label>
+            <input class="form-control" id="messengerPageId" name="page_id" autocomplete="off">
+        </div>
+        <div class="col-md-6">
+            <label class="form-label" for="messengerPageToken">Page access token <small class="text-muted">({{ config_status.page_token }})</small></label>
+            <input class="form-control" id="messengerPageToken" name="page_token" type="password" autocomplete="new-password">
+        </div>
+        <div class="col-md-6">
+            <label class="form-label" for="messengerAppSecret">App secret <small class="text-muted">({{ config_status.app_secret }})</small></label>
+            <input class="form-control" id="messengerAppSecret" name="app_secret" type="password" autocomplete="new-password">
+        </div>
+        <div class="col-md-6">
+            <label class="form-label" for="messengerVerifyToken">Webhook verify token <small class="text-muted">({{ config_status.verify_token }})</small></label>
+            <input class="form-control" id="messengerVerifyToken" name="verify_token" type="password" autocomplete="new-password">
+        </div>
+        <div class="col-12"><label class="form-label">Webhook URL</label><input class="form-control" value="{{ webhook_url }}" readonly></div>
+        <div class="col-12"><button class="btn btn-primary" type="submit">Save settings</button></div>
+    </form>
+    <form method="post" class="mt-3">
+        <input type="hidden" name="action" value="test">
+        <button class="btn btn-outline-secondary" type="submit">Send test message to first linked outlet</button>
+    </form>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Link an outlet</h3>
+    <p class="small text-muted">Issue a one-time 6-digit code valid for seven days. The shop sends that code to the connected Page.</p>
+    <form method="post" class="row g-3 align-items-end">
+        <input type="hidden" name="action" value="issue">
+        <div class="col-md-9">
+            <label class="form-label" for="messengerOutlet">Outlet</label>
+            <select class="form-select" id="messengerOutlet" name="outlet_id" required>
+                <option value="">Choose outlet</option>
+                {% for outlet in outlets %}
+                <option value="{{ outlet.id }}">{{ outlet.name }}{% if outlet.area %} — {{ outlet.area }}{% endif %}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-md-3"><button class="btn btn-outline-primary w-100" type="submit">Issue link code</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-link-45deg"></i> Linked outlets <span class="text-muted">({{ links|length }})</span></div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Outlet</th><th>Area</th><th>Linked</th><th>Messenger PSID</th><th></th></tr></thead>
+            <tbody>
+            {% for link in links %}
+                <tr>
+                    <td>{{ link.outlet_name }}</td>
+                    <td>{{ link.area }}</td>
+                    <td>{{ link.linked_at|sqlitedatetime }}</td>
+                    <td>{{ link.chat_user_id }}</td>
+                    <td class="text-end">
+                        <form method="post" action="{{ url_for('admin_messenger_unlink', outlet_id=link.outlet_id) }}" onsubmit="return confirm('Unlink this outlet from Messenger?');">
+                            <button class="btn btn-sm btn-outline-danger" type="submit">Unlink</button>
+                        </form>
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="5" class="text-center text-muted py-4">No outlets linked yet.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

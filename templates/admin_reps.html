@@ -23,7 +23,7 @@
     <div class="rep-list-toolbar">
         <label class="rep-search-field" for="repSearch">
             <i class="bi bi-search" aria-hidden="true"></i>
-            <input id="repSearch" type="search" class="form-control" placeholder="Search code, name, or mobile username" autocomplete="off">
+            <input id="repSearch" type="search" class="form-control" placeholder="Search code, name, team, or mobile username" autocomplete="off">
         </label>
         <span class="filter-results-count" id="repCount" aria-live="polite">{{ reps|length }} {{ 'rep' if reps|length == 1 else 'reps' }}</span>
     </div>
@@ -33,6 +33,7 @@
                 <tr>
                     <th scope="col" aria-sort="none"><button class="rep-sort-button" type="button" data-sort-key="code">Code <i class="bi bi-arrow-down-up" aria-hidden="true"></i></button></th>
                     <th scope="col" aria-sort="none"><button class="rep-sort-button" type="button" data-sort-key="name">Name <i class="bi bi-arrow-down-up" aria-hidden="true"></i></button></th>
+                    <th scope="col" aria-sort="none"><button class="rep-sort-button" type="button" data-sort-key="team">Team <i class="bi bi-arrow-down-up" aria-hidden="true"></i></button></th>
                     <th scope="col" aria-sort="none"><button class="rep-sort-button" type="button" data-sort-key="status">Status <i class="bi bi-arrow-down-up" aria-hidden="true"></i></button></th>
                     <th scope="col">Mobile app</th>
                     <th scope="col" class="text-end">Actions</th>
@@ -40,9 +41,10 @@
             </thead>
             <tbody id="repTableBody">
                 {% for r in reps %}
-                <tr class="rep-table-row" data-code="{{ r['code'] }}" data-name="{{ r['name'] }}" data-status="{{ 'Active' if r['active'] else 'Inactive' }}" data-mobile-username="{{ r['mobile_username'] or '' }}">
+                <tr class="rep-table-row" data-code="{{ r['code'] }}" data-name="{{ r['name'] }}" data-team="{{ r['team'] or '' }}" data-status="{{ 'Active' if r['active'] else 'Inactive' }}" data-mobile-username="{{ r['mobile_username'] or '' }}">
                     <td class="fw-semibold">{{ r['code'] }}</td>
                     <td>{{ r['name'] }}</td>
+                    <td>{{ r['team'] or '-' }}</td>
                     <td>
                         <span class="badge {% if r['active'] %}badge-instock{% else %}badge-oos{% endif %}">
                             {{ 'Active' if r['active'] else 'Inactive' }}
@@ -89,7 +91,7 @@
                 </tr>
                 {% endfor %}
                 <tr id="repSearchEmpty" hidden>
-                    <td colspan="5" class="text-center text-muted py-4">No reps match that search. Try another name, code, or username.</td>
+                    <td colspan="6" class="text-center text-muted py-4">No reps match that search. Try another name, code, team, or username.</td>
                 </tr>
             </tbody>
         </table>

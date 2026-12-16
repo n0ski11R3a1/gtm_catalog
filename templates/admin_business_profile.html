@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}Business Profile{% endblock %}
+
+{% block content %}
+<div class="admin-page-header mb-4">
+    <h2 class="fw-bold mb-1">Business Profile</h2>
+    <p class="text-muted mb-0">These details appear on printed invoices and supplier settlements.</p>
+</div>
+
+<div class="row justify-content-center">
+    <div class="col-xl-8">
+        <div class="dashboard-card">
+            <form method="POST" class="row g-3">
+                <div class="col-12">
+                    <label class="form-label fw-semibold" for="businessName">Business name</label>
+                    <input id="businessName" name="name" class="form-control" maxlength="120"
+                           value="{{ profile.name }}" required>
+                </div>
+                <div class="col-12">
+                    <label class="form-label fw-semibold" for="businessAddress">Address</label>
+                    <textarea id="businessAddress" name="address" class="form-control" rows="2"
+                              maxlength="240">{{ profile.address }}</textarea>
+                </div>
+                <div class="col-12">
+                    <label class="form-label fw-semibold" for="businessPhones">Phone numbers</label>
+                    <input id="businessPhones" name="phones" class="form-control" maxlength="160"
+                           value="{{ profile.phones }}">
+                </div>
+                <div class="col-12">
+                    <label class="form-label fw-semibold" for="payUnpaid">Payment instruction</label>
+                    <textarea id="payUnpaid" name="pay_unpaid" class="form-control" rows="2"
+                              maxlength="240">{{ profile.pay_unpaid }}</textarea>
+                </div>
+                <div class="col-12">
+                    <label class="form-label fw-semibold" for="thanksText">Thank-you message</label>
+                    <textarea id="thanksText" name="thanks" class="form-control" rows="2"
+                              maxlength="240">{{ profile.thanks }}</textarea>
+                </div>
+                <div class="col-12">
+                    <button class="btn btn-primary" type="submit">
+                        <i class="bi bi-check-lg"></i> Save business profile
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

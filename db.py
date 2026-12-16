@@ -20,6 +20,7 @@ import sqlite3
 import hashlib
 import json
 import math
+import secrets
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -87,6 +88,49 @@ THEME_PRESETS = {
     },
 }
 DEFAULT_THEME = "evergreen"
+BUSINESS_PROFILE_DEFAULTS = {
+    "name": "GTM Catalog",
+    "address": "",
+    "phones": "",
+    "pay_unpaid": "Payment is due upon delivery.",
+    "thanks": "Thank you for your business.",
+}
+
+WAY_SEED_AREAS = {
+    "Way-1": {
+        1: "ဝိုင်းမော်",
+        2: "မြို့သစ်၊ ဈေး- ၁/၂၊ ရေစင်ကွင်း၊ ရှမ်းစု၊ ကချင်စု",
+        3: "ဂျန်မိုင်ကောင်း၊ ရှမ်းရွာ၊ ကွက်သစ်",
+        4: "ဝိုင်းမော်",
+        5: "အေးမြသာယာ၊ ရှမ်းရွာ၊ ဂျန်မိုင်ကောင်း",
+        6: "ကြက်ပေါင်ခြံ၊ ပမ္မတီး (ကမ်းနား)",
+    },
+    "Way-2": {
+        1: "မိုင်းနား၊ နောင်တာလော",
+        2: "အေးစေတီ၊ ရွှေညောင်ပင်၊ ကျွန်းပင်သာ၊ လယ်ကုန်း (ရှေ့)",
+        3: "ပမ္မတီး၊ ရွှေအိုက်၊ ဘုမ္မော",
+        4: "မိုင်းနား၊ နောင်တာလော",
+        5: "အင်ဂျန်ဒုံ၊ ကြာရာပတ္တီး၊ နန်းကွေ့",
+        6: "ပမ္မတီး၊ ရွှေအိုက်၊ ဘုမ္မော၊ မော်ဖောင်း",
+    },
+    "Way-3": {
+        1: "ခတ်ချို",
+        2: "အောင်နန်း၊ ခေမာသီရိ၊ ယုဇန၊ မြေမြင့်",
+        3: "၈ မိုင်၊ ၁၀ မိုင်၊ နောင်နန်း",
+        4: "ခတ်ချို",
+        5: "စံပြ၊ ဧဒင်၊ ဒူကထောင်",
+        6: "မြို့သစ်ကြီး၊ မြို့သစ်၊ ကွက်သစ်၊ နန်းကွေ့",
+    },
+    "Way-4": {
+        1: "စီတာပူ",
+        2: "ရမ်ပူ၊ လယ်ကုန်း (နောက်)",
+        3: "တပ်ကုန်း၊ ရာဒါ A/B",
+        4: "တပ်ကုန်းလမ်းမ၊ ရွှေလမ်းမ၊ ကားကွင်း",
+        5: "ရန်ကြီးအောင်၊ ဧရာ၊ သီတာ",
+        6: "ခေမာသီရိ၊ ယုဇန၊ မြေမြင့်",
+    },
+}
+WAY_SEED_TEAMS = ("T-1", "T-2", "T-3", "T-4", "T-5")
 
 
 # ------------------------
@@ -112,6 +156,181 @@ def _table_exists(conn, table):
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
         (table,),
     ).fetchone() is not None
+
+
+def _way_local_date():
+    return (datetime.now(timezone.utc) + timedelta(hours=6, minutes=30)).date()
+
+
+def _way_seed(conn):
+    deleted = {
+        row["way"] for row in conn.execute(
+            "SELECT way FROM way_seed_deleted"
+        ).fetchall()
+    }
+    for way, days in WAY_SEED_AREAS.items():
+        if way in deleted:
+            continue
+        conn.executemany(
+            "INSERT OR IGNORE INTO way_areas(way, day, areas) VALUES (?, ?, ?)",
+            [(way, day, areas) for day, areas in days.items()],
+        )
+    if conn.execute(
+        "SELECT 1 FROM way_settings WHERE k = 'teams'"
+    ).fetchone() is None:
+        conn.execute(
+            "INSERT INTO way_settings(k, v) VALUES ('teams', ?)",
+            (json.dumps(list(WAY_SEED_TEAMS)),),
+        )
+    if conn.execute(
+        "SELECT 1 FROM way_settings WHERE k = 'cycle_anchor'"
+    ).fetchone() is None:
+        today = _way_local_date()
+        monday = today - timedelta(days=today.weekday())
+        conn.execute(
+            "INSERT INTO way_settings(k, v) VALUES ('cycle_anchor', ?)",
+            (monday.isoformat(),),
+        )
+
+
+def _way_teams(conn):
+    row = conn.execute(
+        "SELECT v FROM way_settings WHERE k = 'teams'"
+    ).fetchone()
+    try:
+        teams = json.loads(row["v"]) if row else []
+    except (TypeError, ValueError):
+        teams = []
+    return sorted({
+        str(team).strip() for team in teams
+        if str(team).strip()
+    })
+
+
+def _way_anchor(conn):
+    row = conn.execute(
+        "SELECT v FROM way_settings WHERE k = 'cycle_anchor'"
+    ).fetchone()
+    try:
+        anchor = date.fromisoformat(row["v"][:10]) if row else None
+    except (TypeError, ValueError):
+        anchor = None
+    if anchor is None:
+        today = _way_local_date()
+        anchor = today - timedelta(days=today.weekday())
+    return anchor - timedelta(days=anchor.weekday())
+
+
+def _way_week(conn, on_date):
+    return ((on_date - _way_anchor(conn)).days // 7) % 4 + 1
+
+
+def _way_for_team(conn, team, on_date):
+    week = _way_week(conn, on_date)
+    row = conn.execute(
+        "SELECT way FROM way_rotation WHERE team = ? AND week = ?",
+        (team, week),
+    ).fetchone()
+    return row["way"] if row else None
+
+
+def _way_route_area_days(conn, area):
+    area = str(area or "").strip()
+    if not area:
+        return {}
+    matches = {}
+    for row in conn.execute(
+        "SELECT way, day, areas FROM way_areas"
+    ).fetchall():
+        tokens = [
+            token.strip()
+            for token in re.split("[၊,]", row["areas"] or "")
+            if token.strip()
+        ]
+        if area in tokens and 1 <= row["day"] <= 6:
+            matches.setdefault(row["day"] - 1, set()).add(row["way"])
+    return matches
+
+
+def _route_way_order(conn, area, order_date):
+    area_days = _way_route_area_days(conn, area)
+    if not area_days:
+        return None
+    for offset in range(7):
+        visit_date = order_date + timedelta(days=offset)
+        ways = area_days.get(visit_date.weekday(), set())
+        if not ways:
+            continue
+        if len(ways) != 1:
+            return None
+        way = next(iter(ways))
+        week = _way_week(conn, visit_date)
+        teams = {
+            row["team"].strip()
+            for row in conn.execute(
+                "SELECT team FROM way_rotation WHERE week = ? AND way = ?",
+                (week, way),
+            ).fetchall()
+            if row["team"].strip()
+        }
+        if len(teams) != 1:
+            return None
+        team = next(iter(teams))
+        reps = conn.execute(
+            "SELECT id, code, name FROM sales_reps "
+            "WHERE active = 1 AND team = ? ORDER BY id",
+            (team,),
+        ).fetchall()
+        if len(reps) != 1:
+            return None
+        return {
+            "visit_date": visit_date.isoformat(),
+            "way": way,
+            "team": team,
+            "rep_id": reps[0]["id"],
+            "rep_name": rep_label(dict(reps[0])),
+        }
+    return None
+
+
+def _capture_way_day(conn, on_date):
+    week = _way_week(conn, on_date)
+    for team in _way_teams(conn):
+        way = _way_for_team(conn, team, on_date)
+        if not way:
+            conn.execute(
+                "DELETE FROM way_assignment_snapshot WHERE snap_date = ? AND team = ?",
+                (on_date.isoformat(), team),
+            )
+            continue
+        reps = conn.execute(
+            "SELECT id, code, name FROM sales_reps "
+            "WHERE active = 1 AND team = ? ORDER BY id",
+            (team,),
+        ).fetchall()
+        conn.execute(
+            """
+            INSERT INTO way_assignment_snapshot
+                (snap_date, team, week, way, rep_ids, rep_names)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(snap_date, team) DO UPDATE SET
+                week = excluded.week,
+                way = excluded.way,
+                rep_ids = excluded.rep_ids,
+                rep_names = excluded.rep_names
+            """,
+            (
+                on_date.isoformat(),
+                team,
+                week,
+                way,
+                json.dumps([row["id"] for row in reps]),
+                json.dumps(
+                    [rep_label(dict(row)) for row in reps],
+                    ensure_ascii=False,
+                ),
+            ),
+        )
 
 
 def _prepare_imported_database(conn):
@@ -553,6 +772,10 @@ def init_db():
         "user_management.manage",
         "role_management.manage",
         "team.manage",
+        "leader_prices.view",
+        "leader_prices.toggle",
+        "areas.manage",
+        "business.manage",
     )
     role_bundles = {
         "owner": staff_permissions,
@@ -605,6 +828,22 @@ def init_db():
                 "INSERT INTO staff_role_seed_state (role_name) VALUES (?)",
                 (role_name,),
             )
+
+    owner_role = conn.execute(
+        "SELECT id FROM roles WHERE name = 'owner'"
+    ).fetchone()
+    conn.executemany(
+        "INSERT OR IGNORE INTO role_permissions(role_id, perm_key) VALUES (?, ?)",
+        [
+            (owner_role["id"], key)
+            for key in (
+                "leader_prices.view",
+                "leader_prices.toggle",
+                "areas.manage",
+                "business.manage",
+            )
+        ],
+    )
 
     if imported_database:
         migrated_role_bundles = {
@@ -790,9 +1029,18 @@ def init_db():
             outlet_id INTEGER,
             total_retail REAL DEFAULT 0,
             total_wholesale REAL DEFAULT 0,
+            sales_team TEXT NOT NULL DEFAULT '',
+            route_way TEXT NOT NULL DEFAULT '',
+            visit_date TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    for column, definition in (
+        ("sales_team", "TEXT NOT NULL DEFAULT ''"),
+        ("route_way", "TEXT NOT NULL DEFAULT ''"),
+        ("visit_date", "TEXT"),
+    ):
+        _ensure_column(conn, "orders", column, definition)
 
     # Managed list of sales reps (e.g. "T-1", "Myu Latt Aung"). Reps pick
     # from this list at order time - they can't type a free-text name.
@@ -808,7 +1056,8 @@ def init_db():
             active INTEGER DEFAULT 1,
             mobile_username TEXT,
             mobile_password_hash TEXT,
-            mobile_token_hash TEXT
+            mobile_token_hash TEXT,
+            team TEXT NOT NULL DEFAULT ''
         )
     """)
 
@@ -817,9 +1066,49 @@ def init_db():
         ("mobile_username", "TEXT"),
         ("mobile_password_hash", "TEXT"),
         ("mobile_token_hash", "TEXT"),
+        ("team", "TEXT NOT NULL DEFAULT ''"),
     ):
         if column not in rep_columns:
             conn.execute(f"ALTER TABLE sales_reps ADD COLUMN {column} {definition}")
+
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS way_areas (
+            way TEXT NOT NULL,
+            day INTEGER NOT NULL CHECK(day BETWEEN 1 AND 6),
+            areas TEXT NOT NULL DEFAULT '',
+            fuel REAL,
+            PRIMARY KEY (way, day)
+        );
+        CREATE TABLE IF NOT EXISTS way_rotation (
+            team TEXT NOT NULL,
+            week INTEGER NOT NULL CHECK(week BETWEEN 1 AND 4),
+            way TEXT NOT NULL,
+            PRIMARY KEY (team, week)
+        );
+        CREATE TABLE IF NOT EXISTS way_settings (
+            k TEXT PRIMARY KEY,
+            v TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS way_seed_deleted (
+            way TEXT PRIMARY KEY,
+            deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS way_assignment_snapshot (
+            snap_date TEXT NOT NULL,
+            team TEXT NOT NULL,
+            week INTEGER NOT NULL,
+            way TEXT NOT NULL,
+            rep_ids TEXT NOT NULL DEFAULT '[]',
+            rep_names TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (snap_date, team)
+        );
+    """)
+    _ensure_column(
+        conn, "way_assignment_snapshot", "week", "INTEGER NOT NULL DEFAULT 1"
+    )
+    _way_seed(conn)
+    _capture_way_day(conn, _way_local_date())
 
     conn.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_reps_mobile_username
@@ -859,6 +1148,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS mobile_pending_vouchers (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             seller_id INTEGER NOT NULL,
+            mobile_order_id INTEGER REFERENCES mobile_pending_orders(id),
             client_voucher_id TEXT NOT NULL,
             catalog_snapshot_id TEXT NOT NULL,
             outlet_id INTEGER,
@@ -877,6 +1167,25 @@ def init_db():
         )
     """)
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS mobile_pending_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            seller_id INTEGER NOT NULL,
+            area TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open', 'closed')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            closed_at TEXT,
+            FOREIGN KEY (seller_id) REFERENCES sales_reps(id)
+        )
+    """)
+    _ensure_column(
+        conn, "mobile_pending_vouchers", "mobile_order_id", "INTEGER"
+    )
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_mobile_pending_orders_open
+        ON mobile_pending_orders(seller_id, area) WHERE status = 'open'
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS mobile_pending_voucher_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             pending_voucher_id INTEGER NOT NULL,
@@ -891,6 +1200,48 @@ def init_db():
             FOREIGN KEY (pending_voucher_id)
                 REFERENCES mobile_pending_vouchers(id) ON DELETE CASCADE,
             FOREIGN KEY (product_pk) REFERENCES products(id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS messenger_shop_links (
+            outlet_id INTEGER PRIMARY KEY,
+            chat_user_id TEXT NOT NULL UNIQUE,
+            subscribed INTEGER NOT NULL DEFAULT 1 CHECK (subscribed IN (0, 1)),
+            linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (outlet_id) REFERENCES outlets(id) ON DELETE CASCADE
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS messenger_link_codes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            outlet_id INTEGER NOT NULL,
+            code TEXT NOT NULL UNIQUE,
+            expires_at TEXT NOT NULL,
+            used_at TEXT,
+            used_by TEXT,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (outlet_id) REFERENCES outlets(id) ON DELETE CASCADE
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_messenger_link_codes_outlet
+        ON messenger_link_codes(outlet_id, expires_at DESC)
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS messenger_chat_sessions (
+            chat_user_id TEXT PRIMARY KEY,
+            outlet_id INTEGER NOT NULL,
+            cart_json TEXT NOT NULL DEFAULT '[]',
+            idempotency_key TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (outlet_id) REFERENCES outlets(id) ON DELETE CASCADE
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS messenger_event_log (
+            event_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
     conn.execute(
@@ -926,6 +1277,35 @@ def init_db():
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS areas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE
+        )
+    """)
+    conn.execute("""
+        INSERT OR IGNORE INTO areas(name)
+        SELECT DISTINCT TRIM(area) FROM outlets
+        WHERE TRIM(COALESCE(area, '')) != ''
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS printer_profiles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_key TEXT NOT NULL,
+            device_key TEXT NOT NULL,
+            name TEXT NOT NULL,
+            connection TEXT NOT NULL CHECK(connection IN ('bluetooth', 'cable', 'network')),
+            paper TEXT NOT NULL CHECK(paper IN ('a4', 'a5', 't58', 't80', 'custom')),
+            width_mm INTEGER,
+            is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0, 1)),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_key, device_key, name)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_printer_profiles_user_device
+        ON printer_profiles(user_key, device_key, is_default)
     """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS shop_accounts (
@@ -1260,6 +1640,7 @@ def init_db():
         ("unit_price", "REAL NOT NULL DEFAULT 0"),
         ("line_discount", "REAL NOT NULL DEFAULT 0"),
         ("actual_base_snapshot", "REAL"),
+        ("base_price_snapshot", "REAL"),
     ):
         if column not in order_item_columns:
             conn.execute(f"ALTER TABLE order_items ADD COLUMN {column} {definition}")
@@ -2291,6 +2672,10 @@ STAFF_PERMISSION_KEYS = (
     "user_management.manage",
     "role_management.manage",
     "team.manage",
+    "leader_prices.view",
+    "leader_prices.toggle",
+    "areas.manage",
+    "business.manage",
 )
 
 
@@ -3885,6 +4270,139 @@ def save_ui_theme(theme_id, *, actor=""):
         conn.close()
 
 
+def get_leader_prices_enabled():
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT setting_value FROM business_settings "
+            "WHERE setting_key = 'leader_prices_enabled'"
+        ).fetchone()
+        return row is None or row["setting_value"] != "0"
+    finally:
+        conn.close()
+
+
+def set_leader_prices_enabled(enabled, *, actor=""):
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO business_settings(setting_key, setting_value, updated_by)
+            VALUES ('leader_prices_enabled', ?, ?)
+            ON CONFLICT(setting_key) DO UPDATE SET
+                setting_value = excluded.setting_value,
+                updated_by = excluded.updated_by,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            ("1" if enabled else "0", str(actor or "")[:120]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_leader_price_products(search="", category=""):
+    search = str(search or "").strip()
+    category = str(category or "").strip()
+    conn = get_db_connection()
+    try:
+        query = (
+            "SELECT product_id, product_name, category, unit, upc, "
+            "base_price, retail, wholesale, status FROM products WHERE 1 = 1"
+        )
+        params = []
+        if search:
+            query += " AND (product_name LIKE ? OR product_id LIKE ?)"
+            params.extend((f"%{search}%", f"%{search}%"))
+        if category:
+            query += " AND category = ?"
+            params.append(category)
+        query += " ORDER BY category COLLATE NOCASE, product_name COLLATE NOCASE"
+        products = [
+            dict(row) for row in conn.execute(query, params).fetchall()
+        ]
+        categories = [
+            row["category"] for row in conn.execute(
+                "SELECT DISTINCT category FROM products "
+                "WHERE TRIM(COALESCE(category, '')) != '' "
+                "ORDER BY category COLLATE NOCASE"
+            ).fetchall()
+        ]
+        return products, categories
+    finally:
+        conn.close()
+
+
+def get_business_profile():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            "SELECT setting_key, setting_value FROM business_settings "
+            "WHERE setting_key IN ('biz_name', 'biz_address', 'biz_phones', "
+            "'voucher_pay_unpaid', 'voucher_thanks')"
+        ).fetchall()
+        stored = {row["setting_key"]: row["setting_value"] for row in rows}
+        return {
+            "name": stored.get("biz_name", BUSINESS_PROFILE_DEFAULTS["name"]),
+            "address": stored.get(
+                "biz_address", BUSINESS_PROFILE_DEFAULTS["address"]
+            ),
+            "phones": stored.get("biz_phones", BUSINESS_PROFILE_DEFAULTS["phones"]),
+            "pay_unpaid": stored.get(
+                "voucher_pay_unpaid", BUSINESS_PROFILE_DEFAULTS["pay_unpaid"]
+            ),
+            "thanks": stored.get(
+                "voucher_thanks", BUSINESS_PROFILE_DEFAULTS["thanks"]
+            ),
+        }
+    finally:
+        conn.close()
+
+
+def save_business_profile(values, *, actor=""):
+    fields = {
+        "name": ("biz_name", 120),
+        "address": ("biz_address", 240),
+        "phones": ("biz_phones", 160),
+        "pay_unpaid": ("voucher_pay_unpaid", 240),
+        "thanks": ("voucher_thanks", 240),
+    }
+    cleaned = {}
+    for name, (_setting_key, max_length) in fields.items():
+        value = values.get(name, "")
+        if not isinstance(value, str):
+            raise ValueError(f"{name.replace('_', ' ').capitalize()} must be text.")
+        value = value.strip()
+        if name == "name" and not value:
+            raise ValueError("Business name is required.")
+        if len(value) > max_length:
+            raise ValueError(
+                f"{name.replace('_', ' ').capitalize()} cannot exceed {max_length} characters."
+            )
+        cleaned[name] = value
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN")
+        for name, (setting_key, _max_length) in fields.items():
+            conn.execute(
+                """
+                INSERT INTO business_settings(setting_key, setting_value, updated_by)
+                VALUES (?, ?, ?)
+                ON CONFLICT(setting_key) DO UPDATE SET
+                    setting_value = excluded.setting_value,
+                    updated_by = excluded.updated_by,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (setting_key, cleaned[name], str(actor or "")[:120]),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def get_delivery_gps_settings():
     conn = get_db_connection()
     try:
@@ -5222,6 +5740,212 @@ def merge_outlets(source_outlet_id, target_outlet_id, *, actor=""):
         conn.close()
 
 
+def get_area_directory():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, name FROM areas ORDER BY name COLLATE NOCASE"
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def get_mobile_area_list():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT name FROM areas
+            UNION
+            SELECT DISTINCT TRIM(area) AS name FROM outlets
+            WHERE TRIM(COALESCE(area, '')) != ''
+            ORDER BY name COLLATE NOCASE
+            """
+        ).fetchall()
+        return [row["name"] for row in rows if str(row["name"] or "").strip()]
+    finally:
+        conn.close()
+
+
+def add_area(name):
+    name = str(name or "").strip()
+    if not name or len(name) > 120:
+        raise ValueError("Area name must be between 1 and 120 characters.")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM areas WHERE name = ? COLLATE NOCASE", (name,)
+        ).fetchone():
+            conn.commit()
+            return False
+        conn.execute("INSERT INTO areas(name) VALUES (?)", (name,))
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def delete_area(area_id):
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute("DELETE FROM areas WHERE id = ?", (area_id,))
+        conn.commit()
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def get_printer_profiles(user_key):
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM printer_profiles WHERE user_key = ? "
+            "ORDER BY device_key, is_default DESC, id",
+            (user_key,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def add_printer_profile(
+    user_key, device_key, name, connection, paper, width_mm=None, is_default=False
+):
+    user_key = str(user_key or "").strip()[:160]
+    device_key = str(device_key or "").strip()
+    name = str(name or "").strip()
+    connection = str(connection or "").strip()
+    paper = str(paper or "").strip()
+    if not user_key or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", device_key):
+        raise ValueError("A valid user and device are required.")
+    if not name or len(name) > 80:
+        raise ValueError("Printer name must be between 1 and 80 characters.")
+    if connection not in {"bluetooth", "cable", "network"}:
+        raise ValueError("Choose a supported printer connection.")
+    if paper not in {"a4", "a5", "t58", "t80", "custom"}:
+        raise ValueError("Choose a supported paper size.")
+    if paper == "custom":
+        try:
+            width_mm = int(width_mm)
+        except (TypeError, ValueError):
+            raise ValueError("Custom paper width must be between 20 and 300 mm.") from None
+        if not 20 <= width_mm <= 300:
+            raise ValueError("Custom paper width must be between 20 and 300 mm.")
+    elif paper == "t58":
+        width_mm = 58
+    elif paper == "t80":
+        width_mm = 80
+    else:
+        width_mm = None
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM printer_profiles WHERE user_key = ? "
+            "AND device_key = ? AND LOWER(name) = LOWER(?)",
+            (user_key, device_key, name),
+        ).fetchone():
+            raise ValueError("That printer is already saved for this device.")
+        has_printer = conn.execute(
+            "SELECT 1 FROM printer_profiles WHERE user_key = ? AND device_key = ?",
+            (user_key, device_key),
+        ).fetchone()
+        make_default = bool(is_default or not has_printer)
+        if make_default:
+            conn.execute(
+                "UPDATE printer_profiles SET is_default = 0 "
+                "WHERE user_key = ? AND device_key = ?",
+                (user_key, device_key),
+            )
+        conn.execute(
+            """
+            INSERT INTO printer_profiles
+                (user_key, device_key, name, connection, paper, width_mm, is_default)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_key, device_key, name, connection, paper, width_mm,
+                int(make_default),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def set_printer_default(user_key, profile_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        profile = conn.execute(
+            "SELECT id, device_key FROM printer_profiles "
+            "WHERE user_key = ? AND id = ?",
+            (user_key, profile_id),
+        ).fetchone()
+        if profile is None:
+            raise ValueError("Printer profile not found.")
+        conn.execute(
+            "UPDATE printer_profiles SET is_default = 0 "
+            "WHERE user_key = ? AND device_key = ?",
+            (user_key, profile["device_key"]),
+        )
+        conn.execute(
+            "UPDATE printer_profiles SET is_default = 1 "
+            "WHERE user_key = ? AND id = ?",
+            (user_key, profile_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def delete_printer_profile(user_key, profile_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        profile = conn.execute(
+            "SELECT id, device_key, is_default FROM printer_profiles "
+            "WHERE user_key = ? AND id = ?",
+            (user_key, profile_id),
+        ).fetchone()
+        if profile is None:
+            raise ValueError("Printer profile not found.")
+        conn.execute(
+            "DELETE FROM printer_profiles WHERE user_key = ? AND id = ?",
+            (user_key, profile_id),
+        )
+        if profile["is_default"]:
+            next_profile = conn.execute(
+                "SELECT id FROM printer_profiles WHERE user_key = ? "
+                "AND device_key = ? ORDER BY id LIMIT 1",
+                (user_key, profile["device_key"]),
+            ).fetchone()
+            if next_profile:
+                conn.execute(
+                    "UPDATE printer_profiles SET is_default = 1 "
+                    "WHERE user_key = ? AND id = ?",
+                    (user_key, next_profile["id"]),
+                )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def create_outlet(name, area="", note="", shop_type=None, credit_limit=None):
     name = str(name or "").strip()
     area = str(area or "").strip()
@@ -5427,7 +6151,7 @@ def create_mobile_order(
         for pk, tier, discount, quantity in quantities:
             saved_product = snapshot_by_pk[pk]
             current = conn.execute(
-                "SELECT product_id, product_name, retail, wholesale, status, generation, actual_base FROM products WHERE id = ?",
+                "SELECT product_id, product_name, retail, wholesale, status, generation, actual_base, base_price FROM products WHERE id = ?",
                 (pk,),
             ).fetchone()
             if (
@@ -5463,6 +6187,9 @@ def create_mobile_order(
                 "line_discount": discount,
                 "actual_base_snapshot": (
                     current["actual_base"] if current is not None else None
+                ),
+                "base_price_snapshot": (
+                    current["base_price"] if current is not None else None
                 ),
             })
             total_retail += line_retail
@@ -5552,8 +6279,9 @@ def create_mobile_order(
                 INSERT INTO order_items
                     (order_id, product_pk, product_generation, product_id, product_name,
                      unit_retail, unit_wholesale, quantity, line_retail, line_wholesale,
-                     selected_tier, unit_price, line_discount, actual_base_snapshot)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     selected_tier, unit_price, line_discount, actual_base_snapshot,
+                     base_price_snapshot)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     order_id, item["product_pk"], item["product_generation"],
@@ -5562,6 +6290,7 @@ def create_mobile_order(
                     item["line_retail"], item["line_wholesale"],
                     item["selected_tier"], item["unit_price"], item["line_discount"],
                     item["actual_base_snapshot"],
+                    item["base_price_snapshot"],
                 ),
             )
         conn.commit()
@@ -6053,7 +6782,8 @@ def create_mobile_pending_voucher(
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
             """
-            SELECT id, status, order_id FROM mobile_pending_vouchers
+            SELECT id, status, order_id, mobile_order_id
+            FROM mobile_pending_vouchers
             WHERE seller_id = ? AND client_voucher_id = ?
             """,
             (rep_id, client_voucher_id),
@@ -6062,6 +6792,7 @@ def create_mobile_pending_voucher(
             conn.commit()
             return {
                 "pending_voucher_id": existing["id"],
+                "mobile_order_id": existing["mobile_order_id"],
                 "status": existing["status"],
                 "order_id": existing["order_id"],
                 "already_exists": True,
@@ -6095,6 +6826,8 @@ def create_mobile_pending_voucher(
                 raise ValueError("Selected outlet is no longer available.")
             outlet_name = outlet["name"]
             area = (outlet["area"] or "").strip() or area
+        if not area or len(area) > 120:
+            raise ValueError("Area is required and must be 120 characters or fewer.")
 
         parsed_items = []
         seen_products = set()
@@ -6143,15 +6876,37 @@ def create_mobile_pending_voucher(
                 )
             parsed_items.append((product, quantity, tier, price))
 
+        mobile_order = conn.execute(
+            """
+            SELECT id FROM mobile_pending_orders
+            WHERE seller_id = ? AND area = ? AND status = 'open'
+            """,
+            (rep_id, area),
+        ).fetchone()
+        if mobile_order is None:
+            cursor = conn.execute(
+                """
+                INSERT INTO mobile_pending_orders (seller_id, area)
+                VALUES (?, ?)
+                """,
+                (rep_id, area),
+            )
+            mobile_order_id = cursor.lastrowid
+            if mobile_order_id is None:
+                raise RuntimeError("The mobile order was created without an identifier.")
+        else:
+            mobile_order_id = mobile_order["id"]
+
         cursor = conn.execute(
             """
             INSERT INTO mobile_pending_vouchers
-                (seller_id, client_voucher_id, catalog_snapshot_id, outlet_id,
+                (seller_id, mobile_order_id, client_voucher_id,
+                 catalog_snapshot_id, outlet_id,
                  outlet_name, area, redeliver_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                rep_id, client_voucher_id, snapshot_id, outlet_id,
+                rep_id, mobile_order_id, client_voucher_id, snapshot_id, outlet_id,
                 outlet_name, area, redeliver_date,
             ),
         )
@@ -6175,6 +6930,7 @@ def create_mobile_pending_voucher(
         conn.commit()
         return {
             "pending_voucher_id": pending_voucher_id,
+            "mobile_order_id": mobile_order_id,
             "status": "pending",
             "order_id": None,
             "already_exists": False,
@@ -6186,22 +6942,38 @@ def create_mobile_pending_voucher(
         conn.close()
 
 
-def get_mobile_pending_vouchers(*, rep_id=None, limit=200):
+def get_mobile_pending_vouchers(
+    *, rep_id=None, redeliver_date=None, mobile_order_id=None, limit=200
+):
     limit = max(1, min(int(limit), 500))
     conn = get_db_connection()
     try:
-        where_clause = "WHERE v.seller_id = ?" if rep_id is not None else ""
-        params = (rep_id, limit) if rep_id is not None else (limit,)
+        conditions = []
+        params = []
+        if rep_id is not None:
+            conditions.append("v.seller_id = ?")
+            params.append(rep_id)
+        if redeliver_date is not None:
+            conditions.append("v.redeliver_date = ?")
+            params.append(redeliver_date)
+        if mobile_order_id is not None:
+            conditions.append("v.mobile_order_id = ?")
+            params.append(mobile_order_id)
+        where_clause = (
+            "WHERE " + " AND ".join(conditions) if conditions else ""
+        )
         rows = conn.execute(
             f"""
-            SELECT v.*, r.code AS seller_code, r.name AS seller_name
+            SELECT v.*, r.code AS seller_code, r.name AS seller_name,
+                   mo.status AS mobile_order_status
             FROM mobile_pending_vouchers v
             JOIN sales_reps r ON r.id = v.seller_id
+            LEFT JOIN mobile_pending_orders mo ON mo.id = v.mobile_order_id
             {where_clause}
             ORDER BY v.created_at DESC, v.id DESC
             LIMIT ?
             """,
-            params,
+            (*params, limit),
         ).fetchall()
         vouchers = []
         for row in rows:
@@ -6225,6 +6997,452 @@ def get_mobile_pending_vouchers(*, rep_id=None, limit=200):
                 "total": round(total, 2),
             })
         return vouchers
+    finally:
+        conn.close()
+
+
+def get_messenger_config():
+    keys = {
+        "page_id": "messenger_page_id",
+        "page_token": "messenger_page_token",
+        "app_secret": "messenger_app_secret",
+        "verify_token": "messenger_verify_token",
+    }
+    conn = get_db_connection()
+    try:
+        rows = {
+            row["setting_key"]: row["setting_value"]
+            for row in conn.execute(
+                """
+                SELECT setting_key, setting_value FROM business_settings
+                WHERE setting_key IN (?, ?, ?, ?)
+                """,
+                tuple(keys.values()),
+            ).fetchall()
+        }
+        return {name: rows.get(key, "") for name, key in keys.items()}
+    finally:
+        conn.close()
+
+
+def save_messenger_config(values, *, actor=""):
+    keys = {
+        "page_id": "messenger_page_id",
+        "page_token": "messenger_page_token",
+        "app_secret": "messenger_app_secret",
+        "verify_token": "messenger_verify_token",
+    }
+    if not isinstance(values, dict):
+        raise ValueError("Messenger settings must be a mapping.")
+    actor = str(actor or "").strip()
+    if len(actor) > 120:
+        raise ValueError("Settings editor name is too long.")
+    normalized = {}
+    for field in keys:
+        value = str(values.get(field, "") or "").strip()
+        if len(value) > 4096:
+            raise ValueError("A Messenger setting exceeds the allowed length.")
+        if value:
+            normalized[keys[field]] = value
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for key, value in normalized.items():
+            conn.execute(
+                """
+                INSERT INTO business_settings
+                    (setting_key, setting_value, updated_by, updated_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(setting_key) DO UPDATE SET
+                    setting_value = excluded.setting_value,
+                    updated_by = excluded.updated_by,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (key, value, actor),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def issue_messenger_link_code(outlet_id, *, actor=""):
+    actor = str(actor or "").strip()
+    if len(actor) > 120:
+        raise ValueError("Code issuer name is too long.")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            outlet_id = int(outlet_id)
+        except (TypeError, ValueError):
+            raise ValueError("Choose a valid outlet.") from None
+        outlet = conn.execute(
+            "SELECT id, name FROM outlets WHERE id = ?", (outlet_id,)
+        ).fetchone()
+        if outlet is None:
+            raise ValueError("Outlet not found.")
+        if conn.execute(
+            "SELECT 1 FROM messenger_shop_links WHERE outlet_id = ?",
+            (outlet_id,),
+        ).fetchone():
+            raise ValueError("This outlet is already linked to Messenger.")
+        conn.execute(
+            """
+            UPDATE messenger_link_codes
+            SET expires_at = CURRENT_TIMESTAMP
+            WHERE outlet_id = ? AND used_at IS NULL
+            """,
+            (outlet_id,),
+        )
+        expires_at = (
+            datetime.now(timezone.utc) + timedelta(days=7)
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        for _attempt in range(10):
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO messenger_link_codes
+                        (outlet_id, code, expires_at, created_by)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (outlet_id, code, expires_at, actor),
+                )
+                conn.commit()
+                return {"code": code, "outlet_name": outlet["name"], "expires_at": expires_at}
+            except sqlite3.IntegrityError:
+                continue
+        raise RuntimeError("Could not issue a unique Messenger link code.")
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def link_messenger_outlet(code, chat_user_id):
+    code = str(code or "").strip()
+    chat_user_id = str(chat_user_id or "").strip()
+    if not re.fullmatch(r"\d{6}", code) or not re.fullmatch(r"\d{5,40}", chat_user_id):
+        return "invalid", None
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM messenger_shop_links WHERE chat_user_id = ?",
+            (chat_user_id,),
+        ).fetchone():
+            conn.commit()
+            return "already", None
+        row = conn.execute(
+            """
+            SELECT c.id, c.outlet_id, o.name
+            FROM messenger_link_codes c
+            JOIN outlets o ON o.id = c.outlet_id
+            WHERE c.code = ? AND c.used_at IS NULL
+              AND c.expires_at > CURRENT_TIMESTAMP
+            """,
+            (code,),
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return "invalid", None
+        if conn.execute(
+            "SELECT 1 FROM messenger_shop_links WHERE outlet_id = ?",
+            (row["outlet_id"],),
+        ).fetchone():
+            conn.commit()
+            return "taken", None
+        conn.execute(
+            """
+            INSERT INTO messenger_shop_links (outlet_id, chat_user_id)
+            VALUES (?, ?)
+            """,
+            (row["outlet_id"], chat_user_id),
+        )
+        conn.execute(
+            """
+            UPDATE messenger_link_codes
+            SET used_at = CURRENT_TIMESTAMP, used_by = ?
+            WHERE id = ? AND used_at IS NULL
+            """,
+            (chat_user_id, row["id"]),
+        )
+        conn.execute(
+            "DELETE FROM messenger_chat_sessions WHERE chat_user_id = ?",
+            (chat_user_id,),
+        )
+        conn.commit()
+        return "linked", {"outlet_id": row["outlet_id"], "outlet_name": row["name"]}
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return "taken", None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_messenger_link(chat_user_id):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT l.*, o.name AS outlet_name, o.area, o.shop_type
+            FROM messenger_shop_links l
+            JOIN outlets o ON o.id = l.outlet_id
+            WHERE l.chat_user_id = ?
+            """,
+            (str(chat_user_id),),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def set_messenger_subscription(chat_user_id, subscribed):
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute(
+            """
+            UPDATE messenger_shop_links
+            SET subscribed = ?
+            WHERE chat_user_id = ?
+            """,
+            (1 if subscribed else 0, str(chat_user_id)),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def get_messenger_links():
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT l.*, o.name AS outlet_name, o.area, o.shop_type
+            FROM messenger_shop_links l
+            JOIN outlets o ON o.id = l.outlet_id
+            ORDER BY o.name COLLATE NOCASE, o.area COLLATE NOCASE
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def unlink_messenger_outlet(outlet_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT chat_user_id FROM messenger_shop_links WHERE outlet_id = ?",
+            (outlet_id,),
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return False
+        conn.execute(
+            "DELETE FROM messenger_chat_sessions WHERE chat_user_id = ?",
+            (row["chat_user_id"],),
+        )
+        conn.execute(
+            "DELETE FROM messenger_shop_links WHERE outlet_id = ?",
+            (outlet_id,),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def claim_messenger_event(event_id):
+    event_id = str(event_id or "").strip()
+    if not event_id or len(event_id) > 255:
+        return False
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO messenger_event_log (event_id) VALUES (?)",
+            (event_id,),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def get_messenger_chat_session(chat_user_id):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT s.*, o.name AS outlet_name, o.shop_type
+            FROM messenger_chat_sessions s
+            JOIN outlets o ON o.id = s.outlet_id
+            WHERE s.chat_user_id = ?
+              AND s.updated_at >= datetime('now', '-7 days')
+            """,
+            (str(chat_user_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            cart = json.loads(row["cart_json"] or "[]")
+        except (TypeError, json.JSONDecodeError):
+            raise ValueError("Messenger cart data is invalid.") from None
+        if not isinstance(cart, list):
+            raise ValueError("Messenger cart data is invalid.")
+        return {**dict(row), "cart": cart}
+    finally:
+        conn.close()
+
+
+def save_messenger_chat_session(chat_user_id, outlet_id, cart, idempotency_key=""):
+    if not isinstance(cart, list) or len(cart) > 100:
+        raise ValueError("Messenger cart is invalid.")
+    cart_json = json.dumps(cart, ensure_ascii=False, separators=(",", ":"))
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO messenger_chat_sessions
+                (chat_user_id, outlet_id, cart_json, idempotency_key, updated_at)
+            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(chat_user_id) DO UPDATE SET
+                outlet_id = excluded.outlet_id,
+                cart_json = excluded.cart_json,
+                idempotency_key = excluded.idempotency_key,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (str(chat_user_id), outlet_id, cart_json, str(idempotency_key or "")),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_messenger_products(search, outlet_id, limit=5):
+    search = str(search or "").strip()
+    if len(search) < 2:
+        return []
+    limit = max(1, min(int(limit), 10))
+    conn = get_db_connection()
+    try:
+        outlet = conn.execute(
+            "SELECT shop_type FROM outlets WHERE id = ?", (outlet_id,)
+        ).fetchone()
+        if outlet is None:
+            return []
+        tier = shop_price_tier(outlet["shop_type"]) or "retail"
+        rows = conn.execute(
+            f"""
+            SELECT p.id, p.product_id, p.product_name, p.unit, p.{tier} AS price
+            FROM products p
+            WHERE COALESCE(p.sellable, 1) = 1
+              AND COALESCE(p.{tier}, 0) > 0
+              AND (
+                    p.product_id LIKE ? COLLATE NOCASE
+                    OR p.product_name LIKE ? COLLATE NOCASE
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM supplier_state s
+                  WHERE s.supplier = p.supplier AND s.closed = 1
+              )
+            ORDER BY CASE WHEN p.product_id = ? COLLATE NOCASE THEN 0 ELSE 1 END,
+                     p.product_id COLLATE NOCASE
+            LIMIT ?
+            """,
+            (f"%{search}%", f"%{search}%", search, limit),
+        ).fetchall()
+        return [{**dict(row), "tier": tier} for row in rows]
+    finally:
+        conn.close()
+
+
+def get_mobile_pending_orders(*, rep_id=None, limit=200):
+    limit = max(1, min(int(limit), 500))
+    conn = get_db_connection()
+    try:
+        where_clause = "WHERE o.seller_id = ?" if rep_id is not None else ""
+        params = (rep_id, limit) if rep_id is not None else (limit,)
+        rows = conn.execute(
+            f"""
+            SELECT o.*, r.code AS seller_code, r.name AS seller_name,
+                   COUNT(v.id) AS voucher_count,
+                   SUM(CASE WHEN v.status = 'pending' THEN 1 ELSE 0 END)
+                       AS pending_count,
+                   SUM(CASE WHEN v.status = 'converted' THEN 1 ELSE 0 END)
+                       AS converted_count,
+                   SUM(CASE WHEN v.status = 'cancelled' THEN 1 ELSE 0 END)
+                       AS cancelled_count
+            FROM mobile_pending_orders o
+            JOIN sales_reps r ON r.id = o.seller_id
+            LEFT JOIN mobile_pending_vouchers v ON v.mobile_order_id = o.id
+            {where_clause}
+            GROUP BY o.id
+            ORDER BY CASE WHEN o.status = 'open' THEN 0 ELSE 1 END,
+                     o.created_at DESC, o.id DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def close_mobile_pending_order(mobile_order_id, rep_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        order = conn.execute(
+            """
+            SELECT * FROM mobile_pending_orders
+            WHERE id = ? AND seller_id = ?
+            """,
+            (mobile_order_id, rep_id),
+        ).fetchone()
+        if order is None:
+            raise LookupError("Mobile pending order not found.")
+        if order["status"] == "closed":
+            conn.commit()
+            return dict(order)
+        pending_count = conn.execute(
+            """
+            SELECT COUNT(*) AS count FROM mobile_pending_vouchers
+            WHERE mobile_order_id = ? AND status IN ('pending', 'converting')
+            """,
+            (mobile_order_id,),
+        ).fetchone()["count"]
+        if pending_count:
+            raise ValueError("This Mobile Order still has pending vouchers.")
+        conn.execute(
+            """
+            UPDATE mobile_pending_orders
+            SET status = 'closed', closed_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status = 'open'
+            """,
+            (mobile_order_id,),
+        )
+        closed = conn.execute(
+            "SELECT * FROM mobile_pending_orders WHERE id = ?",
+            (mobile_order_id,),
+        ).fetchone()
+        conn.commit()
+        return dict(closed)
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -6257,7 +7475,7 @@ def claim_mobile_pending_voucher(pending_voucher_id, rep_id):
         items = conn.execute(
             """
             SELECT i.product_pk, i.product_generation, i.quantity, i.tier,
-                   i.product_id, p.sellable
+                   i.product_id, p.sellable, p.generation
             FROM mobile_pending_voucher_items i
             LEFT JOIN products p ON p.id = i.product_pk
             WHERE i.pending_voucher_id = ?
@@ -6269,13 +7487,17 @@ def claim_mobile_pending_voucher(pending_voucher_id, rep_id):
             unavailable = next(
                 (
                     item for item in items
-                    if item["sellable"] is None or not item["sellable"]
+                    if (
+                        item["sellable"] is None
+                        or not item["sellable"]
+                        or item["generation"] != item["product_generation"]
+                    )
                 ),
                 None,
             )
             if unavailable is not None:
                 raise ValueError(
-                    f"{unavailable['product_id']} is inactive or not sellable."
+                    f"{unavailable['product_id']} changed, is inactive, or is not sellable."
                 )
         conn.commit()
         return {**dict(row), "items": [dict(item) for item in items]}
@@ -7350,7 +8572,7 @@ def get_all_reps():
     conn = get_db_connection()
     rows = conn.execute(
         """
-        SELECT id, code, name, active, mobile_username,
+        SELECT id, code, name, active, mobile_username, team,
                CASE WHEN mobile_token_hash IS NOT NULL THEN 1 ELSE 0 END
                    AS mobile_session_active
         FROM sales_reps
@@ -7366,7 +8588,7 @@ def get_active_reps():
     conn = get_db_connection()
     rows = conn.execute(
         """
-        SELECT id, code, name, active
+        SELECT id, code, name, active, team
         FROM sales_reps
         WHERE active = 1
         ORDER BY code ASC, name ASC
@@ -7380,7 +8602,7 @@ def get_rep(rep_id):
     conn = get_db_connection()
     row = conn.execute(
         """
-        SELECT id, code, name, active, mobile_username
+        SELECT id, code, name, active, mobile_username, team
         FROM sales_reps
         WHERE id = ?
         """,
@@ -7400,16 +8622,17 @@ def rep_label(rep):
     return code or name
 
 
-def add_rep(code, name, username=None, password_hash=None):
+def add_rep(code, name, username=None, password_hash=None, team=""):
     conn = get_db_connection()
     conn.execute(
         """
         INSERT INTO sales_reps
-            (code, name, active, mobile_username, mobile_password_hash)
-        VALUES (?, ?, 1, ?, ?)
+            (code, name, active, mobile_username, mobile_password_hash, team)
+        VALUES (?, ?, 1, ?, ?, ?)
         """,
-        (code, name, username, password_hash),
+        (code, name, username, password_hash, str(team or "").strip()),
     )
+    _capture_way_day(conn, _way_local_date())
     conn.commit()
     conn.close()
 
@@ -7417,15 +8640,20 @@ def add_rep(code, name, username=None, password_hash=None):
 _UNSET = object()
 
 
-def update_rep(rep_id, code, name, active, username=_UNSET, password_hash=None):
+def update_rep(
+    rep_id, code, name, active, username=_UNSET, password_hash=None, team=_UNSET
+):
     conn = get_db_connection()
     existing = conn.execute(
-        "SELECT mobile_username, mobile_password_hash, mobile_token_hash FROM sales_reps WHERE id = ?",
+        "SELECT mobile_username, mobile_password_hash, mobile_token_hash, team "
+        "FROM sales_reps WHERE id = ?",
         (rep_id,),
     ).fetchone()
     if existing is None:
         conn.close()
         return
+    if team is _UNSET:
+        team = existing["team"]
 
     if username is _UNSET:
         username = existing["mobile_username"]
@@ -7446,11 +8674,15 @@ def update_rep(rep_id, code, name, active, username=_UNSET, password_hash=None):
         """
         UPDATE sales_reps
         SET code = ?, name = ?, active = ?, mobile_username = ?,
-            mobile_password_hash = ?, mobile_token_hash = ?
+            mobile_password_hash = ?, mobile_token_hash = ?, team = ?
         WHERE id = ?
         """,
-        (code, name, 1 if active else 0, username, password_hash, token_hash, rep_id),
+        (
+            code, name, 1 if active else 0, username, password_hash,
+            token_hash, str(team or "").strip(), rep_id,
+        ),
     )
+    _capture_way_day(conn, _way_local_date())
     conn.commit()
     conn.close()
 
@@ -7469,10 +8701,286 @@ def delete_rep(rep_id):
                 "A rep with delivery history cannot be deleted; deactivate the rep instead."
             )
         conn.execute("DELETE FROM sales_reps WHERE id = ?", (rep_id,))
+        _capture_way_day(conn, _way_local_date())
         conn.commit()
     except Exception:
         conn.rollback()
         raise
+    finally:
+        conn.close()
+
+
+def get_way_plan_admin():
+    conn = get_db_connection()
+    try:
+        ways = conn.execute(
+            "SELECT way, day, areas, fuel FROM way_areas ORDER BY way, day"
+        ).fetchall()
+        rotations = conn.execute(
+            "SELECT team, week, way FROM way_rotation ORDER BY team, week"
+        ).fetchall()
+        teams = set(_way_teams(conn))
+        teams.update(
+            row["team"].strip()
+            for row in conn.execute(
+                "SELECT DISTINCT team FROM sales_reps WHERE TRIM(team) != ''"
+            ).fetchall()
+        )
+        return {
+            "ways": [dict(row) for row in ways],
+            "rotations": {
+                (row["team"], row["week"]): row["way"] for row in rotations
+            },
+            "teams": sorted(teams),
+            "cycle_anchor": _way_anchor(conn).isoformat(),
+        }
+    finally:
+        conn.close()
+
+
+def save_way_plan(areas, fuels, rotations, teams, cycle_anchor):
+    cleaned_teams = sorted({
+        str(team).strip() for team in teams
+        if str(team).strip()
+    })
+    if not cleaned_teams:
+        raise ValueError("At least one sales team is required.")
+    try:
+        anchor = date.fromisoformat(str(cycle_anchor)[:10])
+    except (TypeError, ValueError):
+        raise ValueError("The cycle anchor must be a valid date.")
+    if anchor.weekday() != 0:
+        raise ValueError("The cycle anchor must be a Monday.")
+
+    conn = get_db_connection()
+    try:
+        known_ways = {
+            row["way"] for row in conn.execute(
+                "SELECT DISTINCT way FROM way_areas"
+            ).fetchall()
+        }
+        team_rows = conn.execute(
+            "SELECT DISTINCT team FROM sales_reps WHERE TRIM(team) != ''"
+        ).fetchall()
+        assigned_teams = {row["team"].strip() for row in team_rows}
+        if not assigned_teams.issubset(set(cleaned_teams)):
+            raise ValueError("Keep every team currently assigned to a sales rep.")
+
+        conn.execute("BEGIN")
+        for key, raw_value in areas.items():
+            way, raw_day = key
+            day = int(raw_day)
+            if way not in known_ways or not 1 <= day <= 6:
+                raise ValueError("Invalid Way or weekday.")
+            value = str(raw_value or "").strip()
+            if len(value) > 2000:
+                raise ValueError("Route area text cannot exceed 2,000 characters.")
+            fuel_value = fuels.get((way, str(day)), fuels.get((way, day)))
+            if fuel_value in (None, ""):
+                fuel = None
+            else:
+                try:
+                    fuel = float(fuel_value)
+                except (TypeError, ValueError):
+                    raise ValueError("Fuel must be a non-negative number.")
+                if not math.isfinite(fuel) or fuel < 0:
+                    raise ValueError("Fuel must be a non-negative number.")
+            conn.execute(
+                "UPDATE way_areas SET areas = ?, fuel = ? WHERE way = ? AND day = ?",
+                (value, fuel, way, day),
+            )
+
+        checked_rotations = {}
+        for key, way in rotations.items():
+            team, raw_week = key
+            week = int(raw_week)
+            way = str(way or "").strip()
+            if team not in cleaned_teams or not 1 <= week <= 4:
+                raise ValueError("Invalid sales team or rotation week.")
+            if way and way not in known_ways:
+                raise ValueError("Select a Way that exists in the route plan.")
+            if way:
+                checked_rotations[(team, week)] = way
+
+        conn.execute("DELETE FROM way_rotation")
+        conn.executemany(
+            "INSERT INTO way_rotation(team, week, way) VALUES (?, ?, ?)",
+            [
+                (team, week, way)
+                for (team, week), way in checked_rotations.items()
+            ],
+        )
+        conn.execute(
+            "INSERT INTO way_settings(k, v) VALUES ('teams', ?) "
+            "ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            (json.dumps(cleaned_teams),),
+        )
+        conn.execute(
+            "INSERT INTO way_settings(k, v) VALUES ('cycle_anchor', ?) "
+            "ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            (anchor.isoformat(),),
+        )
+        _capture_way_day(conn, _way_local_date())
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def add_way(way):
+    way = str(way or "").strip()
+    if not way or len(way) > 80:
+        raise ValueError("Way name must be between 1 and 80 characters.")
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM way_areas WHERE way = ? LIMIT 1", (way,)
+        ).fetchone():
+            raise ValueError("That Way already exists.")
+        conn.executemany(
+            "INSERT INTO way_areas(way, day, areas) VALUES (?, ?, '')",
+            [(way, day) for day in range(1, 7)],
+        )
+        conn.execute("DELETE FROM way_seed_deleted WHERE way = ?", (way,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def delete_way(way):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN")
+        deleted = conn.execute(
+            "DELETE FROM way_areas WHERE way = ?", (way,)
+        ).rowcount
+        if not deleted:
+            raise ValueError("Way not found.")
+        conn.execute("DELETE FROM way_rotation WHERE way = ?", (way,))
+        if way in WAY_SEED_AREAS:
+            conn.execute(
+                "INSERT OR IGNORE INTO way_seed_deleted(way) VALUES (?)", (way,)
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_way_plan_for_rep(rep_id, on_date=None):
+    conn = get_db_connection()
+    try:
+        today = on_date or _way_local_date()
+        _capture_way_day(conn, today)
+        conn.commit()
+        rep = conn.execute(
+            "SELECT id, code, name, team, active FROM sales_reps WHERE id = ?",
+            (rep_id,),
+        ).fetchone()
+        if rep is None or not rep["active"] or not rep["team"].strip():
+            return None
+        team = rep["team"].strip()
+        if team == "Mobile-1":
+            return None
+        weekday = today.weekday()
+        if weekday == 6:
+            next_monday = today + timedelta(days=1)
+            next_way = _way_for_team(conn, team, next_monday)
+            next_row = conn.execute(
+                "SELECT areas, fuel FROM way_areas WHERE way = ? AND day = 1",
+                (next_way,),
+            ).fetchone() if next_way else None
+            return {
+                "team": team,
+                "week": _way_week(conn, today),
+                "way": None,
+                "day": None,
+                "areas": None,
+                "fuel": None,
+                "sunday": True,
+                "next": {
+                    "week": _way_week(conn, next_monday),
+                    "way": next_way,
+                    "areas": next_row["areas"] if next_row else "",
+                    "fuel": next_row["fuel"] if next_row else None,
+                },
+            }
+        way = _way_for_team(conn, team, today)
+        row = conn.execute(
+            "SELECT areas, fuel FROM way_areas WHERE way = ? AND day = ?",
+            (way, weekday + 1),
+        ).fetchone() if way else None
+        return {
+            "team": team,
+            "week": _way_week(conn, today),
+            "way": way,
+            "day": weekday + 1,
+            "areas": row["areas"] if row else "",
+            "fuel": row["fuel"] if row else None,
+            "sunday": False,
+            "next": None,
+        }
+    finally:
+        conn.close()
+
+
+def route_way_order(area, order_date=None):
+    order_date = order_date or _way_local_date()
+    conn = get_db_connection()
+    try:
+        return _route_way_order(conn, area, order_date)
+    finally:
+        conn.close()
+
+
+def get_way_assignment_history(date_from=None, date_to=None):
+    try:
+        start = date.fromisoformat(str(date_from)[:10]) if date_from else None
+        end = date.fromisoformat(str(date_to)[:10]) if date_to else None
+    except ValueError:
+        raise ValueError("Way history dates must be valid dates.") from None
+    if start and end and start > end:
+        raise ValueError("The start date must be on or before the end date.")
+
+    conn = get_db_connection()
+    try:
+        _capture_way_day(conn, _way_local_date())
+        conn.commit()
+        query = (
+            "SELECT snap_date, team, week, way, rep_names "
+            "FROM way_assignment_snapshot WHERE 1 = 1"
+        )
+        params = []
+        if start:
+            query += " AND snap_date >= ?"
+            params.append(start.isoformat())
+        if end:
+            query += " AND snap_date <= ?"
+            params.append(end.isoformat())
+        query += " ORDER BY snap_date DESC, team"
+        rows = conn.execute(query, params).fetchall()
+        history = []
+        for row in rows:
+            try:
+                rep_names = json.loads(row["rep_names"] or "[]")
+            except (TypeError, ValueError):
+                rep_names = []
+            history.append({
+                "date": row["snap_date"],
+                "team": row["team"],
+                "week": row["week"],
+                "way": row["way"],
+                "rep_names": rep_names,
+            })
+        return history
     finally:
         conn.close()
 
@@ -7484,7 +8992,7 @@ def delete_rep(rep_id):
 def create_order(
     rep_name, cart_items, outlet_name="", idempotency_key=None,
     invoice_discount=0, *, source="staff", shop_account_id=None,
-    shop_session_version=None, offline=False,
+    shop_session_version=None, offline=False, messenger_outlet_id=None,
 ):
     """Create an order from a list of {"product_pk": int, "quantity": int}.
 
@@ -7512,11 +9020,15 @@ def create_order(
     shop_account = None
     shop_tier = None
     shop_outlet_id = None
+    messenger_tier = None
+    linked_messenger_outlet_id = None
+    self_order_area = ""
+    way_assignment = None
     if source == "shop-account":
         shop_account = conn.execute(
             """
             SELECT a.id, a.outlet_id, a.username, a.active, a.session_version,
-                   o.name AS outlet_name, o.shop_type
+                   o.name AS outlet_name, o.area AS outlet_area, o.shop_type
             FROM shop_accounts a
             JOIN outlets o ON o.id = a.outlet_id
             WHERE a.id = ?
@@ -7539,7 +9051,22 @@ def create_order(
             raise ValueError("The outlet does not have a supported shop price tier.")
         shop_outlet_id = shop_account["outlet_id"]
         outlet_name = shop_account["outlet_name"]
+        self_order_area = shop_account["outlet_area"]
         rep_name = f"Shop account: {shop_account['username']}"
+    elif source == "messenger":
+        outlet = conn.execute(
+            "SELECT id, name, area, shop_type FROM outlets WHERE id = ?",
+            (messenger_outlet_id,),
+        ).fetchone()
+        if outlet is None:
+            conn.rollback()
+            conn.close()
+            raise ValueError("The linked Messenger outlet is no longer available.")
+        messenger_tier = shop_price_tier(outlet["shop_type"]) or "retail"
+        linked_messenger_outlet_id = outlet["id"]
+        outlet_name = outlet["name"]
+        self_order_area = outlet["area"]
+        rep_name = f"Messenger: {outlet_name}"
     elif source != "staff":
         conn.rollback()
         conn.close()
@@ -7585,7 +9112,7 @@ def create_order(
         ).fetchone()
 
         if product is None:
-            if source == "shop-account":
+            if source in {"shop-account", "messenger"}:
                 conn.rollback()
                 conn.close()
                 raise ValueError("An ordered product is no longer available.")
@@ -7594,13 +9121,17 @@ def create_order(
         tier = (
             shop_tier
             if source == "shop-account"
-            else str(entry.get("tier", "retail") or "retail").strip().lower()
+            else (
+                messenger_tier
+                if source == "messenger"
+                else str(entry.get("tier", "retail") or "retail").strip().lower()
+            )
         )
         if tier not in {"retail", "wholesale"}:
             conn.rollback()
             conn.close()
             raise ValueError("Choose a valid price tier.")
-        if source == "shop-account":
+        if source in {"shop-account", "messenger"}:
             supplier_closed = product["supplier"] and conn.execute(
                 "SELECT 1 FROM supplier_state WHERE supplier = ? AND closed = 1",
                 (product["supplier"],),
@@ -7654,6 +9185,7 @@ def create_order(
             "unit_price": unit_price,
             "line_discount": line_discount,
             "actual_base_snapshot": product["actual_base"],
+            "base_price_snapshot": product["base_price"],
         })
 
         total_retail += line_retail
@@ -7693,7 +9225,11 @@ def create_order(
     outlet_id = (
         shop_outlet_id
         if source == "shop-account"
-        else _resolve_outlet_id(conn, outlet_name)
+        else (
+            linked_messenger_outlet_id
+            if source == "messenger"
+            else _resolve_outlet_id(conn, outlet_name)
+        )
     )
     if outlet_id is not None and source != "shop-account":
         outlet_name = conn.execute(
@@ -7704,19 +9240,30 @@ def create_order(
         (rep_name,),
     ).fetchone()
     rep_id = rep["id"] if rep else None
+    sales_team = ""
+    route_way = ""
+    visit_date = None
+    if source in {"shop-account", "messenger"}:
+        way_assignment = _route_way_order(conn, self_order_area, _way_local_date())
+        if way_assignment:
+            rep_id = way_assignment["rep_id"]
+            rep_name = way_assignment["rep_name"]
+            sales_team = way_assignment["team"]
+            route_way = way_assignment["way"]
+            visit_date = way_assignment["visit_date"]
     conn.execute(
         """
         INSERT INTO orders
             (rep_name, outlet_id, outlet_name, total_retail, total_wholesale,
              invoice_discount, total_due, idempotency_key, source, shop_account_id,
-             overstock)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             overstock, sales_team, route_way, visit_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             rep_name, outlet_id, outlet_name, total_retail, total_wholesale,
             invoice_discount, total_due, idempotency_key, source,
             shop_account_id if source == "shop-account" else None,
-            int(overstock),
+            int(overstock), sales_team, route_way, visit_date,
         ),
     )
 
@@ -7736,8 +9283,9 @@ def create_order(
             INSERT INTO order_items
                 (order_id, product_pk, product_generation, product_id, product_name,
                  unit_retail, unit_wholesale, quantity, line_retail, line_wholesale,
-                 selected_tier, unit_price, line_discount, actual_base_snapshot)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 selected_tier, unit_price, line_discount, actual_base_snapshot,
+                 base_price_snapshot)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 order_id,
@@ -7754,6 +9302,7 @@ def create_order(
                 item["unit_price"],
                 item["line_discount"],
                 item["actual_base_snapshot"],
+                item["base_price_snapshot"],
             ),
         )
 
@@ -8790,6 +10339,691 @@ def get_finance_report(start_date, end_date):
             "estimated_after_expenses": estimated_margin - expense_total,
             "products": sold_products,
             "expenses": [dict(row) for row in expense_rows],
+        }
+    finally:
+        conn.close()
+
+
+def get_profit_report(start_date, end_date, interest_summary=None):
+    interest_summary = interest_summary or {"received": 0.0, "paid": 0.0}
+    conn = get_db_connection()
+    try:
+        orders = conn.execute(
+            """
+            SELECT id, rep_name, total_due
+            FROM orders
+            WHERE status = 'Fulfilled'
+              AND date(created_at) BETWEEN ? AND ?
+            ORDER BY id
+            """,
+            (start_date, end_date),
+        ).fetchall()
+        sales = sum(float(order["total_due"] or 0) for order in orders)
+        sales_count = len(orders)
+        order_rep = {
+            order["id"]: order["rep_name"] or "Unknown"
+            for order in orders
+        }
+        reps = {}
+
+        def rep_row(name):
+            return reps.setdefault(
+                name,
+                {
+                    "name": name,
+                    "orders": 0,
+                    "sales": 0.0,
+                    "cogs_actual": 0.0,
+                    "profit_actual": 0.0,
+                    "cogs_base": 0.0,
+                    "profit_base": 0.0,
+                },
+            )
+
+        for order in orders:
+            row = rep_row(order_rep[order["id"]])
+            row["orders"] += 1
+            row["sales"] += float(order["total_due"] or 0)
+
+        line_rows = conn.execute(
+            """
+            SELECT oi.order_id, oi.quantity, oi.actual_base_snapshot,
+                   oi.base_price_snapshot, oi.product_pk, oi.product_generation,
+                   p.actual_base, p.base_price
+            FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            LEFT JOIN products p
+              ON p.id = oi.product_pk
+             AND p.generation = COALESCE(oi.product_generation, 1)
+            WHERE o.status = 'Fulfilled'
+              AND date(o.created_at) BETWEEN ? AND ?
+            """,
+            (start_date, end_date),
+        ).fetchall()
+        cogs_actual = 0.0
+        cogs_base = 0.0
+        actual_fallback_lines = 0
+        base_fallback_lines = 0
+        missing_actual_cost_lines = 0
+        for line in line_rows:
+            quantity = float(line["quantity"] or 0)
+            actual_snapshot = line["actual_base_snapshot"]
+            base_snapshot = line["base_price_snapshot"]
+            actual_unit = (
+                actual_snapshot
+                if actual_snapshot is not None
+                else line["actual_base"]
+            )
+            base_unit = (
+                base_snapshot
+                if base_snapshot is not None
+                else line["base_price"]
+            )
+            if actual_snapshot is None:
+                actual_fallback_lines += 1
+            if base_snapshot is None:
+                base_fallback_lines += 1
+            if actual_unit is None:
+                missing_actual_cost_lines += 1
+                actual_unit = 0
+            if base_unit is None:
+                base_unit = 0
+            actual_cost = quantity * float(actual_unit)
+            base_cost = quantity * float(base_unit)
+            cogs_actual += actual_cost
+            cogs_base += base_cost
+            row = rep_row(order_rep[line["order_id"]])
+            row["cogs_actual"] += actual_cost
+            row["cogs_base"] += base_cost
+
+        checked_returns = conn.execute(
+            """
+            SELECT id, order_id, product_pk, product_generation,
+                   quantity, kind, amount
+            FROM product_returns
+            WHERE status = 'checked'
+              AND date(created_at) BETWEEN ? AND ?
+            ORDER BY id
+            """,
+            (start_date, end_date),
+        ).fetchall()
+        returned_sales = 0.0
+        returned_actual_cost = 0.0
+        returned_base_cost = 0.0
+        for returned in checked_returns:
+            amount = float(returned["amount"] or 0)
+            returned_sales += amount
+            return_rep = order_rep.get(returned["order_id"])
+            if return_rep is None and returned["order_id"] is not None:
+                order_owner = conn.execute(
+                    "SELECT rep_name FROM orders WHERE id = ?",
+                    (returned["order_id"],),
+                ).fetchone()
+                if order_owner:
+                    return_rep = order_owner["rep_name"]
+            row = rep_row(return_rep or "Unknown")
+            row["sales"] -= amount
+            if returned["kind"] != "good":
+                continue
+            original_line = None
+            if returned["order_id"] is not None:
+                original_line = conn.execute(
+                    """
+                    SELECT oi.actual_base_snapshot, oi.base_price_snapshot,
+                           p.actual_base, p.base_price
+                    FROM order_items oi
+                    LEFT JOIN products p
+                      ON p.id = oi.product_pk
+                     AND p.generation = COALESCE(oi.product_generation, 1)
+                    WHERE oi.order_id = ? AND oi.product_pk = ?
+                      AND COALESCE(oi.product_generation, 1) = ?
+                    ORDER BY oi.id
+                    LIMIT 1
+                    """,
+                    (
+                        returned["order_id"],
+                        returned["product_pk"],
+                        returned["product_generation"],
+                    ),
+                ).fetchone()
+            actual_unit = (
+                original_line["actual_base_snapshot"]
+                if original_line
+                and original_line["actual_base_snapshot"] is not None
+                else (original_line["actual_base"] if original_line else None)
+            )
+            base_unit = (
+                original_line["base_price_snapshot"]
+                if original_line
+                and original_line["base_price_snapshot"] is not None
+                else (original_line["base_price"] if original_line else None)
+            )
+            if original_line is None:
+                product = conn.execute(
+                    "SELECT actual_base, base_price FROM products WHERE id = ?",
+                    (returned["product_pk"],),
+                ).fetchone()
+                if product:
+                    actual_unit = product["actual_base"]
+                    base_unit = product["base_price"]
+            returned_quantity = float(returned["quantity"] or 0)
+            actual_cost = returned_quantity * float(actual_unit or 0)
+            base_cost = returned_quantity * float(base_unit or 0)
+            returned_actual_cost += actual_cost
+            returned_base_cost += base_cost
+            row["cogs_actual"] -= actual_cost
+            row["cogs_base"] -= base_cost
+
+        sales -= returned_sales
+        cogs_actual -= returned_actual_cost
+        cogs_base -= returned_base_cost
+        for row in reps.values():
+            row["profit_actual"] = row["sales"] - row["cogs_actual"]
+            row["profit_base"] = row["sales"] - row["cogs_base"]
+        rep_rows = sorted(reps.values(), key=lambda row: -row["sales"])
+
+        expense_categories = conn.execute(
+            """
+            SELECT category, COUNT(*) AS count, COALESCE(SUM(amount), 0) AS amount
+            FROM operating_expenses
+            WHERE spent_on BETWEEN ? AND ?
+            GROUP BY category
+            ORDER BY amount DESC, category COLLATE NOCASE
+            """,
+            (start_date, end_date),
+        ).fetchall()
+        expense_total = sum(float(row["amount"] or 0) for row in expense_categories)
+        purchase_extras = conn.execute(
+            """
+            SELECT COUNT(*) AS count, COALESCE(SUM(extra_cost), 0) AS amount
+            FROM purchase_orders
+            WHERE status = 'received'
+              AND checked_at IS NOT NULL
+              AND extra_cost > 0
+              AND date(COALESCE(received_at, order_date)) BETWEEN ? AND ?
+            """,
+            (start_date, end_date),
+        ).fetchone()
+        cash_in = conn.execute(
+            """
+            SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS amount
+            FROM order_payments
+            WHERE paid_on BETWEEN ? AND ?
+            """,
+            (start_date, end_date),
+        ).fetchone()
+        cash_in_methods = conn.execute(
+            """
+            SELECT method, COUNT(*) AS count, COALESCE(SUM(amount), 0) AS amount
+            FROM order_payments
+            WHERE paid_on BETWEEN ? AND ?
+            GROUP BY method
+            ORDER BY method
+            """,
+            (start_date, end_date),
+        ).fetchall()
+        supplier_paid = conn.execute(
+            """
+            SELECT COUNT(*) AS count, COALESCE(SUM(final_amount), 0) AS amount
+            FROM supplier_settlements
+            WHERE status = 'paid'
+              AND paid_at BETWEEN ? AND ?
+            """,
+            (start_date, end_date),
+        ).fetchone()
+        outstanding = conn.execute(
+            """
+            SELECT COUNT(*) AS count,
+                   COALESCE(SUM(
+                       o.total_due - COALESCE((
+                           SELECT SUM(p.amount)
+                           FROM order_payments p
+                           WHERE p.order_id = o.id
+                       ), 0)
+                   ), 0) AS amount
+            FROM orders o
+            WHERE o.status = 'Fulfilled'
+              AND o.total_due - COALESCE((
+                  SELECT SUM(p.amount)
+                  FROM order_payments p
+                  WHERE p.order_id = o.id
+              ), 0) > 0.5
+            """
+        ).fetchone()
+        actual_profit = sales - cogs_actual
+        base_profit = sales - cogs_base
+        interest_received = float(interest_summary.get("received", 0) or 0)
+        interest_paid = float(interest_summary.get("paid", 0) or 0)
+        extra_total = float(purchase_extras["amount"] or 0)
+        net_actual = (
+            actual_profit - extra_total - expense_total
+            + interest_received - interest_paid
+        )
+        net_base = (
+            base_profit - extra_total - expense_total
+            + interest_received - interest_paid
+        )
+        return {
+            "start_date": start_date,
+            "end_date": end_date,
+            "sales": sales,
+            "sales_count": sales_count,
+            "returned_sales": returned_sales,
+            "cogs_actual": cogs_actual,
+            "cogs_base": cogs_base,
+            "actual_profit": actual_profit,
+            "base_profit": base_profit,
+            "actual_margin_pct": actual_profit / sales * 100 if sales else 0,
+            "base_margin_pct": base_profit / sales * 100 if sales else 0,
+            "actual_fallback_lines": actual_fallback_lines,
+            "base_fallback_lines": base_fallback_lines,
+            "missing_actual_cost_lines": missing_actual_cost_lines,
+            "expense_categories": [dict(row) for row in expense_categories],
+            "expense_total": expense_total,
+            "purchase_extras": dict(purchase_extras),
+            "cash_in": dict(cash_in),
+            "cash_in_methods": [dict(row) for row in cash_in_methods],
+            "supplier_paid": dict(supplier_paid),
+            "cash_movement": (
+                float(cash_in["amount"] or 0)
+                - float(supplier_paid["amount"] or 0)
+                - expense_total
+            ),
+            "outstanding": dict(outstanding),
+            "interest_received": interest_received,
+            "interest_paid": interest_paid,
+            "net_actual": net_actual,
+            "net_base": net_base,
+            "net_actual_margin_pct": net_actual / sales * 100 if sales else 0,
+            "net_base_margin_pct": net_base / sales * 100 if sales else 0,
+            "reps": rep_rows,
+        }
+    finally:
+        conn.close()
+
+
+def _sales_analysis_ranked(rows):
+    ranked = sorted(rows, key=lambda row: (-row["value"], row["name"].casefold()))
+    for rank, row in enumerate(ranked, start=1):
+        row["rank"] = rank
+    count = len(ranked)
+    first_cut = max(1, count // 3) if count else 0
+    second_cut = max(first_cut, (2 * count) // 3) if count else 0
+    for index, row in enumerate(ranked):
+        row["band"] = (
+            "top" if index < first_cut
+            else "middle" if index < second_cut
+            else "bottom"
+        )
+    return ranked
+
+
+def get_sales_analysis(month):
+    month = str(month or "").strip()
+    try:
+        start = datetime.strptime(month, "%Y-%m").date().replace(day=1)
+    except ValueError:
+        start = date.today().replace(day=1)
+        month = start.strftime("%Y-%m")
+    next_month = (
+        start.replace(year=start.year + 1, month=1)
+        if start.month == 12
+        else start.replace(month=start.month + 1)
+    )
+    end = next_month - timedelta(days=1)
+    start_date, end_date = start.isoformat(), end.isoformat()
+    conn = get_db_connection()
+    try:
+        visited_rows = conn.execute(
+            """
+            SELECT o.id, o.name, o.area, COALESCE(o.shop_type, 'Unspecified') AS shop_type,
+                   COUNT(v.id) AS visits,
+                   SUM(CASE WHEN v.visit_type = 'order' THEN 1 ELSE 0 END) AS order_visits
+            FROM outlet_visits v
+            JOIN outlets o ON o.id = v.outlet_id
+            WHERE date(v.visited_at) BETWEEN ? AND ?
+            GROUP BY o.id
+            ORDER BY visits DESC, o.name COLLATE NOCASE
+            """,
+            (start_date, end_date),
+        ).fetchall()
+        outlet_rows = conn.execute(
+            "SELECT id, name, shop_type FROM outlets"
+        ).fetchall()
+        outlet_ids_by_name = {}
+        for outlet in outlet_rows:
+            outlet_ids_by_name.setdefault(
+                str(outlet["name"] or "").strip().casefold(), []
+            ).append(outlet["id"])
+        purchases_by_outlet = {}
+        for order in conn.execute(
+            """
+            SELECT outlet_id, outlet_name, COUNT(*) AS count
+            FROM orders
+            WHERE status != 'Cancelled'
+              AND date(created_at) BETWEEN ? AND ?
+            GROUP BY outlet_id, outlet_name
+            """,
+            (start_date, end_date),
+        ).fetchall():
+            outlet_id = order["outlet_id"]
+            if outlet_id is None:
+                matching_ids = outlet_ids_by_name.get(
+                    str(order["outlet_name"] or "").strip().casefold(), []
+                )
+                outlet_id = matching_ids[0] if len(matching_ids) == 1 else None
+            if outlet_id is not None:
+                purchases_by_outlet[outlet_id] = (
+                    purchases_by_outlet.get(outlet_id, 0)
+                    + int(order["count"] or 0)
+                )
+
+        visit_rows = [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "area": row["area"] or "",
+                "shop_type": row["shop_type"] or "Unspecified",
+                "visits": int(row["visits"] or 0),
+                "order_visits": int(row["order_visits"] or 0),
+            }
+            for row in visited_rows
+        ]
+        ranked_visits = _sales_analysis_ranked([
+            {**row, "value": row["visits"]}
+            for row in visit_rows
+        ])
+        shops_by_type = {}
+        for visited in visit_rows:
+            shop_type = visited["shop_type"]
+            shops_by_type.setdefault(shop_type, [])
+            purchases = purchases_by_outlet.get(visited["id"], 0)
+            shops_by_type[shop_type].append({
+                "id": visited["id"],
+                "name": visited["name"],
+                "area": visited["area"],
+                "purchases": purchases,
+                "value": purchases,
+            })
+        for shop_type, shops in shops_by_type.items():
+            shops_by_type[shop_type] = {
+                "ranked": _sales_analysis_ranked(
+                    [shop for shop in shops if shop["purchases"] > 0]
+                ),
+                "never": sorted(
+                    [shop for shop in shops if shop["purchases"] == 0],
+                    key=lambda shop: shop["name"].casefold(),
+                ),
+                "total_purchases": sum(shop["purchases"] for shop in shops),
+            }
+
+        current_products = conn.execute(
+            """
+            SELECT id, generation, product_id, product_name, unit,
+                   COALESCE(sellable, 1) AS sellable, actual_base
+            FROM products
+            ORDER BY product_name COLLATE NOCASE
+            """
+        ).fetchall()
+
+        def product_quantities(month_only):
+            date_filter = (
+                "AND date(o.created_at) BETWEEN ? AND ?" if month_only else ""
+            )
+            params = (start_date, end_date) if month_only else ()
+            rows = conn.execute(
+                f"""
+                SELECT oi.product_pk, COALESCE(oi.product_generation, 1) AS generation,
+                       oi.product_id, oi.product_name, SUM(oi.quantity) AS quantity
+                FROM order_items oi
+                JOIN orders o ON o.id = oi.order_id
+                WHERE o.status != 'Cancelled' {date_filter}
+                GROUP BY oi.product_pk, COALESCE(oi.product_generation, 1),
+                         oi.product_id, oi.product_name
+                """,
+                params,
+            ).fetchall()
+            return_rows = conn.execute(
+                """
+                SELECT product_pk, product_generation, SUM(quantity) AS quantity
+                FROM product_returns
+                WHERE status = 'checked'
+                  AND (? = 0 OR date(created_at) BETWEEN ? AND ?)
+                GROUP BY product_pk, product_generation
+                """,
+                (int(month_only), start_date, end_date),
+            ).fetchall()
+            returned = {
+                (row["product_pk"], row["product_generation"]): float(row["quantity"] or 0)
+                for row in return_rows
+            }
+            result = {}
+            for row in rows:
+                key = (row["product_pk"], row["generation"])
+                result[key] = {
+                    "id": row["product_id"] or "",
+                    "name": row["product_name"] or "",
+                    "unit": "",
+                    "sellable": 1,
+                    "quantity": float(row["quantity"] or 0) - returned.get(key, 0),
+                }
+            for product in current_products:
+                key = (product["id"], product["generation"])
+                result.setdefault(
+                    key,
+                    {
+                        "id": product["product_id"],
+                        "name": product["product_name"],
+                        "unit": product["unit"] or "",
+                        "sellable": product["sellable"],
+                        "quantity": 0.0,
+                    },
+                )
+            ranked = []
+            unsold = []
+            for product in result.values():
+                quantity = product["quantity"]
+                if isinstance(quantity, float) and quantity.is_integer():
+                    quantity = int(quantity)
+                record = {
+                    **product,
+                    "quantity": quantity,
+                    "value": quantity,
+                }
+                if quantity > 0:
+                    ranked.append(record)
+                elif quantity == 0 and product["sellable"]:
+                    unsold.append(record)
+            return {
+                "ranked": _sales_analysis_ranked(ranked),
+                "unsold": sorted(unsold, key=lambda item: item["name"].casefold()),
+                "total_quantity": sum(item["quantity"] for item in result.values()),
+            }
+
+        products_all = product_quantities(False)
+        products_month = product_quantities(True)
+
+        profit_lines = conn.execute(
+            """
+            SELECT oi.id, oi.order_id, oi.product_pk,
+                   COALESCE(oi.product_generation, 1) AS generation,
+                   oi.product_id, oi.product_name, oi.quantity, oi.unit_price,
+                   oi.line_discount, oi.actual_base_snapshot,
+                   p.actual_base, o.invoice_discount
+            FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            LEFT JOIN products p
+              ON p.id = oi.product_pk
+             AND p.generation = COALESCE(oi.product_generation, 1)
+            WHERE o.status = 'Fulfilled'
+              AND date(o.created_at) BETWEEN ? AND ?
+            ORDER BY oi.order_id, oi.id
+            """,
+            (start_date, end_date),
+        ).fetchall()
+        gross_by_order = {}
+        for line in profit_lines:
+            gross_by_order[line["order_id"]] = (
+                gross_by_order.get(line["order_id"], 0.0)
+                + float(line["unit_price"] or 0) * float(line["quantity"] or 0)
+            )
+        profit_by_product = {}
+        missing_cost_lines = 0
+        for line in profit_lines:
+            key = (line["product_pk"], line["generation"])
+            product = profit_by_product.setdefault(
+                key,
+                {
+                    "id": line["product_id"] or "",
+                    "name": line["product_name"] or "",
+                    "profit": 0.0,
+                    "value": 0.0,
+                },
+            )
+            line_gross = float(line["unit_price"] or 0) * float(line["quantity"] or 0)
+            gross = gross_by_order.get(line["order_id"], 0)
+            invoice_discount = float(line["invoice_discount"] or 0)
+            allocated_discount = invoice_discount * line_gross / gross if gross else 0
+            unit_cost = (
+                line["actual_base_snapshot"]
+                if line["actual_base_snapshot"] is not None
+                else line["actual_base"]
+            )
+            if unit_cost is None:
+                missing_cost_lines += 1
+                unit_cost = 0
+            profit = (
+                line_gross
+                - float(line["line_discount"] or 0)
+                - allocated_discount
+                - float(unit_cost) * float(line["quantity"] or 0)
+            )
+            product["profit"] += profit
+            product["value"] = product["profit"]
+
+        checked_returns = conn.execute(
+            """
+            SELECT order_id, product_pk, product_generation, product_id,
+                   product_name, quantity, kind, amount
+            FROM product_returns
+            WHERE status = 'checked'
+              AND date(created_at) BETWEEN ? AND ?
+            """,
+            (start_date, end_date),
+        ).fetchall()
+        for returned in checked_returns:
+            key = (returned["product_pk"], returned["product_generation"])
+            product = profit_by_product.get(key)
+            if product is None:
+                current = conn.execute(
+                    """
+                    SELECT product_id, product_name, actual_base
+                    FROM products
+                    WHERE id = ? AND generation = ?
+                    """,
+                    (returned["product_pk"], returned["product_generation"]),
+                ).fetchone()
+                if current is None:
+                    continue
+                product = profit_by_product.setdefault(
+                    key,
+                    {
+                        "id": current["product_id"],
+                        "name": current["product_name"],
+                        "profit": 0.0,
+                        "value": 0.0,
+                    },
+                )
+                current_cost = current["actual_base"]
+            else:
+                current = conn.execute(
+                    """
+                    SELECT actual_base FROM products
+                    WHERE id = ? AND generation = ?
+                    """,
+                    (returned["product_pk"], returned["product_generation"]),
+                ).fetchone()
+                current_cost = current["actual_base"] if current else 0
+            returned_cost = 0.0
+            if returned["kind"] == "good":
+                original_line = None
+                if returned["order_id"] is not None:
+                    original_line = conn.execute(
+                        """
+                        SELECT oi.actual_base_snapshot, p.actual_base
+                        FROM order_items oi
+                        LEFT JOIN products p
+                          ON p.id = oi.product_pk
+                         AND p.generation = COALESCE(oi.product_generation, 1)
+                        WHERE oi.order_id = ? AND oi.product_pk = ?
+                          AND COALESCE(oi.product_generation, 1) = ?
+                        ORDER BY oi.id
+                        LIMIT 1
+                        """,
+                        (
+                            returned["order_id"],
+                            returned["product_pk"],
+                            returned["product_generation"],
+                        ),
+                    ).fetchone()
+                cost = (
+                    original_line["actual_base_snapshot"]
+                    if original_line
+                    and original_line["actual_base_snapshot"] is not None
+                    else (
+                        original_line["actual_base"]
+                        if original_line
+                        else current_cost
+                    )
+                )
+                returned_cost = float(returned["quantity"] or 0) * float(cost or 0)
+            product["profit"] += -float(returned["amount"] or 0) + returned_cost
+            product["value"] = product["profit"]
+
+        expenses = conn.execute(
+            """
+            SELECT category, COUNT(*) AS count, COALESCE(SUM(amount), 0) AS amount
+            FROM operating_expenses
+            WHERE spent_on BETWEEN ? AND ?
+            GROUP BY category
+            ORDER BY amount DESC, category COLLATE NOCASE
+            """,
+            (start_date, end_date),
+        ).fetchall()
+        expense_rows = _sales_analysis_ranked([
+            {
+                "name": row["category"],
+                "count": row["count"],
+                "amount": float(row["amount"] or 0),
+                "value": float(row["amount"] or 0),
+            }
+            for row in expenses
+        ])
+        return {
+            "month": month,
+            "shops": {
+                "by_type": shops_by_type,
+                "total_purchases": sum(
+                    shop["total_purchases"] for shop in shops_by_type.values()
+                ),
+            },
+            "visits": {
+                "ranked": ranked_visits,
+                "total": sum(row["visits"] for row in visit_rows),
+            },
+            "products_all": products_all,
+            "products_month": products_month,
+            "profit": {
+                "ranked": _sales_analysis_ranked(list(profit_by_product.values())),
+                "total": sum(
+                    product["profit"] for product in profit_by_product.values()
+                ),
+                "missing_cost_lines": missing_cost_lines,
+            },
+            "expenses": {
+                "ranked": expense_rows,
+                "total": sum(row["amount"] for row in expense_rows),
+            },
         }
     finally:
         conn.close()

@@ -41,6 +41,13 @@
                     </div>
 
                     <div class="col-md-6">
+                        <label class="form-label fw-semibold">Way Plan team</label>
+                        <input type="text" name="team" class="form-control" placeholder="e.g. T-1"
+                               value="{{ rep['team'] if rep else '' }}">
+                        <div class="form-text">Optional. Assign a team to show this rep's route and fuel for the day.</div>
+                    </div>
+
+                    <div class="col-md-6">
                         <label class="form-label fw-semibold">Mobile app username</label>
                         <input type="text" name="mobile_username" class="form-control" autocomplete="off"
                                placeholder="e.g. myu.latt" value="{{ rep['mobile_username'] if rep else '' }}">
