@@ -81,8 +81,9 @@ Browser / installed PWA
   audit feed; future-dated expenses are rejected.
 - **Admin (`/admin/...`)**: permission-gated catalog, inventory, order,
   finance, delivery GPS discrepancy review, staff-account, and
-  role/permission management. Owners can set the shared workspace accent
-  palette at `/admin/theme`; the selection is stored in `business_settings`.
+  role/permission management. Owners can set the shared accent palette for
+  catalog and control-center buttons, navigation, highlights, and surfaces at
+  `/admin/theme`; the selection is stored in `business_settings`.
   Finance staff can review open orders affected by rising Actual Base costs
   and mark product cost changes for selling-price review at `/admin/at-risk`.
 - **Team announcements (`/admin/announcements`)**: authorized staff can read
@@ -213,7 +214,7 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 
 | Template | Used for |
 |---|---|
-| `base.html` | Shared document shell, PWA metadata, Bootstrap/font/CSS includes, flash messages, permission-filtered admin sidebar, collapsed settings menus for language selection, shared catalog JavaScript, and service-worker registration. |
+| `base.html` | Shared document shell, PWA metadata, Bootstrap/font/CSS includes, flash messages, permission-filtered admin sidebar, owner/staff account menu for settings and session actions, mobile workspace return-to-catalog bar, shared catalog JavaScript, and service-worker registration. |
 | `index.html` | Private List/catalog view: category rail, search/sort/status filters, product cards, prices, price-change badges, copy action, per-card quantities, desktop order summary, fixed navigation, responsive cart summary, back-to-top control, and link to catalog updates. Loads order, precache, and status scripts. |
 | `catalog_updates.html` | Permission-protected catalog activity page with grouped summary, full update feed, pagination, and device/app settings. |
 | `product_detail.html` | Public product detail card, optional image/placeholder, description, price/status, copy/order controls, shared tab bar and order modal. |
@@ -226,7 +227,7 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `logout.html` | Clears private PWA caches before redirecting to sign-in. |
 | `admin_users.html` | Create, edit, disable, and reset passwords for staff accounts. |
 | `admin_roles.html` | Create roles and edit permission assignments. |
-| `admin_theme.html` | Owner-only selection of the shared workspace accent-color palette. |
+| `admin_theme.html` | Owner-only selection of the shared catalog and control-center accent palette. |
 | `access_denied.html` | Signed-in state for accounts with no enabled workspace permission. |
 | `admin.html` | Admin overview: today's order stats, catalog health, quick links, recent orders, source-file status, exports/audit/bulk-image actions, and thumbnail-cache clearing. |
 | `admin_products.html` | Product table with client-side search/status filtering and Edit/Image/Delete actions. |

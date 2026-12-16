@@ -32,6 +32,20 @@ def test_owner_can_save_workspace_theme(theme_client):
     assert workspace_page.status_code == 200
     assert b'<meta name="theme-color" content="#2563eb">' in workspace_page.data
     assert b"--primary: #2563eb" in workspace_page.data
+    assert b"--admin-accent: #2563eb" in workspace_page.data
+    assert b"--admin-accent-light: #3b82f6" in workspace_page.data
+    assert b"--bs-primary: #2563eb" in workspace_page.data
+    assert b"css/ui-reboot.css?v=17" in workspace_page.data
+
+    inventory_page = client.get("/admin/inventory")
+    assert inventory_page.status_code == 200
+    assert b"--admin-accent: #2563eb" in inventory_page.data
+    assert b"css/ui-reboot.css?v=17" in inventory_page.data
+    assert b'class="admin-account-menu"' in inventory_page.data
+    assert b'href="/admin/theme"' in inventory_page.data
+    assert b'href="/logout"' in inventory_page.data
+    assert b'class="admin-mobile-bottom-bar"' in inventory_page.data
+    assert b"Back to catalog" in inventory_page.data
 
 
 def test_unknown_theme_is_rejected_without_changing_saved_theme(theme_client):

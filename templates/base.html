@@ -45,7 +45,7 @@
     {% if admin_ui %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css', v='36') }}">
     {% endif %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-reboot.css', v='15') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-reboot.css', v='17') }}">
     <style>
         :root {
             --ocean: {{ app_theme.accent }};
@@ -58,10 +58,16 @@
             --primary-soft: {{ app_theme.accent_soft }};
             --primary-border: {{ app_theme.accent_border }};
             --primary-rgb: {{ app_theme.accent_rgb }};
+            --bs-primary: {{ app_theme.accent }};
+            --bs-primary-rgb: {{ app_theme.accent_rgb }};
+            --bs-link-color: {{ app_theme.accent }};
+            --bs-link-hover-color: {{ app_theme.accent_dark }};
             --soft-blue: rgba(var(--primary-rgb), .08);
             --admin-accent: {{ app_theme.accent }};
             --admin-accent-dark: {{ app_theme.accent_dark }};
+            --admin-accent-light: {{ app_theme.accent_light }};
             --admin-accent-soft: {{ app_theme.accent_soft }};
+            --admin-accent-rgb: {{ app_theme.accent_rgb }};
         }
     </style>
 </head>
@@ -75,10 +81,42 @@
             <span class="admin-brand-mark"><i class="bi bi-box-seam"></i></span>
             <span><strong>GTM</strong><small>Control Center</small></span>
         </a>
-        <div class="admin-staff-badge" title="{{ current_staff.display_name }} · {{ current_staff.role_label }}" aria-label="Signed in as {{ current_staff.display_name }}, role {{ current_staff.role_label }}">
-            <span class="admin-staff-icon"><i class="bi bi-person-circle"></i></span>
-            <span class="admin-staff-details"><strong>{{ current_staff.display_name }}</strong><small>{{ current_staff.role_label }}</small></span>
-        </div>
+        <details class="admin-account-menu">
+            <summary class="admin-staff-badge" title="{{ current_staff.display_name }} · {{ current_staff.role_label }}" aria-label="Account options for {{ current_staff.display_name }}">
+                <span class="admin-staff-icon"><i class="bi bi-person-circle"></i></span>
+                <span class="admin-staff-details"><strong>{{ current_staff.display_name }}</strong><small>{{ current_staff.role_label }}</small></span>
+                <i class="bi bi-chevron-down admin-account-chevron" aria-hidden="true"></i>
+            </summary>
+            <div class="admin-account-panel">
+                <div class="admin-account-panel-heading">
+                    <strong>{{ current_staff.display_name }}</strong>
+                    <small>{{ current_staff.role_label }}</small>
+                </div>
+                <div class="admin-account-panel-section">
+                    <span class="admin-account-section-label">Settings</span>
+                    {% if staff_can('business.manage') %}
+                    <a href="{{ url_for('admin_business_profile') }}"><i class="bi bi-building"></i><span>Business profile</span></a>
+                    {% endif %}
+                    {% if current_staff.is_legacy_admin or current_staff.role_name == 'owner' %}
+                    <a href="{{ url_for('admin_theme') }}"><i class="bi bi-palette"></i><span>Theme &amp; appearance</span></a>
+                    {% endif %}
+                    <label class="admin-account-language" for="uiLanguage">
+                        <span>Language</span>
+                        <select id="uiLanguage" data-language-selector aria-label="Language">
+                            {% for code, label in ui_languages %}
+                            <option value="{{ code }}" {% if ui_language == code %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                </div>
+                <div class="admin-account-panel-actions">
+                    {% if staff_can('catalog.view') %}
+                    <a href="{{ url_for('home') }}"><i class="bi bi-shop-window"></i><span>Open catalog</span></a>
+                    {% endif %}
+                    <a href="{{ url_for('logout') }}"><i class="bi bi-box-arrow-right"></i><span>Log out</span></a>
+                </div>
+            </div>
+        </details>
 
         <div class="admin-sidebar-label">Workspace</div>
         <nav class="admin-side-nav" aria-label="Admin navigation">
@@ -181,39 +219,6 @@
             {% endif %}
         </nav>
 
-        <div class="admin-sidebar-footer">
-            <details class="admin-settings-menu">
-                <summary><i class="bi bi-gear"></i><span>Settings</span></summary>
-                <div class="admin-settings-panel">
-                    {% if staff_can('business.manage') %}
-                    <a class="admin-theme-settings-link {% if request.endpoint == 'admin_business_profile' %}active{% endif %}"
-                       href="{{ url_for('admin_business_profile') }}">
-                        <i class="bi bi-building"></i><span>Business profile</span>
-                    </a>
-                    {% endif %}
-                    <label class="ui-language-control" for="uiLanguage">
-                        <span>Language</span>
-                        <select id="uiLanguage" data-language-selector aria-label="Language">
-                            {% for code, label in ui_languages %}
-                            <option value="{{ code }}" {% if ui_language == code %}selected{% endif %}>{{ label }}</option>
-                            {% endfor %}
-                        </select>
-                    </label>
-                    {% if current_staff and (current_staff.is_legacy_admin or current_staff.role_name == 'owner') %}
-                    <a class="admin-theme-settings-link {% if request.endpoint == 'admin_theme' %}active{% endif %}"
-                       href="{{ url_for('admin_theme') }}">
-                        <i class="bi bi-palette"></i><span>Theme &amp; appearance</span>
-                    </a>
-                    {% endif %}
-                </div>
-            </details>
-            <div class="admin-sidebar-footer-actions">
-                {% if staff_can('catalog.view') %}
-                <a class="admin-catalog-link" href="{{ url_for('home') }}"><i class="bi bi-shop-window"></i><span>Open catalog</span><i class="bi bi-arrow-up-right"></i></a>
-                {% endif %}
-                <a class="admin-logout-link" href="{{ url_for('logout') }}"><i class="bi bi-box-arrow-right"></i><span>Log out</span></a>
-            </div>
-        </div>
     </aside>
 
     <main class="admin-workspace">
@@ -261,6 +266,11 @@
 
 {% if admin_ui %}
     </main>
+    {% if staff_can('catalog.view') %}
+    <nav class="admin-mobile-bottom-bar" aria-label="Workspace shortcuts">
+        <a href="{{ url_for('home') }}"><i class="bi bi-arrow-left"></i><span>Back to catalog</span></a>
+    </nav>
+    {% endif %}
 </div>
 <div class="modal fade" id="adminConfirmModal" tabindex="-1" aria-labelledby="adminConfirmTitle" aria-describedby="adminConfirmMessage" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">

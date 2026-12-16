@@ -17,9 +17,56 @@ def _connection():
     return db.get_db_connection()
 
 
+def _migrate_legacy_column_names(conn):
+    legacy_columns = {
+        "money_entries": {
+            "edate": "entry_date",
+            "grp": "group_key",
+            "by_user": "actor",
+            "denom": "denomination_json",
+        },
+        "cashbox_days": {
+            "cdate": "cash_date",
+            "diff": "difference",
+            "diff_reason": "difference_reason",
+        },
+        "cashbox_entries": {
+            "edate": "entry_date",
+            "dest": "destination",
+            "by_user": "actor",
+            "denom": "denomination_json",
+        },
+    }
+    optional_columns = {
+        "money_entries": {"denomination_json": "TEXT"},
+        "cashbox_days": {"opening_denom": "TEXT"},
+        "cashbox_entries": {"denomination_json": "TEXT"},
+    }
+    for table in legacy_columns.keys() | optional_columns.keys():
+        columns = {
+            row["name"] for row in conn.execute(
+                f'PRAGMA table_info("{table}")'
+            ).fetchall()
+        }
+        for old_name, new_name in legacy_columns[table].items():
+            if old_name in columns and new_name not in columns:
+                conn.execute(
+                    f'ALTER TABLE "{table}" RENAME COLUMN "{old_name}" TO "{new_name}"'
+                )
+                columns.remove(old_name)
+                columns.add(new_name)
+        for column, definition in optional_columns[table].items():
+            if columns and column not in columns:
+                conn.execute(
+                    f'ALTER TABLE "{table}" ADD COLUMN "{column}" {definition}'
+                )
+                columns.add(column)
+
+
 def _ensure_schema():
     conn = _connection()
     try:
+        _migrate_legacy_column_names(conn)
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS money_entries (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

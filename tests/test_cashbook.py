@@ -1,5 +1,7 @@
+import sqlite3
 from datetime import date
 
+import cashbook
 import db
 import pytest
 from app import app
@@ -15,6 +17,128 @@ def cashbook_client(tmp_path, monkeypatch):
             session["admin"] = True
             session["admin_username"] = "counting.staff"
         yield client
+
+
+def test_cashbook_schema_migrates_legacy_column_names(tmp_path, monkeypatch):
+    database_path = tmp_path / "legacy-cashbook.db"
+    monkeypatch.setattr(db, "DATABASE_FILE", str(database_path))
+    with sqlite3.connect(database_path) as conn:
+        conn.executescript("""
+            CREATE TABLE money_entries (
+                id INTEGER PRIMARY KEY, edate TEXT, grp TEXT, direction TEXT,
+                amount REAL, note TEXT, by_user TEXT, created_at TEXT, denom TEXT
+            );
+            INSERT INTO money_entries
+                VALUES (1, '2026-12-16', 'cash', 'in', 25, 'sale', 'owner',
+                        '2026-12-16 10:00:00', '{"1000":25}');
+            CREATE TABLE cashbox_days (
+                cdate TEXT PRIMARY KEY, opening REAL, status TEXT,
+                book_closing REAL, counted REAL, diff REAL, diff_reason TEXT,
+                counted_denom TEXT, counted_by TEXT, verified_by TEXT,
+                verified_at TEXT, created_at TEXT, opening_denom TEXT
+            );
+            INSERT INTO cashbox_days
+                VALUES ('2026-12-16', 100, 'counted', 125, 120, -5,
+                        'short count', NULL, 'staff-a', NULL, NULL,
+                        '2026-12-16 10:00:00', '{"100":1}');
+            CREATE TABLE cashbox_entries (
+                id INTEGER PRIMARY KEY, edate TEXT, kind TEXT, direction TEXT,
+                dest TEXT, amount REAL, note TEXT, by_user TEXT, created_at TEXT,
+                denom TEXT
+            );
+            INSERT INTO cashbox_entries
+                VALUES (1, '2026-12-16', 'manual', 'in', NULL, 25, 'sale',
+                        'owner', '2026-12-16 10:00:00', '{"1000":25}');
+            CREATE TABLE operating_expenses (
+                id INTEGER PRIMARY KEY, spent_on TEXT, category TEXT,
+                amount REAL, note TEXT, created_by TEXT
+            );
+        """)
+
+    cashbook._ensure_schema()
+
+    conn = db.get_db_connection()
+    try:
+        money_entry = conn.execute(
+            """
+            SELECT entry_date, group_key, direction, amount, actor,
+                   denomination_json
+            FROM money_entries WHERE id=1
+            """
+        ).fetchone()
+        cashbox_day = conn.execute(
+            """
+            SELECT cash_date, difference, difference_reason, opening_denom
+            FROM cashbox_days WHERE cash_date='2026-12-16'
+            """
+        ).fetchone()
+        cashbox_entry = conn.execute(
+            """
+            SELECT entry_date, destination, amount, actor, denomination_json
+            FROM cashbox_entries WHERE id=1
+            """
+        ).fetchone()
+        assert tuple(money_entry) == (
+            "2026-12-16", "cash", "in", 25, "owner", '{"1000":25}'
+        )
+        assert tuple(cashbox_day) == (
+            "2026-12-16", -5, "short count", '{"100":1}'
+        )
+        assert tuple(cashbox_entry) == (
+            "2026-12-16", None, 25, "owner", '{"1000":25}'
+        )
+    finally:
+        conn.close()
+
+
+def test_cashbook_schema_adds_optional_columns_missing_from_older_database(
+    tmp_path, monkeypatch
+):
+    database_path = tmp_path / "older-cashbook.db"
+    monkeypatch.setattr(db, "DATABASE_FILE", str(database_path))
+    with sqlite3.connect(database_path) as conn:
+        conn.executescript("""
+            CREATE TABLE money_entries (
+                id INTEGER PRIMARY KEY, edate TEXT, grp TEXT, direction TEXT,
+                amount REAL, note TEXT, by_user TEXT, created_at TEXT
+            );
+            CREATE TABLE cashbox_days (
+                cdate TEXT PRIMARY KEY, opening REAL, status TEXT,
+                book_closing REAL, counted REAL, diff REAL, diff_reason TEXT,
+                counted_denom TEXT, counted_by TEXT, verified_by TEXT,
+                verified_at TEXT, created_at TEXT
+            );
+            CREATE TABLE cashbox_entries (
+                id INTEGER PRIMARY KEY, edate TEXT, kind TEXT, direction TEXT,
+                dest TEXT, amount REAL, note TEXT, by_user TEXT, created_at TEXT
+            );
+            CREATE TABLE operating_expenses (
+                id INTEGER PRIMARY KEY, spent_on TEXT, category TEXT,
+                amount REAL, note TEXT, created_by TEXT
+            );
+        """)
+
+    cashbook._ensure_schema()
+
+    conn = db.get_db_connection()
+    try:
+        assert "denomination_json" in {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(money_entries)"
+            )
+        }
+        assert "opening_denom" in {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(cashbox_days)"
+            )
+        }
+        assert "denomination_json" in {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(cashbox_entries)"
+            )
+        }
+    finally:
+        conn.close()
 
 
 def test_money_page_lists_cash_payment_only_once(cashbook_client):
