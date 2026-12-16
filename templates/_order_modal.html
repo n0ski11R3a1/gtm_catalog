@@ -55,9 +55,11 @@
                         <div id="offlineOrdersMessage" class="small mt-2" role="alert" style="display:none"></div>
                         <div class="d-flex flex-wrap gap-2 mt-2">
                             <button type="button" class="btn btn-sm btn-outline-secondary" id="offlineRefreshCatalogBtn">Refresh catalog snapshot</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="viewMobileOrdersBtn" disabled>View my recent orders</button>
                             <button type="button" class="btn btn-sm btn-outline-primary" id="offlineSyncBtn">Sync queued field records</button>
                             <button type="button" class="btn btn-sm btn-link text-danger" id="offlineLogoutBtn" style="display:none">Sign out</button>
                         </div>
+                        <div id="mobileOrderHistory" class="small mt-2" aria-live="polite"></div>
                         <div id="offlineQueueList" class="small mt-2"></div>
                         <div class="border rounded p-2 mt-3">
                             <div class="fw-semibold small mb-2">Record a visit without an order</div>

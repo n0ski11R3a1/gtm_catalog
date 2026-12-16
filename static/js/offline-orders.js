@@ -210,12 +210,16 @@ function showOfflineRep(auth) {
     const login = document.getElementById('offlineRepLogin');
     const status = document.getElementById('offlineRepStatus');
     const logout = document.getElementById('offlineLogoutBtn');
+    const historyButton = document.getElementById('viewMobileOrdersBtn');
+    const history = document.getElementById('mobileOrderHistory');
     const repSelect = document.getElementById('repNameSelect');
     if (!status) return;
 
     if (!auth) {
         if (login) login.style.display = '';
         if (logout) logout.style.display = 'none';
+        if (historyButton) historyButton.disabled = true;
+        if (history) history.replaceChildren();
         status.textContent = 'Not signed in for offline orders. Online ordering remains available.';
         if (repSelect) repSelect.disabled = false;
         return;
@@ -224,11 +228,75 @@ function showOfflineRep(auth) {
     const repLabel = `${auth.rep.code} (${auth.rep.name})`;
     if (login) login.style.display = 'none';
     if (logout) logout.style.display = '';
+    if (historyButton) historyButton.disabled = !navigator.onLine;
     status.textContent = `Signed in as ${repLabel}.`;
     if (repSelect) {
         const option = Array.from(repSelect.options).find(item => item.value === repLabel);
         if (option) repSelect.value = repLabel;
         repSelect.disabled = true;
+    }
+}
+
+async function refreshMobileOrderHistory() {
+    const history = document.getElementById('mobileOrderHistory');
+    const button = document.getElementById('viewMobileOrdersBtn');
+    if (!history) return;
+    if (!offlineAuth) {
+        history.textContent = 'Sign in as a rep to view your recent orders.';
+        return;
+    }
+    if (!navigator.onLine) {
+        history.textContent = 'Connect to the server to refresh your recent orders.';
+        return;
+    }
+
+    if (button) button.disabled = true;
+    history.textContent = 'Loading recent orders...';
+    try {
+        const response = await fetch('/api/mobile/orders?limit=30', {
+            headers: { Authorization: `Bearer ${offlineAuth.access_token}` },
+            cache: 'no-store',
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not load recent orders.');
+        if (!Array.isArray(data.orders)) {
+            throw new Error('The server returned an invalid order history.');
+        }
+
+        history.replaceChildren();
+        if (!data.orders.length) {
+            history.textContent = 'No recent submitted orders for this rep.';
+            return;
+        }
+        for (const order of data.orders) {
+            const card = document.createElement('article');
+            card.className = 'border rounded p-2 mt-2';
+            const heading = document.createElement('div');
+            heading.className = 'fw-semibold';
+            heading.textContent = `Order #${order.id} · ${order.outlet_name || 'Outlet'} · ${order.status}`;
+            card.appendChild(heading);
+            const summary = document.createElement('div');
+            summary.className = 'text-muted';
+            const invoiceDiscount = Number(order.invoice_discount || 0);
+            summary.textContent = `${String(order.created_at || '').slice(0, 16)} · Due ${Number(order.total_due || 0).toLocaleString()} Ks${invoiceDiscount ? ` · Invoice discount ${invoiceDiscount.toLocaleString()} Ks` : ''}`;
+            card.appendChild(summary);
+            for (const item of order.items || []) {
+                const line = document.createElement('div');
+                line.textContent = `${item.product_id} · ${item.product_name} × ${item.quantity} · ${Number(item.line_total || 0).toLocaleString()} Ks`;
+                card.appendChild(line);
+            }
+            if (order.price_mismatch) {
+                const warning = document.createElement('div');
+                warning.className = 'text-warning-emphasis';
+                warning.textContent = 'Catalog prices changed after this order was collected; review with the office.';
+                card.appendChild(warning);
+            }
+            history.appendChild(card);
+        }
+    } catch (error) {
+        history.textContent = error.message || 'Could not load recent orders.';
+    } finally {
+        if (button) button.disabled = !offlineAuth || !navigator.onLine;
     }
 }
 
@@ -646,6 +714,7 @@ async function loadOfflineIdentity() {
     }
     await renderDeliveryAssignments();
     await renderOfflineQueue();
+    if (offlineAuth && navigator.onLine) await refreshMobileOrderHistory();
 }
 
 async function requestOfflineCatalog() {
@@ -709,6 +778,7 @@ async function loginOfflineRep(event) {
         }
         showOfflineRep(offlineAuth);
         await renderOfflineQueue();
+        await refreshMobileOrderHistory();
     } catch (error) {
         showOfflineMessage(error.message || 'Could not sign in for offline orders.', true);
     } finally {
@@ -884,6 +954,7 @@ async function syncOfflineOrders() {
         if (syncedDeliveries && navigator.onLine) {
             await refreshDeliveryAssignments({ silent: true });
         }
+        await refreshMobileOrderHistory();
     } catch (error) {
         showOfflineMessage(error.message || 'Could not sync queued orders.', true);
     } finally {
@@ -1064,6 +1135,7 @@ function initializeOfflineOrders() {
     const form = document.getElementById('offlineRepLogin');
     const refresh = document.getElementById('offlineRefreshCatalogBtn');
     const sync = document.getElementById('offlineSyncBtn');
+    const historyButton = document.getElementById('viewMobileOrdersBtn');
     const logout = document.getElementById('offlineLogoutBtn');
     const recordVisit = document.getElementById('recordVisitBtn');
     const refreshDeliveries = document.getElementById('refreshDeliveriesBtn');
@@ -1087,6 +1159,7 @@ function initializeOfflineOrders() {
         }
     });
     sync.addEventListener('click', syncOfflineOrders);
+    if (historyButton) historyButton.addEventListener('click', refreshMobileOrderHistory);
     recordVisit.addEventListener('click', recordStandaloneVisit);
     refreshDeliveries.addEventListener('click', refreshDeliveryAssignments);
     handoverButton.addEventListener('click', queueDeliveryHandover);
@@ -1096,6 +1169,12 @@ function initializeOfflineOrders() {
     window.addEventListener('offline', renderOfflineQueue);
     window.addEventListener('online', renderDeliveryAssignments);
     window.addEventListener('offline', renderDeliveryAssignments);
+    window.addEventListener('online', () => {
+        if (historyButton && offlineAuth) historyButton.disabled = false;
+    });
+    window.addEventListener('offline', () => {
+        if (historyButton) historyButton.disabled = true;
+    });
     loadOfflineIdentity();
 }
 

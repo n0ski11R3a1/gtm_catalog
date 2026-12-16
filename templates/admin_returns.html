@@ -37,9 +37,18 @@
             <select class="form-select" id="returnOrder" name="order_id">
                 <option value="">No linked order</option>
                 {% for order in orders %}
-                <option value="{{ order.id }}">#{{ order.id }} — {{ order.outlet_name or 'No outlet' }} · {{ order.created_at|sqlitedatetime }}</option>
+                <option value="{{ order.id }}" data-location-id="{{ order.location_id }}">#{{ order.id }} — {{ order.outlet_name or 'No outlet' }} · {{ order.created_at|sqlitedatetime }}</option>
                 {% endfor %}
             </select>
+        </div>
+        <div class="col-lg-3">
+            <label class="form-label" for="returnLocation">Stock location</label>
+            <select class="form-select" id="returnLocation" name="location_id" required>
+                {% for location in stock_locations %}
+                <option value="{{ location.id }}" {% if location.id == selected_location_id %}selected{% endif %}>{{ location.name }}</option>
+                {% endfor %}
+            </select>
+            <small class="form-text text-muted">Linked returns use the order's delivery location.</small>
         </div>
         <div class="col-sm-4 col-lg-3">
             <label class="form-label" for="returnAmount">Value to reconcile (Ks)</label>

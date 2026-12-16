@@ -74,6 +74,14 @@ Browser / installed PWA
   add/remove holidays that block check-in, and add/edit/delete rep attendance
   notes. Late minutes are snapshotted at check-in and are not recalculated
   when office hours later change.
+- **Guided Ask (`/admin/ask`)**: finance-permission-gated, read-only guided
+  answers for today's submitted/fulfilled sales, month-to-date estimated
+  margin and expenses, outstanding/oldest invoices, and open orders affected
+  by rising costs, pending purchase/return/handover checks, outlets without
+  orders for 30+ days, open-order stock demand, today's money flow, plus
+  selected-product market price, supplier purchase history, and current-cost
+  context. Answers link to their source reports; margin is labeled as an
+  estimate based on current cost data and never changes catalog prices.
 - **Updates & Status**: private catalog modal showing the activity feed,
   service-worker version, last offline sync, push subscription toggle,
   and a force-refresh action.
@@ -111,6 +119,9 @@ Browser / installed PWA
 9. **Staff authentication and rep authentication are separate.** Staff
    sessions use `staff_users` and `roles`/`role_permissions`; the existing
    configured owner credentials remain a full-access compatibility login.
+   Staff and shop password login attempts, plus shop passkey begins, are
+   throttled per username and IP with scoped, hashed keys in
+   `auth_login_attempts`; successful authentication clears that scoped counter.
    Optional staff team and department labels do not affect role permissions.
    The online browser cart requires staff access and validates the selected
    active rep. The offline-ready PWA's `/api/mobile/*` APIs continue to use
@@ -159,7 +170,7 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `gallery.html` | Gallery Level 1: searchable category cards with image collages, product and OOS counts, shared tab bar/modal. |
 | `gallery_category.html` | Gallery Level 2: paginated category image grid, search/status filters, full-screen swipe viewer markup, shared tab bar/modal. |
 | `_glass_tabbar.html` | Shared public List/Gallery/Cart/Admin navigation. List and Gallery selection also drive the stored preferred landing mode. |
-| `_order_modal.html` | Shared cart/order dialog, rep dropdown, outlet entry, totals, item controls, and status/error messages. |
+| `_order_modal.html` | Shared cart/order dialog, rep dropdown, outlet entry, totals, item controls, status/error messages, and authenticated rep recent-order history. |
 | `login.html` | Staff sign-in form for configured-owner and staff accounts, with password visibility toggle. |
 | `logout.html` | Clears private PWA caches before redirecting to sign-in. |
 | `admin_users.html` | Create, edit, disable, and reset passwords for staff accounts. |
@@ -174,7 +185,7 @@ All HTML views extend `templates/base.html` unless otherwise noted.
 | `admin_upload.html` | Excel import instructions for the standard Product Catalog and bilingual GTM Stock worksheet, warehouse stock reconciliation notes, audit/export links, and import warnings. |
 | `admin_upload_images.html` | ZIP image upload rules and per-file processing results. |
 | `admin_catalog_audit.html` | Duplicate Product ID checks for SQLite and an uploaded workbook, cleaned preview, and cleaned-workbook download. |
-| `admin_reps.html` | Managed sales-rep list with active status, mobile-account configured state, and edit/delete actions. |
+| `admin_reps.html` | Managed sales-rep list with active status, mobile-account/session state, and edit, session-revoke, and delete actions. |
 | `rep_form.html` | Add/edit sales rep code/name, active toggle, and optional mobile username/password. |
 | `admin_attendance.html` | Daily rep check-in roster with late status, holiday management, and owner-managed attendance notes. |
 | `admin_attendance_settings.html` | Owner-only office-hour configuration for classifying future mobile check-ins. |
@@ -278,7 +289,7 @@ legacy screens. SQLite access is centralized in `db.py`.
 | `activity_log` | Unified public notification/activity rows: product added/replaced, price changed, out of stock, back in stock. Has Product ID, generation, name, details, source, and timestamp. Current-feed queries join to the current product generation. |
 | `id_counter` | One-row, monotonically increasing `next_number` for auto-generated GTM IDs. |
 | `sales_reps` | Admin-managed rep `code`, `name`, and active flag. Mobile login adds nullable `mobile_username`, Werkzeug `mobile_password_hash`, and SHA-256 `mobile_token_hash`; API reads do not return password/token hashes. Active reps with mobile credentials can be assigned delivery work. |
-| `orders` | Order header: rep label, outlet name and optional `outlet_id`, status, retail/wholesale totals, timestamp, optional payment `due_date`, browser `idempotency_key`, mobile `rep_id`, `client_order_id`, `catalog_snapshot_id`, `price_mismatch`, `sync_received_at`, and optional `delivery_rep_id`. |
+| `orders` | Order header: rep label, outlet name and optional `outlet_id`, status, retail/wholesale totals, timestamp, optional payment `due_date`, browser `idempotency_key`, mobile `rep_id`, `client_order_id`, `catalog_snapshot_id`, `price_mismatch`, offline `overstock` review flag, `sync_received_at`, and optional `delivery_rep_id`. |
 | `order_items` | Order line snapshots: order ID, product identity/name, unit retail/wholesale, Actual Base at order time, quantity, line totals, and the internal `product_pk`/generation snapshot used to post delivery stock safely. Legacy lines are linked only when a generation-1 product identity is unambiguous; historical cost is backfilled only from recorded price history. |
 | `order_risk_marks` / `price_review_marks` | Finance review acknowledgements for order-line cost risk and product cost changes. Acknowledgements retain the Actual Base value they reviewed, so a later cost increase reopens the item. |
 | `order_payments` | Appendable customer payment records attached to an order, including amount, paid date, method, reference, note and staff actor; the cashbook derives customer-payment lines from these records. |
@@ -291,13 +302,15 @@ legacy screens. SQLite access is centralized in `db.py`.
 | `outlet_visits` | Order-linked and standalone field visits, with rep identity, visit type/time, optional note and consented GPS coordinates/accuracy. Standalone mobile retries are unique by `(rep_id, client_visit_id)`. |
 | `catalog_snapshots` | Immutable JSON product-and-outlet payloads keyed by SHA-256 `snapshot_id`. Mobile orders resolve prices against the saved product payload, not client-supplied prices. Snapshots must be retained while offline devices may still have queued orders against them. |
 | `push_subscriptions` | One row per browser push endpoint, with endpoint and public subscription keys. Endpoint is unique and the keys are refreshed on conflict. |
-| `stock_locations` | Named warehouses/branches; the existing global balance is migrated into the default Main warehouse. Locations are retained for audit history. |
+| `stock_locations` | Named warehouses/branches with optional parent-location links; the existing global balance is migrated into the default Main warehouse. Assigning a parent grants inherited staff access to descendants. Locations are retained for audit history. |
 | `stock_balances` | Current quantity per internal product row and stock location; updated in the same transaction as each inventory movement. |
 | `stock_movements` | Append-only receipts/issues, paired location transfers, purchase receipts, delivery issues, returns, and approved-count adjustments. Stores product/location snapshots, signed quantity delta, balance after movement, reference, note, actor, and timestamp. |
 | `stock_counts` / `stock_count_lines` | Draft/approved physical counts scoped to a location, with product identity and book-quantity snapshots. A count changes stock only when fully populated and approved; approval and ledger adjustments commit atomically. |
 | `purchase_orders` / `purchase_order_items` | Supplier order header and line snapshots, destination location, ordered/received quantities, unit costs, status, invoice/reference, and creator. Partial receipts add stock through the same inventory ledger; cancelled/received order history is preserved. |
 | `departments` | Staff department labels; deleting a department unassigns its users without changing role permissions. |
 | `staff_users.team` / `staff_users.department_id` | Optional team label and nullable department assignment, kept separate from role authorization. |
+| `staff_user_stock_locations` | Explicit location scope for each staff account. Existing non-owner/non-finance staff are seeded to Main once; new non-owner/non-finance accounts default to Main. Owners can change assignments, while owner/finance roles retain all-location access. |
+| `auth_login_attempts` | Per-scope username/IP failure counts and temporary lockouts for staff/shop password authentication and shop passkey starts; username and IP values are stored as hashes. Legacy attempt records are migrated once. |
 | `purchase_receipt_batches` / `stock_batch_balances` | Per-receipt expiry and pack-factor snapshots, plus remaining base-unit quantities by location. Issues consume earliest-expiring batches first; transfers preserve batch identity; supplier-return cancellation restores its recorded batch allocations. |
 | `money_entries`, `money_opening_balances`, `cashbox_days`, `cashbox_entries`, `finance_audit_log` | Money movements/openings, day cash reconciliation with denomination capture and dual verification, and finance audit records. |
 | `audit_review_state` | Owner-review markers keyed by source record; handling an item does not modify the source business event. |
@@ -822,6 +835,7 @@ their documented bearer-token authentication.
 | POST | `/api/mobile/login` | Public credentials | Rep username/password → bearer token and rep identity; a new login replaces the rep's previous token. |
 | GET | `/api/mobile/catalog` | Mobile bearer | Creates/reuses and returns public-safe catalog and outlet/alias data plus immutable SHA-256 product snapshot ID. |
 | POST | `/api/mobile/sync` | Mobile bearer | Accepts 1–50 orders; each order gets an independent result. Prices use the referenced saved snapshot; selected outlet IDs are verified and ambiguous free-text matches are not guessed. |
+| GET | `/api/mobile/orders` | Mobile bearer | Returns up to 100 recent orders owned by the authenticated rep, including order-time line and price snapshots but no internal cost data. |
 | POST | `/api/mobile/visits/sync` | Mobile bearer | Sync standalone outlet visits in retry-safe batches, with optional validated GPS. |
 | GET | `/api/mobile/deliveries` | Mobile bearer | Returns only the caller's assigned open deliveries (no supplier or cost fields) and cash collections not yet included in a handover. |
 | POST | `/api/mobile/deliveries/sync` | Mobile bearer | Accepts up to 50 retry-safe delivery-quantity or failed-delivery outcomes. Each successful attempt posts only its delivered quantities atomically; the order stays open until complete, while failure cancels the remaining balance. |
@@ -833,6 +847,7 @@ their documented bearer-token authentication.
 | POST | `/admin/attendance/notes`, `/admin/attendance/notes/<id>/edit`, `/admin/attendance/notes/<id>/delete` | Owner only | Manage dated notes linked to a sales rep. |
 | GET | `/sw.js` | Public | Serves worker with root scope header. |
 | GET/POST | `/login` | Public | Configured owner or active staff username/password login. |
+| GET/POST | `/setup` | Public, opt-in | Creates the first named owner only when `GTM_ENABLE_FIRST_RUN_SETUP=1` and no staff users exist. |
 | GET | `/logout` | Session | Clears session and private PWA caches before sign-in. |
 | GET | `/language/<code>` | Public | Saves `en`, `my`, or `zh` in a first-party cookie and safely returns to a local page. |
 | GET | `/admin` | `dashboard.view` | Permission-filtered dashboard. |
@@ -849,6 +864,7 @@ their documented bearer-token authentication.
 | GET | `/admin/reps` | Admin | Sales rep manager. |
 | GET/POST | `/admin/reps/add` | Admin | Add rep. |
 | GET/POST | `/admin/reps/<int:rep_id>/edit` | Admin | Edit rep and active flag. |
+| POST | `/admin/reps/<int:rep_id>/revoke-mobile-session` | Admin | Revoke the rep's active mobile bearer session. |
 | POST | `/admin/reps/<int:rep_id>/delete` | Admin | Delete rep. |
 | GET | `/admin/orders` | Admin | Order list and optional `?date=YYYY-MM-DD` filter. |
 | GET | `/admin/deliveries` | Admin | Assign open orders to mobile-enabled reps and review same-day cash handovers. |
@@ -868,20 +884,20 @@ their documented bearer-token authentication.
 | POST | `/admin/outlets/<int:outlet_id>/location/reset` | Outlets permission | Clear the learned outlet pin while retaining historical visit GPS. |
 | GET/POST | `/admin/outlets/location-settings` | Outlets permission | Configure duplicate-proximity radius (0 disables GPS matches) and the optional office reference pin, which can be filled from the browser's current location. |
 | GET | `/admin/sales-report` | Sales-report permission | Sales totals and performance by rep/product plus field visit totals/by rep/type/day; accepts `from`, `to`, and `rep` query parameters. |
-| GET | `/admin/inventory` | Inventory permission | Location-specific balances and ledger; accepts `location_id` and optional `product_id` filters. |
-| POST | `/admin/inventory/movement` | Inventory permission | Record a positive receipt or issue at the selected location; rejects invalid quantities and insufficient stock. |
-| POST | `/admin/inventory/transfer` | Inventory permission | Atomically issue from one location and receive into another. |
-| POST | `/admin/inventory/locations` | Inventory permission | Create a named warehouse or branch location. |
-| GET | `/admin/stock-counts` | Admin | List draft and approved stock counts. |
-| POST | `/admin/stock-counts/create` | Stock-count permission | Snapshot current products/balances for the selected location into a draft count. |
-| GET | `/admin/stock-counts/<int:count_id>` | Admin | View/edit a draft count or review an approved count. |
-| POST | `/admin/stock-counts/<int:count_id>/save` | Admin | Save non-negative physical quantities for the draft. |
-| POST | `/admin/stock-counts/<int:count_id>/approve` | Admin | Require every line, atomically reconcile balances, and seal the count. |
-| POST | `/admin/stock-counts/<int:count_id>/delete` | Admin | Delete a draft count only. |
-| GET | `/admin/expiry` | Inventory permission | Review received batches already expired or expiring within 60 days. |
-| GET | `/admin/purchases` | Admin | Supplier order list with order totals and receiving progress. |
-| GET/POST | `/admin/purchases/new` | Admin | Create a supplier order with one or more products and a destination location; stock is added there only when received. |
-| GET | `/admin/purchases/<int:purchase_order_id>` | Admin | Purchase-order detail and partial receiving form. |
+| GET | `/admin/inventory` | Inventory permission | Location-specific balances and ledger; accepts `location_id` and optional `product_id` filters, limited to locations assigned to the signed-in staff account. |
+| POST | `/admin/inventory/movement` | Inventory permission | Record a positive receipt or issue at an assigned location; rejects invalid quantities and insufficient stock. |
+| POST | `/admin/inventory/transfer` | Inventory permission | Atomically issue from one assigned location and receive into another assigned location. |
+| POST | `/admin/inventory/locations` | Inventory permission | Create a named top-level or nested warehouse/branch location; a non-owner creator receives access to a new root, while a child inherits the accessible parent scope. |
+| GET | `/admin/stock-counts` | Stock-count permission | List only counts for locations assigned to the signed-in staff account. |
+| POST | `/admin/stock-counts/create` | Stock-count permission | Snapshot current products/balances for an assigned location into a draft count. |
+| GET | `/admin/stock-counts/<int:count_id>` | Stock-count permission | View/edit a draft count or review an approved count only within assigned location scope. |
+| POST | `/admin/stock-counts/<int:count_id>/save` | Stock-count permission | Save non-negative physical quantities for an assigned-location draft. |
+| POST | `/admin/stock-counts/<int:count_id>/approve` | Stock-count permission | Require every line, atomically reconcile balances, and seal the count within assigned scope. |
+| POST | `/admin/stock-counts/<int:count_id>/delete` | Stock-count permission | Delete a draft count only within assigned scope. |
+| GET | `/admin/expiry` | Inventory permission | Review expired/expiring received batches from assigned locations. |
+| GET | `/admin/purchases` | Purchase permission | Supplier order list filtered to assigned destinations. |
+| GET/POST | `/admin/purchases/new` | Purchase permission | Create a supplier order with one or more products and an assigned destination; stock is added there only when received. |
+| GET | `/admin/purchases/<int:purchase_order_id>` | Purchase permission | Purchase-order detail and partial receiving form within assigned destination scope. |
 | POST | `/admin/purchases/<int:purchase_order_id>/receive` | Admin | Post partial/full receipt into the purchase lines and stock ledger; optional expiry dates are recorded per receipt batch. |
 | POST | `/admin/purchases/<int:purchase_order_id>/cancel` | Admin | Cancel only an open order with no received quantities. |
 | GET | `/admin/buy-list` | Admin | Show open-order demand net of allocated stock and open supplier requests. |
@@ -906,6 +922,7 @@ their documented bearer-token authentication.
 | GET/POST | `/admin/departments` | Staff-management permission | Create/list department labels; deleting a department unassigns staff without changing roles. |
 | POST | `/admin/departments/<int:department_id>/delete` | Staff-management permission | Delete a department label and leave its staff unassigned. |
 | GET | `/admin/insights` | Finance permission | Monthly margin/expense estimates and outstanding delivered-invoice review. |
+| GET | `/admin/ask?q=<question>` | Finance permission | Guided read-only answers for today's sales, month-to-date margin/expenses, outstanding/oldest invoices, and all open at-risk orders. |
 | GET | `/admin/at-risk` | Finance permission | Review open orders affected by rising Actual Base costs and products whose Actual Base changed after their latest Retail/Wholesale update. |
 | POST | `/admin/at-risk/mark`, `/admin/at-risk/unmark` | Finance permission | Mark an order's cost-risk lines handled or reopen them for review. |
 | POST | `/admin/at-risk/review/mark`, `/admin/at-risk/review/unmark` | Finance permission | Acknowledge a product price review until Actual Base changes again. |
@@ -1034,9 +1051,10 @@ cache-first.
 `precache.js` and `sw.js` manually duplicate the stable product/gallery
 cache names. Keep them identical. The `v2` names invalidate caches created
 when the catalog was public. When changing CSS/JS or the static asset
-list, bump `CACHE_NAME` in `sw.js`; also ensure every required script is
-listed in `STATIC_ASSETS`. The status-panel force refresh deletes all
-caches except the persistent product-page bucket, then reloads.
+list, bump `CACHE_NAME` in `sw.js`; also ensure every required script and
+the public shop offline shell are listed in `PRECACHE_ASSETS`. The
+status-panel force refresh deletes all caches except the persistent
+product-page bucket, then reloads.
 
 Offline support remains subject to browser storage eviction and platform
 behavior. iOS Home Screen installation and real-device testing are
@@ -1046,19 +1064,27 @@ particularly important; older handoff notes discuss known iOS limitations.
 
 The `concepts/` prototype is a larger Flask ERP and is still being
 migrated incrementally; it is not the live application. Implemented in
-the current app are authenticated encrypted offline order and standalone
-visit capture, structured outlet profiles/aliases and visit history with
-explicit optional GPS capture, date-filtered sales reporting, an
-auditable stock ledger, manual stock receipts/issues, approval-based
-physical stock counts, supplier purchase orders with partial receiving,
-quantity-based partial-delivery stock issue with delivery assignment and
-cash handover verification, team/department staff labels, role/permission
-administration, money book/cashbox, managed backup/restore, estimated
-margin, outstanding-invoice review, tax estimates, market-price notes, and
-an English/Myanmar/Chinese interface language selector with local
-translations for common UI labels. Still not implemented from the
-prototype are branch/warehouse-specific stock, outlet-facing sign-in,
-first-run setup, and a guided business-advisor interface.
+the current app are an outlet-scoped shop portal with password and optional
+WebAuthn passkey sign-in, owner-issued single-use passkey setup links,
+one-device enforcement with owner-managed device naming/release/rebind,
+tier-filtered catalog and order history, encrypted offline shop order
+capture/sync with server-side repricing, authenticated encrypted offline
+staff order and standalone visit capture, structured outlet profiles,
+aliases and visit history with explicit optional GPS capture, date-filtered
+sales reporting, an auditable stock ledger, manual stock receipts/issues,
+approval-based physical stock counts, supplier purchase orders with partial
+receiving, quantity-based partial-delivery stock issue with delivery
+assignment and cash handover verification, team/department staff labels,
+role/permission administration, money book/cashbox, managed backup/restore,
+estimated margin, outstanding-invoice review, tax estimates, market-price
+notes, and an English/Myanmar/Chinese interface language selector with local
+translations for common UI labels. Stock locations already provide separate
+branch/warehouse balances, transfers, counts, and receipt/delivery movements.
+Locations can be organized as a parent/child tree; staff access is scoped by
+explicit assignments and inherited by descendants. Inventory changes,
+customer-return records/checks, purchase-order actions, and supplier
+settlements/returns are filtered or checked against the related stock
+location. Location kinds are not separately modeled.
 Expiry is tracked per received purchase batch, not remaining live stock;
 margin and tax numbers are estimates, not accounting/tax compliance.
 

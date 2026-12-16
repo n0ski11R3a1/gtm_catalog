@@ -92,13 +92,13 @@
 // v30->v31: moved the price status below the product name as the quieter
 // option 3 card placement.
 // v40->v41: precache persistent three-language UI support for existing PWAs.
-const CACHE_NAME = 'gtm-catalog-v47';
+const CACHE_NAME = 'gtm-catalog-v49';
 const PRIVATE_DATA_CACHE = 'gtm-private-data-v1';
 const PRODUCT_PAGES_CACHE = 'gtm-product-pages-v2';
 const PRODUCT_IMAGES_CACHE = 'gtm-product-images-v2';
 const GALLERY_PAGES_CACHE = 'gtm-gallery-pages-v2';
 
-const STATIC_ASSETS = [
+const PRECACHE_ASSETS = [
     '/static/css/style.css',
     '/static/css/admin.css',
     '/static/css/ui-reboot.css',
@@ -106,6 +106,7 @@ const STATIC_ASSETS = [
     '/static/js/admin.js',
     '/static/js/order.js',
     '/static/js/offline-orders.js',
+    '/static/js/shop-offline.js?v=1',
     '/static/js/precache.js',
     '/static/js/status.js',
     '/static/js/catalog-state.js',
@@ -113,13 +114,16 @@ const STATIC_ASSETS = [
     '/static/js/price-badges.js',
     '/static/js/gallery.js',
     '/static/js/language.js',
-    '/static/manifest.json'
+    '/static/manifest.json',
+    '/shop/offline'
 ];
 
-// Install static assets only. Private catalog data is cached after an
-// authenticated response and removed when the user logs out.
+// The shop offline shell contains no account data; its encrypted snapshot
+// and pending orders are kept separately in device-local storage.
+// Private catalog data is cached after an authenticated response and
+// removed when the user logs out.
 self.addEventListener('install', (event) => {
-    event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)));
+    event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_ASSETS)));
     self.skipWaiting();
 });
 
@@ -178,6 +182,25 @@ self.addEventListener('fetch', (event) => {
     // Authorization-bearing request or its response in Cache Storage.
     if (url.pathname.startsWith('/api/mobile/')) {
         event.respondWith(fetch(request));
+        return;
+    }
+
+    if (url.pathname === '/shop/offline' && request.mode === 'navigate') {
+        event.respondWith(
+            caches.open(CACHE_NAME).then(async (cache) => {
+                try {
+                    const response = await fetch(request);
+                    if (response.ok && !response.redirected) {
+                        await cache.put(request, response.clone());
+                    }
+                    return response;
+                } catch (error) {
+                    const cached = await cache.match(self.location.origin + '/shop/offline');
+                    if (cached) return cached;
+                    throw error;
+                }
+            })
+        );
         return;
     }
 

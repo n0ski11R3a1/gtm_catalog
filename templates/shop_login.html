@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+
+{% block title %}Shop sign in{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center align-items-center" style="min-height:75vh;">
+    <div class="col-lg-4 col-md-6 col-sm-10">
+        <div class="card shadow-lg border-0 rounded-4">
+            <div class="card-body p-5">
+                <div class="text-center mb-4">
+                    <div class="login-icon mb-3"><i class="bi bi-shop"></i></div>
+                    <h1 class="h3 fw-bold mb-2">Shop sign in</h1>
+                    <p class="text-muted mb-0">Sign in to browse your outlet's catalog and orders.</p>
+                </div>
+                <form method="post">
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold" for="shopLoginUsername">Username</label>
+                        <input id="shopLoginUsername" class="form-control" name="username"
+                               autocomplete="username" required autofocus>
+                    </div>
+                    <div class="mb-4">
+                        <label class="form-label fw-semibold" for="shopLoginPassword">Password</label>
+                        <input id="shopLoginPassword" class="form-control" name="password"
+                               type="password" autocomplete="current-password" required>
+                    </div>
+                    <button class="btn btn-primary w-100 py-2 fw-bold" type="submit">
+                        <i class="bi bi-box-arrow-in-right me-1"></i>Sign in
+                    </button>
+                </form>
+                {% if webauthn_ready %}
+                <hr class="my-4">
+                <p class="small text-muted mb-2">Already set up a passkey on this device?</p>
+                <button class="btn btn-outline-primary w-100" type="button" id="shopPasskeyLogin">
+                    <i class="bi bi-fingerprint me-1"></i>Sign in with passkey
+                </button>
+                <p id="shopPasskeyMessage" class="small mt-3 mb-0" role="status" aria-live="polite"></p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+{% if webauthn_ready %}
+<script>
+(() => {
+    const button = document.getElementById("shopPasskeyLogin");
+    const username = document.getElementById("shopLoginUsername");
+    const message = document.getElementById("shopPasskeyMessage");
+    if (!button || !username || !message) return;
+
+    const fromBase64Url = (value) => {
+        const padded = value.replace(/-/g, "+").replace(/_/g, "/");
+        const binary = atob(padded + "=".repeat((4 - padded.length % 4) % 4));
+        return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    };
+    const toBase64Url = (buffer) => {
+        const bytes = new Uint8Array(buffer);
+        let binary = "";
+        bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+        return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    };
+    const request = async (url, body) => {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(body)
+        });
+        return response.json();
+    };
+    const credentialJson = (credential) => ({
+        id: credential.id,
+        rawId: toBase64Url(credential.rawId),
+        type: credential.type,
+        response: {
+            clientDataJSON: toBase64Url(credential.response.clientDataJSON),
+            authenticatorData: toBase64Url(credential.response.authenticatorData),
+            signature: toBase64Url(credential.response.signature),
+            userHandle: credential.response.userHandle
+                ? toBase64Url(credential.response.userHandle)
+                : null
+        }
+    });
+
+    button.addEventListener("click", async () => {
+        if (!window.PublicKeyCredential || !navigator.credentials) {
+            message.textContent = "This browser does not support passkeys.";
+            return;
+        }
+        if (!username.value.trim()) {
+            username.focus();
+            message.textContent = "Enter your shop username first.";
+            return;
+        }
+        button.disabled = true;
+        message.textContent = "Waiting for device verification…";
+        try {
+            const begin = await request("/shop/login/begin", {username: username.value.trim()});
+            if (!begin.ok) throw new Error("Passkey sign-in is unavailable for that account.");
+            const publicKey = begin.options;
+            publicKey.challenge = fromBase64Url(publicKey.challenge);
+            (publicKey.allowCredentials || []).forEach((item) => {
+                item.id = fromBase64Url(item.id);
+            });
+            const credential = await navigator.credentials.get({publicKey});
+            const result = await request("/shop/login/finish", credentialJson(credential));
+            if (!result.ok) {
+                throw new Error(result.error === "device_limit"
+                    ? "This shop account is already signed in on another device. Contact the office."
+                    : "Passkey verification failed.");
+            }
+            if (!result.redirect) throw new Error("Passkey verification failed.");
+            window.location.assign(result.redirect);
+        } catch (error) {
+            message.textContent = error.name === "NotAllowedError"
+                ? "Passkey verification was cancelled or timed out."
+                : (error.message || "Passkey sign-in failed.");
+            button.disabled = false;
+        }
+    });
+})();
+</script>
+{% endif %}
+{% endblock %}

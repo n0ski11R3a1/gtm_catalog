@@ -116,6 +116,7 @@
             <a class="admin-side-nav-child {% if request.endpoint == 'capital.receivables_page' or request.endpoint == 'capital.loan_detail' and loan is defined and loan.direction == 'receivable' %}active{% endif %}" href="{{ url_for('capital.receivables_page') }}"><i class="bi bi-arrow-up-right-circle"></i><span>Receivables / loans given</span></a>
             <a class="admin-side-nav-child {% if request.endpoint == 'capital.payables_page' or request.endpoint == 'capital.loan_detail' and loan is defined and loan.direction == 'payable' %}active{% endif %}" href="{{ url_for('capital.payables_page') }}"><i class="bi bi-arrow-down-left-circle"></i><span>Payables / loans taken</span></a>
             <a class="admin-side-nav-child {% if request.endpoint == 'admin_insights' %}active{% endif %}" href="{{ url_for('admin_insights') }}"><i class="bi bi-lightbulb"></i><span>Business insights</span></a>
+            <a class="admin-side-nav-child {% if request.endpoint == 'admin_ask' %}active{% endif %}" href="{{ url_for('admin_ask') }}"><i class="bi bi-question-circle"></i><span>Guided Ask</span></a>
             <a class="admin-side-nav-child {% if request.endpoint and request.endpoint.startswith('admin_at_risk') %}active{% endif %}" href="{{ url_for('admin_at_risk') }}"><i class="bi bi-exclamation-triangle"></i><span>At-risk review</span></a>
             <a class="admin-side-nav-child {% if request.endpoint in ('admin_receivables', 'admin_receivable_payment_add', 'admin_receivable_due_date_set', 'admin_receivable_promise_add', 'admin_receivable_reminder_add') %}active{% endif %}" href="{{ url_for('admin_receivables') }}"><i class="bi bi-wallet2"></i><span>Receivables</span></a>
             <a class="admin-side-nav-child {% if request.endpoint in ('admin_tax', 'admin_tax_rate') %}active{% endif %}" href="{{ url_for('admin_tax') }}"><i class="bi bi-receipt-cutoff"></i><span>Tax estimate</span></a>
@@ -261,7 +262,7 @@ src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.j
 <script src="{{ url_for('static', filename='js/catalog-filters.js') }}"></script>
 <script src="{{ url_for('static', filename='js/price-badges.js', v='2') }}"></script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
-<script src="{{ url_for('static', filename='js/offline-orders.js', v='3') }}"></script>
+<script src="{{ url_for('static', filename='js/offline-orders.js', v='4') }}"></script>
 <script src="{{ url_for('static', filename='js/language.js', v='3') }}"></script>
 {% if admin_ui %}<script src="{{ url_for('static', filename='js/admin-confirm.js', v='1') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='js/flash-notifications.js', v='1') }}"></script>

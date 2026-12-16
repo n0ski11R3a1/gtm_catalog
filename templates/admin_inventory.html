@@ -31,6 +31,13 @@
                 <input class="form-control" id="newStockLocation" name="name" maxlength="120" placeholder="Branch or warehouse name" required>
                 <button class="btn btn-outline-success" type="submit">Add</button>
             </div>
+            <label class="form-label small mt-2" for="parentStockLocation">Parent location (optional)</label>
+            <select class="form-select form-select-sm" id="parentStockLocation" name="parent_location_id">
+                <option value="">Top-level location</option>
+                {% for location in stock_locations %}
+                <option value="{{ location.id }}">{{ location.name }}{% if location.is_default %} (default){% endif %}</option>
+                {% endfor %}
+            </select>
         </form>
     </div>
 </div>

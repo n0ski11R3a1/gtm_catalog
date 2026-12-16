@@ -89,6 +89,12 @@
     This offline order was collected using an older catalog snapshot. The saved order prices are preserved below; compare them with the current catalog before processing.
 </div>
 {% endif %}
+{% if order.get('overstock') %}
+<div class="alert alert-danger">
+    <strong>Stock review required.</strong>
+    This offline order requested more stock than was available in the default stock location at sync time. Check stock before processing.
+</div>
+{% endif %}
 
 <div class="dashboard-card">
 

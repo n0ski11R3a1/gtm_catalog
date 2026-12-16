@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+
+{% block title %}First-run Setup{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center align-items-center" style="min-height:80vh;">
+    <div class="col-lg-5 col-md-7 col-sm-10">
+        <div class="card shadow-lg border-0 rounded-4">
+            <div class="card-body p-5">
+                <div class="text-center mb-4">
+                    <div class="login-icon mb-3">
+                        <i class="bi bi-person-lock"></i>
+                    </div>
+                    <h2 class="fw-bold mb-2">Create the owner account</h2>
+                    <p class="text-muted mb-0">Set up the first named staff account for this installation.</p>
+                </div>
+
+                <form method="post">
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold" for="setupUsername">Username</label>
+                        <input id="setupUsername" type="text" name="username" class="form-control"
+                               minlength="3" maxlength="64" pattern="[A-Za-z0-9_.-]+"
+                               autocomplete="username" required autofocus>
+                        <div class="form-text">Use 3–64 letters, numbers, dots, dashes, or underscores.</div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold" for="setupDisplayName">Name</label>
+                        <input id="setupDisplayName" type="text" name="display_name" class="form-control"
+                               maxlength="120" autocomplete="name" required>
+                    </div>
+                    <div class="mb-4">
+                        <label class="form-label fw-semibold" for="setupPassword">Password</label>
+                        <input id="setupPassword" type="password" name="password" class="form-control"
+                               minlength="8" autocomplete="new-password" required>
+                    </div>
+                    <button type="submit" class="btn btn-primary w-100 py-2 fw-bold">
+                        <i class="bi bi-person-plus me-1"></i>Create owner account
+                    </button>
+                </form>
+
+                <p class="text-muted small mt-4 mb-0">
+                    This one-time setup is available only when
+                    <code>GTM_ENABLE_FIRST_RUN_SETUP=1</code> is explicitly enabled
+                    and no staff accounts exist. Disable the flag after setup.
+                </p>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

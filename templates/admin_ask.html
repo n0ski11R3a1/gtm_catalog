@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Guided business insights{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Guided business insights</h2>
+        <p class="text-muted mb-0">Choose a question to get a read-only answer from current business records.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ staff_landing_url }}"><i class="bi bi-speedometer2"></i> Workspace</a>
+</div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Sales and finance</h3>
+    <div class="d-flex flex-wrap gap-2">
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_ask', q='today_sales') }}">How are sales today?</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_ask', q='month_profit') }}">What is this month's estimated margin?</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_ask', q='month_expenses') }}">How much have we spent this month?</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_ask', q='money_flow') }}">What came in and went out today?</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_ask', q='pending_checks') }}">What is waiting for review?</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_ask', q='credit_out') }}">How much is still owed?</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_ask', q='oldest_debt') }}">Which invoice is oldest?</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_ask', q='risk_list') }}">Which open orders are affected by rising costs?</a>
+    </div>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Outlets and stock</h3>
+    <div class="d-flex flex-wrap gap-2">
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_ask', q='quiet_outlets') }}">Which outlets have been quiet for 30 days?</a>
+        <a class="btn btn-outline-primary" href="{{ url_for('admin_ask', q='to_buy') }}">What additional stock do open orders indicate?</a>
+    </div>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Product questions</h3>
+    <form method="get" class="row g-3 align-items-end">
+        <div class="col-md-6">
+            <label class="form-label" for="askProduct">Product</label>
+            <select class="form-select" id="askProduct" name="product_pk" required>
+                <option value="">Choose a product</option>
+                {% for product in products %}
+                <option value="{{ product.id }}" {% if product.id == selected_product_pk %}selected{% endif %}>{{ product['Product ID'] }} · {{ product['Product Name'] }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-12 d-flex flex-wrap gap-2">
+            <button class="btn btn-outline-primary" type="submit" name="q" value="market_compare">Compare to observed market prices</button>
+            <button class="btn btn-outline-primary" type="submit" name="q" value="cost_endurance">Review cost context</button>
+            <button class="btn btn-outline-primary" type="submit" name="q" value="price_guide">See indicative price context</button>
+            <button class="btn btn-outline-primary" type="submit" name="q" value="cheap_supplier">Review supplier purchase history</button>
+        </div>
+    </form>
+</section>
+
+{% if answer %}
+<section class="dashboard-card">
+    <h3 class="h5 fw-bold">{{ answer.title }}</h3>
+    <ul class="mb-3">
+        {% for line in answer.lines %}<li class="mb-2">{{ line }}</li>{% endfor %}
+    </ul>
+    {% if answer.notice %}<p class="alert alert-warning mb-3">{{ answer.notice }}</p>{% endif %}
+    {% for endpoint, label in answer.links %}
+    <a class="btn btn-sm btn-outline-secondary me-2" href="{{ url_for(endpoint) }}">{{ label }}</a>
+    {% endfor %}
+</section>
+{% elif question %}
+<div class="alert alert-info">Choose one of the available questions above.</div>
+{% endif %}
+{% endblock %}

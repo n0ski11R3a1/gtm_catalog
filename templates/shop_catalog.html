@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+
+{% block title %}Shop catalog{% endblock %}
+
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
+    <div>
+        <h1 class="h2 fw-bold mb-1">{{ account.outlet_name }} · Catalog</h1>
+        <p class="text-muted mb-0">
+            Your {{ 'retail' if tier == 'retail' else 'wholesale' }} price list.
+            Only your account's price tier is shown.
+        </p>
+    </div>
+    <div class="d-flex gap-2">
+        <a class="btn btn-outline-primary" href="{{ url_for('shop_orders') }}">
+            <i class="bi bi-receipt me-1"></i>My orders
+        </a>
+        <form method="post" action="{{ url_for('shop_logout') }}" data-shop-logout>
+            <button class="btn btn-outline-secondary" type="submit">Sign out</button>
+        </form>
+    </div>
+</div>
+
+<section class="dashboard-card mb-3" id="shopOfflinePanel"
+         data-shop-account-id="{{ account.id }}">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div>
+            <strong>Offline orders</strong>
+            <p class="small text-muted mb-0">
+                Open offline mode while connected. Saved orders are encrypted on this device
+                and sync when you reconnect; the server checks prices then.
+            </p>
+        </div>
+        <div class="d-flex gap-2 align-items-center">
+            <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('shop_offline_shell') }}">Open offline mode</a>
+            <button class="btn btn-sm btn-outline-primary" type="button" id="shopOfflineSync" disabled>Sync pending</button>
+        </div>
+    </div>
+    <p id="shopOfflineMessage" class="small mt-2 mb-0" role="status" aria-live="polite"></p>
+    <div id="shopOfflineQueue" class="small mt-2"></div>
+</section>
+
+{% if tier and products %}
+<form method="post" action="{{ url_for('shop_order_submit') }}" id="shopOrderForm">
+    <input type="hidden" name="client_order_key" value="{{ client_order_key }}">
+    <section class="dashboard-card mb-3">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+                <h2 class="h5 fw-bold mb-1">Available products</h2>
+                <p class="small text-muted mb-0">Prices are checked again on the server when you submit.</p>
+            </div>
+            <button class="btn btn-primary" type="submit">
+                <i class="bi bi-send me-1"></i>Submit order
+            </button>
+        </div>
+    </section>
+    <div class="row g-3">
+        {% for product in products %}
+        <div class="col-12 col-sm-6 col-xl-4">
+            <article class="dashboard-card h-100">
+                <div class="d-flex justify-content-between gap-3">
+                    <div class="min-w-0">
+                        <p class="small text-muted mb-1">{{ product.product_id }}</p>
+                        <h2 class="h6 fw-bold mb-1">{{ product.product_name }}</h2>
+                        <p class="small text-muted mb-2">{{ product.category or 'General' }}{% if product.unit %} · {{ product.unit }}{% endif %}</p>
+                        <strong>{{ "{:,.0f}".format(product.price or 0) }} Ks</strong>
+                    </div>
+                    <div class="text-end">
+                        <label class="form-label small" for="shopQty{{ product.id }}">Qty</label>
+                        <input id="shopQty{{ product.id }}" name="qty_{{ product.id }}"
+                               class="form-control" type="number" min="0" max="999" step="1"
+                               inputmode="numeric" value="0" style="width: 90px;">
+                    </div>
+                </div>
+            </article>
+        </div>
+        {% endfor %}
+    </div>
+</form>
+{% elif tier %}
+<section class="dashboard-card text-center py-5">
+    <h2 class="h5 fw-bold">No products available</h2>
+    <p class="text-muted mb-0">The office has not published products for this price tier yet.</p>
+</section>
+{% else %}
+<section class="dashboard-card text-center py-5">
+    <h2 class="h5 fw-bold">Price tier not configured</h2>
+    <p class="text-muted mb-0">Contact the office to set this outlet's type before ordering.</p>
+</section>
+{% endif %}
+{% if tier %}
+<script type="application/json" id="shopOfflineSnapshot">{{ offline_snapshot|tojson }}</script>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+{% if tier %}
+<script src="{{ url_for('static', filename='js/shop-offline.js', v='1') }}"></script>
+{% endif %}
+{% endblock %}

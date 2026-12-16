@@ -1,4 +1,7 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+import base64
+import dataclasses
+import enum
 from io import BytesIO
 import hashlib
 import json
@@ -26,17 +29,34 @@ from flask import (
     g,
 )
 
-import os
 import shutil
 import tempfile
 import pandas as pd
 from urllib.parse import urlsplit
+import os
 
 from werkzeug.security import check_password_hash, generate_password_hash
+import config
+
+try:
+    from fido2.server import Fido2Server, reject_cross_origin
+    from fido2.utils import websafe_decode
+    from fido2.webauthn import (
+        AttestedCredentialData,
+        AuthenticationResponse,
+        AuthenticatorAttachment,
+        PublicKeyCredentialRpEntity,
+        PublicKeyCredentialUserEntity,
+        ResidentKeyRequirement,
+        UserVerificationRequirement,
+    )
+except ImportError:
+    FIDO2_AVAILABLE = False
+else:
+    FIDO2_AVAILABLE = True
 
 from config import (
     SECRET_KEY,
-    IS_PRODUCTION,
     EXCEL_FILE,
     UPLOAD_FOLDER,
     ADMIN_USERNAME,
@@ -54,6 +74,12 @@ from config import (
     GALLERY_PAGE_SIZE,
 )
 
+IS_PRODUCTION = getattr(
+    config,
+    "IS_PRODUCTION",
+    os.environ.get("GTM_ENV", "development").strip().lower() == "production",
+)
+
 import db
 import push
 import cashbook
@@ -69,6 +95,8 @@ from services import (
     validate_image_size,
     validate_product_form,
 )
+
+DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_urlsafe(24))
 
 SHOP_TYPE_OPTIONS = [
     ("retail", "Retail shop"),
@@ -277,6 +305,7 @@ _ENDPOINT_PERMISSIONS = {
     "admin_at_risk_unmark": "finance.manage",
     "admin_at_risk_review_mark": "finance.manage",
     "admin_at_risk_review_unmark": "finance.manage",
+    "admin_ask": "finance.manage",
     "admin_insights": "finance.manage",
     "admin_receivables": "finance.manage",
     "admin_receivable_payment_add": "finance.manage",
@@ -431,13 +460,56 @@ def has_staff_permission(permission):
 def _can_manage_owner_accounts(user):
     return bool(
         user
-        and (user["is_legacy_admin"] or user["role_name"] == "owner")
+        and (user.get("is_legacy_admin") or user["role_name"] == "owner")
     )
+
+
+def _staff_stock_locations(user=None):
+    user = user or current_staff_user()
+    locations = db.get_stock_locations()
+    if user and (
+        user.get("is_legacy_admin")
+        or user.get("role_name") in {"owner", "finance"}
+    ):
+        return locations
+    if not user or not user.get("id"):
+        return []
+    allowed_ids = set(
+        db.get_staff_user_accessible_stock_location_ids(user["id"])
+    )
+    return [location for location in locations if location["id"] in allowed_ids]
+
+
+def _require_stock_location_access(location_id):
+    try:
+        location_id = int(location_id)
+    except (TypeError, ValueError):
+        abort(403)
+    if not any(
+        location["id"] == location_id
+        for location in _staff_stock_locations()
+    ):
+        abort(403)
+    return location_id
+
+
+def _require_supplier_settlement_location_access(settlement_id):
+    location_id = db.get_supplier_settlement_location_id(settlement_id)
+    if location_id is not None:
+        _require_stock_location_access(location_id)
+    return location_id
 
 
 def _owner_role_id():
     return next(
         (role["id"] for role in db.get_staff_roles() if role["name"] == "owner"),
+        None,
+    )
+
+
+def _finance_role_id():
+    return next(
+        (role["id"] for role in db.get_staff_roles() if role["name"] == "finance"),
         None,
     )
 
@@ -530,10 +602,65 @@ def enforce_staff_login_and_permissions():
         g.private_staff_response = True
         return None
 
+    shop_public_endpoints = {
+        "shop_login",
+        "shop_logout",
+        "shop_login_begin",
+        "shop_login_finish",
+        "shop_passkey_setup",
+        "shop_passkey_setup_begin",
+        "shop_passkey_setup_finish",
+    }
+    shop_account_endpoints = {
+        "shop_home",
+        "shop_catalog",
+        "shop_order_submit",
+        "shop_offline_order_sync",
+        "shop_orders",
+        "shop_order_detail",
+    }
+    if endpoint == "shop_offline_shell":
+        return None
+    if endpoint in shop_public_endpoints:
+        if endpoint in {
+            "shop_login_begin",
+            "shop_login_finish",
+            "shop_passkey_setup",
+            "shop_passkey_setup_begin",
+            "shop_passkey_setup_finish",
+        }:
+            g.private_staff_response = True
+        return None
+    if endpoint in shop_account_endpoints:
+        account_id = session.get("shop_account_id")
+        try:
+            account_id = int(account_id)
+        except (TypeError, ValueError):
+            account_id = 0
+        account = db.get_shop_account_by_id(account_id) if account_id else None
+        if (
+            account is None
+            or not account["active"]
+            or account["session_version"] != session.get("shop_session_version")
+            or not db.touch_shop_session(
+                account_id,
+                session.get("shop_session_version"),
+                session.get("shop_session_token"),
+            )
+        ):
+            session.pop("shop_account_id", None)
+            session.pop("shop_session_version", None)
+            session.pop("shop_session_token", None)
+            return redirect(url_for("shop_login"))
+        g.shop_account = account
+        g.private_staff_response = True
+        return None
+
     if (
         endpoint in {
             "static",
             "login",
+            "first_run_setup",
             "logout",
             "set_language",
             "sw",
@@ -585,6 +712,69 @@ def get_mobile_rep():
         return None
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     return db.get_mobile_rep_by_token_hash(token_hash)
+
+
+def _shop_webauthn_server():
+    if not FIDO2_AVAILABLE:
+        return None
+    rp_id = request.host.partition(":")[0].strip(".").lower()
+    if not rp_id:
+        return None
+    return Fido2Server(
+        PublicKeyCredentialRpEntity(id=rp_id, name="GTM Catalog"),
+        attestation="none",
+        verify_top_origin=reject_cross_origin,
+    )
+
+
+def _webauthn_jsonable(options):
+    value = dataclasses.asdict(options)
+    if "public_key" in value:
+        value = value["public_key"]
+
+    def camel_case(key):
+        pieces = key.split("_")
+        return pieces[0] + "".join(piece[:1].upper() + piece[1:] for piece in pieces[1:])
+
+    def convert(item):
+        if isinstance(item, (bytes, bytearray)):
+            return base64.urlsafe_b64encode(bytes(item)).rstrip(b"=").decode("ascii")
+        if isinstance(item, enum.Enum):
+            return item.value
+        if dataclasses.is_dataclass(item):
+            item = dataclasses.asdict(item)
+        if isinstance(item, dict):
+            return {
+                camel_case(key): convert(value)
+                for key, value in item.items()
+                if value is not None
+            }
+        if isinstance(item, (list, tuple)):
+            return [convert(value) for value in item]
+        if item is None or isinstance(item, (bool, int, float, str)):
+            return item
+        raise TypeError(f"Unsupported WebAuthn option value: {type(item).__name__}")
+
+    return convert(value)
+
+
+def _start_shop_session(shop_account_id, session_version):
+    language = session.get("lang")
+    session.clear()
+    if language in UI_LANGUAGES:
+        session["lang"] = language
+    session_token = secrets.token_urlsafe(32)
+    db.create_shop_session(
+        shop_account_id,
+        session_version,
+        session_token,
+        app.permanent_session_lifetime.total_seconds(),
+        request.headers.get("User-Agent", ""),
+    )
+    session["shop_account_id"] = shop_account_id
+    session["shop_session_version"] = session_version
+    session["shop_session_token"] = session_token
+    session.permanent = True
 
 
 def _validate_mobile_visit_location(location):
@@ -1684,6 +1874,17 @@ def api_mobile_deliveries():
     return jsonify(payload)
 
 
+@app.route("/api/mobile/orders")
+def api_mobile_orders():
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    limit = request.args.get("limit", 50, type=int)
+    if limit is None or limit < 1:
+        return jsonify({"error": "Limit must be a positive integer."}), 400
+    return jsonify({"orders": db.get_mobile_orders(rep["id"], limit)})
+
+
 @app.route("/api/mobile/deliveries/sync", methods=["POST"])
 def api_mobile_deliveries_sync():
     rep = get_mobile_rep()
@@ -1902,6 +2103,39 @@ def sw():
 # Login
 # ------------------------
 
+@app.route("/setup", methods=["GET", "POST"])
+def first_run_setup():
+    if login_required():
+        return redirect(url_for("admin"))
+    if os.environ.get("GTM_ENABLE_FIRST_RUN_SETUP") != "1":
+        return redirect(url_for("login"))
+    if db.get_staff_users():
+        return redirect(url_for("login"))
+
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        display_name = request.form.get("display_name", "").strip()
+        password = request.form.get("password", "")
+        if len(password) < 8:
+            flash("Password must contain at least 8 characters.", "danger")
+        else:
+            try:
+                db.create_first_owner(
+                    username,
+                    display_name,
+                    generate_password_hash(password),
+                )
+            except ValueError as exc:
+                flash(str(exc), "danger")
+            except sqlite3.IntegrityError:
+                flash("That username is already in use.", "danger")
+            else:
+                flash("Owner account created. Sign in to continue.", "success")
+                return redirect(url_for("login"))
+
+    return render_template("setup.html")
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
 
@@ -1915,22 +2149,38 @@ def login():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
-        staff_user = None
-        is_legacy_admin = (
-            username == ADMIN_USERNAME
-            and check_password_hash(ADMIN_PASSWORD_HASH, password)
-        )
-        if (
-            not is_legacy_admin
-            and username.casefold() != ADMIN_USERNAME.casefold()
-        ):
+        remote_addr = request.remote_addr or ""
+        locked = db.is_staff_login_locked(username, remote_addr)
+        candidate = None
+        if not locked and username.casefold() != ADMIN_USERNAME.casefold():
             candidate = db.get_staff_user_by_username(username)
-            if candidate and check_password_hash(candidate["password_hash"], password):
-                staff_user = candidate
+        if locked:
+            password_hash = DUMMY_PASSWORD_HASH
+        elif username == ADMIN_USERNAME:
+            password_hash = ADMIN_PASSWORD_HASH
+        elif candidate:
+            password_hash = candidate["password_hash"]
+        else:
+            password_hash = DUMMY_PASSWORD_HASH
+        password_matches = check_password_hash(password_hash, password)
+        is_legacy_admin = (
+            not locked and username == ADMIN_USERNAME and password_matches
+        )
+        staff_user = (
+            candidate
+            if not locked
+            and username.casefold() != ADMIN_USERNAME.casefold()
+            and candidate
+            and password_matches
+            else None
+        )
         if not is_legacy_admin and staff_user is None:
+            if not locked:
+                db.record_staff_login_failure(username, remote_addr)
             flash("Invalid username or password.", "danger")
             return redirect(url_for("login"))
 
+        db.clear_staff_login_failures(username, remote_addr)
         session.clear()
         session["admin"] = True
         session["admin_username"] = (
@@ -2035,6 +2285,10 @@ def admin_users():
         staff_users=db.get_staff_users(),
         roles=db.get_staff_roles(),
         departments=db.get_departments(),
+        stock_locations=db.get_stock_locations(),
+        can_manage_location_scopes=_can_manage_owner_accounts(
+            current_staff_user()
+        ),
     )
 
 
@@ -2048,11 +2302,16 @@ def admin_user_add():
         flash("That username is reserved for the configured owner account.", "danger")
         return redirect(url_for("admin_users"))
     current_user = current_staff_user()
+    privileged_role_ids = {
+        str(role_id)
+        for role_id in (_owner_role_id(), _finance_role_id())
+        if role_id is not None
+    }
     if (
-        str(request.form.get("role_id", "")) == str(_owner_role_id())
+        str(request.form.get("role_id", "")) in privileged_role_ids
         and not _can_manage_owner_accounts(current_user)
     ):
-        flash("Only an owner can create another owner account.", "danger")
+        flash("Only an owner can assign the Owner or Finance role.", "danger")
         return redirect(url_for("admin_users"))
     password = request.form.get("password", "")
     if len(password) < 8:
@@ -2087,11 +2346,16 @@ def admin_user_edit(staff_user_id):
     active = active_value == "1"
     role_id = request.form.get("role_id", "")
     current_user = current_staff_user()
+    privileged_role_ids = {
+        str(privileged_id)
+        for privileged_id in (_owner_role_id(), _finance_role_id())
+        if privileged_id is not None
+    }
     if (
-        str(role_id) == str(_owner_role_id())
+        str(role_id) in privileged_role_ids
         and not _can_manage_owner_accounts(current_user)
     ):
-        flash("Only an owner can assign the Owner role.", "danger")
+        flash("Only an owner can assign the Owner or Finance role.", "danger")
         return redirect(url_for("admin_users"))
     if session.get("staff_user_id") == staff_user_id:
         current_user = db.get_staff_user(staff_user_id)
@@ -2106,11 +2370,11 @@ def admin_user_edit(staff_user_id):
         target_user = db.get_staff_user(staff_user_id)
         if (
             target_user
-            and target_user["role_name"] == "owner"
+            and target_user["role_name"] in {"owner", "finance"}
             and current_user["role_name"] != "owner"
             and not current_user["is_legacy_admin"]
         ):
-            flash("Only an owner can change an owner account.", "danger")
+            flash("Only an owner can change an Owner or Finance account.", "danger")
             return redirect(url_for("admin_users"))
 
     password = request.form.get("password", "")
@@ -2118,6 +2382,18 @@ def admin_user_edit(staff_user_id):
         flash("Staff passwords must contain at least 8 characters.", "danger")
         return redirect(url_for("admin_users"))
     password_hash = generate_password_hash(password) if password else None
+    manages_location_scopes = _can_manage_owner_accounts(current_user)
+    selected_location_ids = request.form.getlist("stock_location_ids")
+    if manages_location_scopes:
+        valid_location_ids = {row["id"] for row in db.get_stock_locations()}
+        try:
+            parsed_location_ids = {int(value) for value in selected_location_ids}
+        except (TypeError, ValueError):
+            flash("Choose valid stock locations.", "danger")
+            return redirect(url_for("admin_users"))
+        if not parsed_location_ids.issubset(valid_location_ids):
+            flash("Choose valid stock locations.", "danger")
+            return redirect(url_for("admin_users"))
     try:
         db.update_staff_user(
             staff_user_id,
@@ -2128,6 +2404,10 @@ def admin_user_edit(staff_user_id):
             team=request.form.get("team", ""),
             department_id=request.form.get("department_id", ""),
         )
+        if manages_location_scopes:
+            db.set_staff_user_stock_locations(
+                staff_user_id, parsed_location_ids
+            )
     except ValueError as exc:
         flash(str(exc), "danger")
     else:
@@ -2925,6 +3205,19 @@ def admin_rep_delete(rep_id):
     return redirect(url_for("admin_reps"))
 
 
+@app.route("/admin/reps/<int:rep_id>/revoke-mobile-session", methods=["POST"])
+def admin_rep_revoke_mobile_session(rep_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+
+    if db.revoke_mobile_session(rep_id):
+        flash("The rep's active mobile session was revoked.", "success")
+    else:
+        flash("No active mobile session was found for that rep.", "info")
+    return redirect(url_for("admin_reps"))
+
+
 @app.route("/admin/orders")
 def admin_orders():
 
@@ -2969,7 +3262,7 @@ def admin_deliveries():
         "admin_deliveries.html",
         orders=orders,
         reps=reps,
-        stock_locations=db.get_stock_locations(),
+        stock_locations=_staff_stock_locations(),
         handovers=db.get_delivery_handovers(day),
         selected_date=day,
         gps_mismatch_count=len(db.get_delivery_gps_mismatches()),
@@ -3075,7 +3368,9 @@ def admin_delivery_assign(order_id):
         return redirect_response
     try:
         rep_id = int(request.form.get("rep_id", ""))
-        location_id = int(request.form.get("location_id", "1"))
+        location_id = _require_stock_location_access(
+            request.form.get("location_id", "1")
+        )
         db.assign_delivery_order(
             order_id,
             rep_id,
@@ -3115,15 +3410,27 @@ def admin_returns():
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    locations = _staff_stock_locations()
+    if not locations:
+        abort(403)
+    allowed_location_ids = {location["id"] for location in locations}
     if request.method == "POST":
         try:
+            order_id = request.form.get("order_id") or None
+            location_id = (
+                db.get_product_return_location(order_id)
+                if order_id is not None
+                else request.form.get("location_id", str(locations[0]["id"]))
+            )
+            location_id = _require_stock_location_access(location_id)
             return_id = db.record_product_return(
                 request.form.get("product_pk", ""),
                 request.form.get("quantity", ""),
                 request.form.get("kind", ""),
                 request.form.get("reason", ""),
                 request.form.get("amount", "0"),
-                request.form.get("order_id") or None,
+                order_id,
+                location_id=location_id,
                 actor=session.get("admin_username", ADMIN_USERNAME),
             )
         except ValueError as exc:
@@ -3133,9 +3440,11 @@ def admin_returns():
         return redirect(url_for("admin_returns"))
     return render_template(
         "admin_returns.html",
-        products=db.get_inventory_products(),
-        orders=db.get_return_orders(),
-        returns=db.get_product_returns(),
+        products=db.get_inventory_products(locations[0]["id"]),
+        orders=db.get_return_orders(location_ids=allowed_location_ids),
+        returns=db.get_product_returns(location_ids=allowed_location_ids),
+        stock_locations=locations,
+        selected_location_id=locations[0]["id"],
     )
 
 
@@ -3144,6 +3453,9 @@ def admin_return_check(return_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    location_id = db.get_product_return_location_id(return_id)
+    if location_id is not None:
+        _require_stock_location_access(location_id)
     try:
         db.check_product_return(
             return_id, actor=session.get("admin_username", ADMIN_USERNAME)
@@ -3255,10 +3567,696 @@ def admin_outlet_detail(outlet_id):
     if outlet is None:
         flash("Outlet not found.", "danger")
         return redirect(url_for("admin_outlets"))
+    shop_account = db.get_shop_account_for_outlet(outlet_id)
     return render_template(
         "admin_outlet_detail.html",
         outlet=outlet,
         shop_type_options=SHOP_TYPE_OPTIONS,
+        shop_account=shop_account,
+        can_manage_shop_account=_can_manage_owner_accounts(current_staff_user()),
+        shop_passkey_configured=bool(
+            shop_account and db.get_shop_credential(shop_account["id"])
+        ),
+        shop_sessions=(
+            db.get_shop_active_sessions(shop_account["id"])
+            if shop_account
+            else []
+        ),
+        webauthn_ready=FIDO2_AVAILABLE,
+    )
+
+
+@app.route("/admin/outlets/<int:outlet_id>/shop-account", methods=["POST"])
+def admin_outlet_shop_account(outlet_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+
+    existing = db.get_shop_account_for_outlet(outlet_id)
+    username = request.form.get("username", "").strip()
+    if not username and existing:
+        username = existing["username"]
+    password = request.form.get("password", "")
+    active = request.form.get("active") == "on"
+    if password and len(password) < 8:
+        flash("Shop passwords must contain at least 8 characters.", "danger")
+        return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
+
+    try:
+        db.save_shop_account(
+            outlet_id,
+            username,
+            generate_password_hash(password) if password else None,
+            active,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    except sqlite3.IntegrityError:
+        flash("That shop username is already in use.", "danger")
+    else:
+        flash(
+            "Shop account updated." if existing else "Shop account created.",
+            "success",
+        )
+    return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
+
+
+@app.route(
+    "/admin/outlets/<int:outlet_id>/shop-sessions/revoke",
+    methods=["POST"],
+)
+def admin_outlet_shop_sessions_revoke(outlet_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+
+    account = db.get_shop_account_for_outlet(outlet_id)
+    if account is None:
+        flash("This outlet does not have a shop account.", "info")
+    elif db.revoke_shop_sessions(account["id"]):
+        flash("All active shop sessions have been revoked.", "success")
+    else:
+        flash("The shop account could not be found.", "danger")
+    return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
+
+
+@app.route(
+    "/admin/outlets/<int:outlet_id>/shop-sessions/<int:session_id>/revoke",
+    methods=["POST"],
+)
+def admin_outlet_shop_session_revoke(outlet_id, session_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+
+    account = db.get_shop_account_for_outlet(outlet_id)
+    if account and db.revoke_shop_session(account["id"], session_id):
+        flash("The selected shop session has been revoked.", "success")
+    else:
+        flash("The selected active shop session was not found.", "info")
+    return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
+
+
+@app.route(
+    "/admin/outlets/<int:outlet_id>/shop-sessions/<int:session_id>/rename",
+    methods=["POST"],
+)
+def admin_outlet_shop_session_rename(outlet_id, session_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+
+    account = db.get_shop_account_for_outlet(outlet_id)
+    if account is None:
+        flash("This outlet does not have a shop account.", "info")
+        return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
+    try:
+        renamed = db.rename_shop_session(
+            account["id"],
+            session_id,
+            request.form.get("device_name", ""),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash(
+            "Device name saved." if renamed else "The active shop session was not found.",
+            "success" if renamed else "info",
+        )
+    return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
+
+
+@app.route(
+    "/admin/outlets/<int:outlet_id>/shop-passkey-link",
+    methods=["POST"],
+)
+def admin_outlet_shop_passkey_link(outlet_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    if not _can_manage_owner_accounts(current_staff_user()):
+        abort(403)
+
+    account = db.get_shop_account_for_outlet(outlet_id)
+    if account is None:
+        flash("Create the shop account before issuing a passkey setup link.", "danger")
+        return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
+    if not FIDO2_AVAILABLE:
+        flash("Passkey support is unavailable; install the configured fido2 dependency.", "danger")
+        return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
+
+    token = secrets.token_urlsafe(32)
+    try:
+        db.issue_shop_setup_token(
+            account["id"],
+            token,
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    else:
+        setup_url = request.url_root.rstrip("/") + url_for(
+            "shop_passkey_setup", token=token
+        )
+        flash(
+            f"Passkey setup link (expires in 7 days; one use): {setup_url}",
+            "success",
+        )
+    return redirect(url_for("admin_outlet_detail", outlet_id=outlet_id))
+
+
+@app.route("/shop/login", methods=["GET", "POST"])
+def shop_login():
+    if session.get("shop_account_id"):
+        account = db.get_shop_account_by_id(session["shop_account_id"])
+        if (
+            account
+            and account["active"]
+            and account["session_version"] == session.get("shop_session_version")
+            and db.touch_shop_session(
+                account["id"],
+                session.get("shop_session_version"),
+                session.get("shop_session_token"),
+            )
+        ):
+            return redirect(url_for("shop_catalog"))
+        session.pop("shop_account_id", None)
+        session.pop("shop_session_version", None)
+        session.pop("shop_session_token", None)
+
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        remote_addr = request.remote_addr or ""
+        locked = db.is_shop_login_locked(username, remote_addr)
+        account = None if locked else db.get_shop_account_for_login(username)
+        password_hash = (
+            account["password_hash"]
+            if account and account["active"]
+            else DUMMY_PASSWORD_HASH
+        )
+        password_matches = check_password_hash(password_hash, password)
+        if (
+            account is None
+            or not account["active"]
+            or locked
+            or not password_matches
+        ):
+            if not locked:
+                db.record_shop_login_failure(username, remote_addr)
+            flash("Invalid username or password.", "danger")
+        else:
+            db.clear_shop_login_failures(username, remote_addr)
+            try:
+                _start_shop_session(account["id"], account["session_version"])
+            except db.ShopSessionLimitError:
+                flash(
+                    "This shop account is already signed in on another device. Contact the office to release it.",
+                    "danger",
+                )
+            except ValueError:
+                flash("The shop account changed during sign-in. Please try again.", "danger")
+            else:
+                return redirect(url_for("shop_catalog"))
+    return render_template(
+        "shop_login.html",
+        webauthn_ready=FIDO2_AVAILABLE,
+    )
+
+
+@app.route("/shop/login/begin", methods=["POST"])
+def shop_login_begin():
+    payload = get_json_payload()
+    username = str(payload.get("username") or "").strip()
+    remote_addr = request.remote_addr or ""
+    if db.is_login_locked("passkey", username, remote_addr):
+        return jsonify({"ok": False, "error": "not_ready"}), 200
+    db.record_login_failure(
+        "passkey", username, remote_addr, threshold=20
+    )
+    account = db.get_shop_account_for_login(username)
+    credential = (
+        db.get_shop_credential(account["id"])
+        if account and account["active"]
+        else None
+    )
+    if credential is None:
+        return jsonify({"ok": False, "error": "not_ready"}), 200
+    server = _shop_webauthn_server()
+    if server is None:
+        return jsonify({"ok": False, "error": "unavailable"}), 503
+    try:
+        stored = AttestedCredentialData(bytes(credential["credential_data"]))
+    except ValueError:
+        return jsonify({"ok": False, "error": "not_ready"}), 200
+    options, state = server.authenticate_begin(
+        [stored],
+        user_verification=UserVerificationRequirement.REQUIRED,
+    )
+    public_options = _webauthn_jsonable(options)
+    challenge = public_options["challenge"]
+    try:
+        db.create_shop_webauthn_challenge(
+            account["id"],
+            "login",
+            challenge,
+            state,
+        )
+    except ValueError:
+        return jsonify({"ok": False, "error": "failed"}), 401
+    session["shop_auth_challenge"] = challenge
+    session["shop_auth_account_id"] = account["id"]
+    session["shop_auth_session_version"] = account["session_version"]
+    return jsonify({"ok": True, "options": public_options})
+
+
+@app.route("/shop/login/finish", methods=["POST"])
+def shop_login_finish():
+    challenge = session.pop("shop_auth_challenge", None)
+    account_id = session.pop("shop_auth_account_id", None)
+    session_version = session.pop("shop_auth_session_version", None)
+    payload = get_json_payload()
+    if not challenge or not account_id or session_version is None:
+        return jsonify({"ok": False, "error": "stale"}), 400
+    state = db.consume_shop_webauthn_challenge(
+        account_id,
+        "login",
+        challenge,
+    )
+    if state is None:
+        return jsonify({"ok": False, "error": "stale"}), 400
+    server = _shop_webauthn_server()
+    if server is None:
+        return jsonify({"ok": False, "error": "unavailable"}), 503
+    account = db.get_shop_account_by_id(account_id)
+    credential = db.get_shop_credential(account_id) if account else None
+    if (
+        account is None
+        or not account["active"]
+        or account["session_version"] != session_version
+        or credential is None
+    ):
+        return jsonify({"ok": False, "error": "failed"}), 401
+    try:
+        stored = AttestedCredentialData(bytes(credential["credential_data"]))
+        raw_id = websafe_decode(payload.get("rawId") or payload.get("id") or "")
+        if stored.credential_id != raw_id:
+            raise ValueError("Unknown credential.")
+        server.authenticate_complete(state, [stored], payload)
+        auth_response = AuthenticationResponse.from_dict(payload)
+        sign_count = auth_response.response.authenticator_data.counter
+    except (KeyError, TypeError, ValueError):
+        return jsonify({"ok": False, "error": "failed"}), 401
+
+    if not db.update_shop_passkey_sign_count(
+        account_id,
+        session_version,
+        credential["sign_count"],
+        sign_count,
+    ):
+        return jsonify({"ok": False, "error": "failed"}), 401
+    try:
+        _start_shop_session(account_id, session_version)
+    except db.ShopSessionLimitError:
+        return jsonify({"ok": False, "error": "device_limit"}), 409
+    except ValueError:
+        return jsonify({"ok": False, "error": "failed"}), 401
+    db.clear_login_failures(
+        "passkey", account["username"], request.remote_addr or ""
+    )
+    return jsonify({"ok": True, "redirect": url_for("shop_catalog")})
+
+
+@app.route("/shop/passkey-setup/<token>")
+def shop_passkey_setup(token):
+    setup = db.get_shop_setup_details(token)
+    if setup is None:
+        return render_template("shop_passkey_setup.html", setup=None)
+    return render_template(
+        "shop_passkey_setup.html",
+        setup=setup,
+        token=token,
+        webauthn_ready=FIDO2_AVAILABLE,
+    )
+
+
+@app.route("/shop/passkey-setup/<token>/begin", methods=["POST"])
+def shop_passkey_setup_begin(token):
+    setup = db.get_shop_setup_details(token)
+    if setup is None or db.get_shop_credential(setup["id"]):
+        return jsonify({"ok": False, "error": "link"}), 400
+    server = _shop_webauthn_server()
+    if server is None:
+        return jsonify({"ok": False, "error": "unavailable"}), 503
+    user = PublicKeyCredentialUserEntity(
+        id=f"shop-{setup['id']}".encode("utf-8"),
+        name=setup["username"],
+        display_name=setup["outlet_name"],
+    )
+    options, state = server.register_begin(
+        user,
+        credentials=[],
+        resident_key_requirement=ResidentKeyRequirement.PREFERRED,
+        user_verification=UserVerificationRequirement.REQUIRED,
+        authenticator_attachment=AuthenticatorAttachment.PLATFORM,
+    )
+    public_options = _webauthn_jsonable(options)
+    challenge = public_options["challenge"]
+    try:
+        db.create_shop_webauthn_challenge(
+            setup["id"],
+            "registration",
+            challenge,
+            state,
+            setup_token=token,
+        )
+    except ValueError:
+        return jsonify({"ok": False, "error": "link"}), 400
+    session["shop_registration_challenge"] = challenge
+    session["shop_registration_account_id"] = setup["id"]
+    session["shop_registration_token"] = token
+    return jsonify({"ok": True, "options": public_options})
+
+
+@app.route("/shop/passkey-setup/<token>/finish", methods=["POST"])
+def shop_passkey_setup_finish(token):
+    challenge = session.pop("shop_registration_challenge", None)
+    account_id = session.pop("shop_registration_account_id", None)
+    session_token = session.pop("shop_registration_token", None)
+    payload = get_json_payload()
+    if (
+        not challenge
+        or not account_id
+        or session_token is None
+        or not secrets.compare_digest(str(session_token), token)
+    ):
+        return jsonify({"ok": False, "error": "stale"}), 400
+    state = db.consume_shop_webauthn_challenge(
+        account_id,
+        "registration",
+        challenge,
+        setup_token=token,
+    )
+    if state is None:
+        return jsonify({"ok": False, "error": "stale"}), 400
+    server = _shop_webauthn_server()
+    if server is None:
+        return jsonify({"ok": False, "error": "unavailable"}), 503
+    setup = db.get_shop_setup_details(token)
+    if setup is None or setup["id"] != account_id:
+        return jsonify({"ok": False, "error": "link"}), 400
+    try:
+        auth_data = server.register_complete(state, payload)
+        credential_data = auth_data.credential_data
+        if credential_data is None:
+            raise ValueError("Credential data is missing.")
+        account = db.complete_shop_passkey(
+            account_id,
+            token,
+            bytes(credential_data),
+            auth_data.counter or 0,
+        )
+    except (KeyError, TypeError, ValueError, sqlite3.IntegrityError):
+        return jsonify({"ok": False, "error": "failed"}), 400
+    try:
+        _start_shop_session(account["id"], account["session_version"])
+    except db.ShopSessionLimitError:
+        return jsonify({"ok": False, "error": "device_limit"}), 409
+    except ValueError:
+        return jsonify({"ok": False, "error": "failed"}), 401
+    return jsonify({"ok": True, "redirect": url_for("shop_catalog")})
+
+
+@app.route("/shop/logout", methods=["POST"])
+def shop_logout():
+    shop_account_id = session.get("shop_account_id")
+    if shop_account_id and session.get("shop_session_token"):
+        db.revoke_shop_session_token(
+            shop_account_id,
+            session.get("shop_session_token"),
+        )
+    session.pop("shop_account_id", None)
+    session.pop("shop_session_version", None)
+    session.pop("shop_session_token", None)
+    flash("Signed out of the shop account.", "success")
+    return redirect(url_for("shop_login"))
+
+
+@app.route("/shop")
+def shop_home():
+    return redirect(url_for("shop_catalog"))
+
+
+@app.route("/shop/catalog")
+def shop_catalog():
+    account = g.shop_account
+    tier = db.shop_price_tier(account["shop_type"])
+    if tier is None:
+        flash("This outlet has no supported price tier. Contact the office.", "danger")
+        return render_template(
+            "shop_catalog.html", account=account, tier=None, products=[]
+        )
+    products = db.get_shop_products(tier)
+    offline_snapshot = {
+        "shop_account_id": account["id"],
+        "outlet_name": account["outlet_name"],
+        "tier": tier,
+        "products": [
+            {
+                key: product.get(key)
+                for key in (
+                    "id",
+                    "product_id",
+                    "product_name",
+                    "category",
+                    "unit",
+                    "price",
+                )
+            }
+            for product in products
+        ],
+    }
+    return render_template(
+        "shop_catalog.html",
+        account=account,
+        tier=tier,
+        products=products,
+        offline_snapshot=offline_snapshot,
+        client_order_key=str(uuid.uuid4()),
+    )
+
+
+@app.route("/shop/order", methods=["POST"])
+def shop_order_submit():
+    account = g.shop_account
+    raw_key = request.form.get("client_order_key", "").strip()
+    try:
+        client_order_key = str(uuid.UUID(raw_key))
+    except (TypeError, ValueError, AttributeError):
+        flash("Order could not be submitted. Reload the catalog and try again.", "danger")
+        return redirect(url_for("shop_catalog"))
+
+    items = []
+    try:
+        for field, raw_quantity in request.form.items():
+            if not field.startswith("qty_"):
+                continue
+            product_pk = int(field[4:])
+            if not raw_quantity.strip():
+                continue
+            quantity = int(raw_quantity)
+            if quantity == 0:
+                continue
+            if quantity < 1 or quantity > 999:
+                raise ValueError("Quantities must be whole numbers from 1 to 999.")
+            items.append({"product_pk": product_pk, "quantity": quantity})
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("shop_catalog"))
+    if not items:
+        flash("Add at least one product before submitting the order.", "danger")
+        return redirect(url_for("shop_catalog"))
+
+    try:
+        order_id, _retail, _wholesale = db.create_order(
+            f"Shop account: {account['username']}",
+            items,
+            outlet_name=account["outlet_name"],
+            idempotency_key=f"shop:{account['id']}:{client_order_key}",
+            source="shop-account",
+            shop_account_id=account["id"],
+            shop_session_version=account["session_version"],
+        )
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("shop_catalog"))
+    if order_id is None:
+        flash("No available products were included in this order.", "danger")
+        return redirect(url_for("shop_catalog"))
+    flash("Order submitted.", "success")
+    return redirect(url_for("shop_order_detail", order_id=order_id))
+
+
+@app.route("/shop/offline-orders/sync", methods=["POST"])
+def shop_offline_order_sync():
+    account = g.shop_account
+    payload = get_json_payload()
+    if str(payload.get("shop_account_id")) != str(account["id"]):
+        return jsonify({"error": "Sign in to the shop account that created these orders."}), 403
+
+    orders = payload.get("orders")
+    if not isinstance(orders, list) or not orders or len(orders) > 50:
+        return jsonify({"error": "Provide between 1 and 50 offline orders."}), 400
+
+    results = []
+    seen_keys = set()
+    for offline_order in orders:
+        if not isinstance(offline_order, dict):
+            results.append({"ok": False, "error": "Invalid offline order."})
+            continue
+
+        raw_key = offline_order.get("client_order_key")
+        try:
+            order_key = str(uuid.UUID(str(raw_key)))
+            if order_key != str(raw_key).lower():
+                raise ValueError
+        except (ValueError, AttributeError):
+            results.append({
+                "client_order_key": raw_key,
+                "ok": False,
+                "error": "Order ID must be a UUID.",
+            })
+            continue
+        if order_key in seen_keys:
+            results.append({
+                "client_order_key": order_key,
+                "ok": False,
+                "error": "The same offline order was included more than once.",
+            })
+            continue
+        seen_keys.add(order_key)
+
+        raw_items = offline_order.get("items")
+        if not isinstance(raw_items, list) or not raw_items or len(raw_items) > 100:
+            results.append({
+                "client_order_key": order_key,
+                "ok": False,
+                "error": "Each offline order must contain between 1 and 100 products.",
+            })
+            continue
+
+        quantities = {}
+        invalid_item = False
+        for item in raw_items:
+            if not isinstance(item, dict):
+                invalid_item = True
+                break
+            product_pk = item.get("product_pk")
+            quantity = item.get("quantity")
+            if (
+                isinstance(product_pk, bool)
+                or not isinstance(product_pk, int)
+                or product_pk < 1
+                or isinstance(quantity, bool)
+                or not isinstance(quantity, int)
+                or quantity < 1
+            ):
+                invalid_item = True
+                break
+            quantities[product_pk] = quantities.get(product_pk, 0) + quantity
+            if quantities[product_pk] > 999:
+                invalid_item = True
+                break
+        if invalid_item or not quantities or len(quantities) > 100:
+            results.append({
+                "client_order_key": order_key,
+                "ok": False,
+                "error": "Products and quantities must be valid; each quantity is limited to 999.",
+            })
+            continue
+
+        try:
+            order_id, _retail, _wholesale = db.create_order(
+                f"Shop account: {account['username']}",
+                [
+                    {"product_pk": product_pk, "quantity": quantity}
+                    for product_pk, quantity in quantities.items()
+                ],
+                outlet_name=account["outlet_name"],
+                idempotency_key=f"shop:{account['id']}:{order_key}",
+                source="shop-account",
+                shop_account_id=account["id"],
+                shop_session_version=account["session_version"],
+                offline=True,
+            )
+        except ValueError as exc:
+            results.append({
+                "client_order_key": order_key,
+                "ok": False,
+                "error": str(exc),
+            })
+            continue
+
+        if order_id is None:
+            results.append({
+                "client_order_key": order_key,
+                "ok": False,
+                "error": "No available products were included in this order.",
+            })
+            continue
+
+        order, _items = db.get_shop_order(account["id"], order_id)
+        results.append({
+            "client_order_key": order_key,
+            "ok": True,
+            "order_id": order_id,
+            "total_due": order["total_due"],
+        })
+
+    return jsonify({"results": results})
+
+
+@app.route("/shop/offline")
+def shop_offline_shell():
+    return render_template("shop_offline.html")
+
+
+@app.route("/shop/orders")
+def shop_orders():
+    account = g.shop_account
+    return render_template(
+        "shop_orders.html",
+        account=account,
+        orders=db.get_shop_orders(account["id"]),
+    )
+
+
+@app.route("/shop/orders/<int:order_id>")
+def shop_order_detail(order_id):
+    account = g.shop_account
+    order, items = db.get_shop_order(account["id"], order_id)
+    if order is None:
+        abort(404)
+    for item in items:
+        item["line_total"] = round(
+            float(item["unit_price"] or 0) * int(item["quantity"] or 0)
+            - float(item["line_discount"] or 0),
+            2,
+        )
+    return render_template(
+        "shop_order_detail.html",
+        account=account,
+        order=order,
+        items=items,
     )
 
 
@@ -3626,6 +4624,342 @@ def admin_insights():
         report=report,
         credit_rows=receivables["orders"][:100],
         credit_total=receivables["summary"]["outstanding_total"],
+    )
+
+
+@app.route("/admin/ask")
+def admin_ask():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+
+    today = datetime.now().date()
+    question = (request.args.get("q") or "").strip()
+    product_pk = request.args.get("product_pk", type=int)
+    answer = None
+
+    if question == "today_sales":
+        totals = db.get_sales_report(today.isoformat(), today.isoformat())["totals"]
+        answer = {
+            "title": "Today's sales",
+            "lines": [
+                f"Submitted orders: {totals['order_count']} · "
+                f"{totals['submitted_sales']:,.2f} Ks",
+                f"Fulfilled orders: {totals['fulfilled_count']} · "
+                f"{totals['fulfilled_sales']:,.2f} Ks",
+                f"Pending orders: {totals['pending_count']} · "
+                f"Cancelled orders: {totals['cancelled_count']}",
+            ],
+            "links": [("admin_sales_report", "Open sales report")],
+        }
+    elif question in {"month_profit", "month_expenses"}:
+        month_start = today.replace(day=1)
+        report = db.get_finance_report(month_start.isoformat(), today.isoformat())
+        if question == "month_profit":
+            answer = {
+                "title": "Month-to-date estimated margin",
+                "lines": [
+                    f"Delivered sales: {report['total_sales']:,.2f} Ks",
+                    f"Estimated margin: {report['estimated_margin']:,.2f} Ks",
+                    f"Operating expenses: {report['expense_total']:,.2f} Ks",
+                    f"Estimated after expenses: "
+                    f"{report['estimated_after_expenses']:,.2f} Ks",
+                    f"Sales missing cost data: "
+                    f"{report['missing_cost_sales']:,.2f} Ks",
+                ],
+                "links": [("admin_finance", "Review finance details")],
+                "notice": (
+                    "Margin uses current Actual Base and Risk %, so it is an "
+                    "estimate rather than historical cost accounting."
+                ),
+            }
+        else:
+            answer = {
+                "title": "Month-to-date operating expenses",
+                "lines": [
+                    f"Total recorded expenses: {report['expense_total']:,.2f} Ks",
+                    f"Expense records: {len(report['expenses'])}",
+                ],
+                "links": [("admin_finance", "Review expenses")],
+            }
+    elif question in {"credit_out", "oldest_debt"}:
+        receivables = db.get_receivables_report(today.isoformat())
+        if question == "credit_out":
+            answer = {
+                "title": "Outstanding delivered invoices",
+                "lines": [
+                    f"Balance due: "
+                    f"{receivables['summary']['outstanding_total']:,.2f} Ks",
+                    f"Open invoices: {receivables['summary']['invoice_count']}",
+                ],
+                "links": [("admin_receivables", "Review receivables")],
+            }
+        else:
+            oldest = max(
+                receivables["orders"],
+                key=lambda order: (order["days_since_order"], order["balance_due"]),
+                default=None,
+            )
+            answer = {
+                "title": "Oldest outstanding invoice",
+                "lines": (
+                    [
+                        f"{oldest['outlet_name']} · invoice #{oldest['id']}",
+                        f"Date: {oldest['created_at'][:10]} · "
+                        f"Balance: {oldest['balance_due']:,.2f} Ks · "
+                        f"{oldest['days_since_order']} days old",
+                    ]
+                    if oldest
+                    else ["There are no outstanding delivered invoices."]
+                ),
+                "links": [("admin_receivables", "Review receivables")],
+            }
+    elif question == "pending_checks":
+        pending = db.get_pending_review_summary()
+        purchase_reviews = pending["purchase_orders"]
+        return_reviews = pending["returns"]
+        handovers = pending["handovers"]
+        total_pending = (
+            purchase_reviews["count"]
+            + return_reviews["count"]
+            + handovers["count"]
+        )
+        lines = [
+            f"Fully received purchase orders awaiting review: {purchase_reviews['count']}",
+            f"Product returns awaiting finance check: {return_reviews['count']}",
+            f"Delivery cash handovers awaiting verification: {handovers['count']}",
+        ]
+        lines.extend(
+            f"{item['order_code']} · {item['supplier']} · received {item['order_date']}"
+            for item in purchase_reviews["items"]
+        )
+        lines.extend(
+            f"Return RET-{item['id']} · {item['product_id']} · {item['product_name']}"
+            for item in return_reviews["items"]
+        )
+        lines.extend(
+            f"Handover #{item['id']} · {item['code']} ({item['name']}) · "
+            f"{item['handover_date']} · {float(item['declared_cash']):,.2f} Ks"
+            for item in handovers["items"]
+        )
+        answer = {
+            "title": "Items awaiting review",
+            "lines": (
+                lines
+                if total_pending
+                else ["No purchase reviews, return checks, or cash handovers are pending."]
+            ),
+            "links": [],
+        }
+    elif question == "money_flow":
+        flow = cashbook.get_money_flow(today.isoformat())
+        answer = {
+            "title": "Today's money in and out",
+            "lines": [
+                f"{group.title()} · in {flow[group]['in']:,.2f} Ks · "
+                f"out {flow[group]['out']:,.2f} Ks"
+                for group in cashbook.MONEY_GROUPS
+            ],
+            "links": [("cashbook.money_page", "Open money book")],
+        }
+    elif question == "risk_list":
+        risk = db.get_at_risk_report(show_all=True)
+        answer = {
+            "title": "Open orders affected by rising costs",
+            "lines": (
+                [
+                    f"Order #{order['order_id']} · {order['outlet_name']} · "
+                    f"{len(order['lines'])} affected product line(s) · "
+                    f"estimated exposure {order['exposure']:,.2f} Ks"
+                    for order in risk["orders"][:10]
+                ]
+                if risk["orders"]
+                else ["No open orders currently meet the at-risk criteria."]
+            ),
+            "links": [("admin_at_risk", "Open at-risk review")],
+        }
+    elif question == "quiet_outlets":
+        outlets = db.get_quiet_outlets(today.isoformat())
+        answer = {
+            "title": "Outlets without a recent order",
+            "lines": (
+                [
+                    f"{outlet['name']} · last order {outlet['last_order_date']} "
+                    f"({outlet['days_since_last_order']} days ago)"
+                    for outlet in outlets
+                ]
+                if outlets
+                else ["No registered outlet with an order is 30 or more days quiet."]
+            ),
+            "links": [],
+        }
+    elif question == "to_buy":
+        shortages = [
+            item for item in db.get_demand_buy_list()
+            if float(item["need"] or 0) > 0
+        ]
+        shortages.sort(
+            key=lambda item: (-float(item["need"]), item["product_name"].casefold())
+        )
+        answer = {
+            "title": "Additional stock indicated by open orders",
+            "lines": (
+                [
+                    f"{item['product_id']} · {item['product_name']} — "
+                    f"need {float(item['need']):g} {item['unit'] or 'units'} "
+                    f"(on hand {float(item['on_hand']):g}, "
+                    f"already on order {float(item['on_order']):g})"
+                    for item in shortages[:10]
+                ]
+                if shortages
+                else ["Current open-order demand is covered by stock and incoming purchase requests."]
+            ),
+            "links": [],
+            "notice": "This is a demand estimate from open orders, stock balances, and open purchase requests.",
+        }
+    elif question in {
+        "market_compare", "cost_endurance", "price_guide", "cheap_supplier"
+    }:
+        product = db.get_product(product_pk, include_internal=True) if product_pk else None
+        if product is None:
+            answer = {
+                "title": "Product insight",
+                "lines": ["Choose a product first to see its cost and market-price context."],
+                "links": [],
+            }
+        else:
+            retail = float(product["Retail"] or 0)
+            wholesale = float(product["Wholesale"] or 0)
+            actual_base = product["Actual Base"]
+            actual_base = float(actual_base) if actual_base is not None else None
+            base_price = float(product["Base Price"] or 0)
+            market_prices = db.get_latest_product_market_prices(product_pk)
+            buy_market = market_prices.get("buy")
+            sell_market = market_prices.get("sell")
+            product_label = f"{product['Product ID']} · {product['Product Name']}"
+
+            def market_line(label, note):
+                if not note:
+                    return f"No observed market {label} price is recorded."
+                age = None
+                try:
+                    age = (today - date.fromisoformat(note["observed_on"])).days
+                except ValueError:
+                    pass
+                stale = " · older than 30 days; verify before relying on it" if age is not None and age > 30 else ""
+                source = f" · {note['source']}" if note["source"] else ""
+                return (
+                    f"Observed market {label}: {note['price']:,.2f} Ks "
+                    f"({note['market'] or 'unspecified market'} · {note['observed_on']}"
+                    f"{source}{stale})"
+                )
+
+            if question == "market_compare":
+                lines = [product_label, f"Current list prices: retail {retail:,.2f} Ks · wholesale {wholesale:,.2f} Ks."]
+                if sell_market:
+                    difference = retail - float(sell_market["price"])
+                    comparison = (
+                        f"Retail is {abs(difference):,.2f} Ks above the observed market."
+                        if difference > 0
+                        else f"Retail is {abs(difference):,.2f} Ks below or equal to the observed market."
+                    )
+                    lines.extend([market_line("sell", sell_market), comparison])
+                else:
+                    lines.append(market_line("sell", sell_market))
+                lines.append(market_line("buy", buy_market))
+                if buy_market and actual_base is not None:
+                    buy_difference = float(buy_market["price"]) - actual_base
+                    lines.append(
+                        f"Observed buy price is {abs(buy_difference):,.2f} Ks "
+                        f"{'above' if buy_difference > 0 else 'below or equal to'} current Actual Base."
+                    )
+                answer = {
+                    "title": "Product market comparison",
+                    "lines": lines,
+                    "links": [],
+                    "notice": "Market notes are manually entered observations, not live feeds.",
+                }
+            elif question == "cost_endurance":
+                if actual_base is None:
+                    lines = [product_label, "Actual Base is not recorded, so cost endurance cannot be calculated."]
+                else:
+                    buffer = base_price - actual_base
+                    buffer_percent = (buffer / base_price * 100) if base_price else 0
+                    room = retail - actual_base
+                    lines = [
+                        product_label,
+                        f"Current Actual Base: {actual_base:,.2f} Ks.",
+                        f"Base Price: {base_price:,.2f} Ks · difference from Actual Base: {buffer:,.2f} Ks ({buffer_percent:.1f}%).",
+                        (
+                            f"Current retail is {room:,.2f} Ks above Actual Base."
+                            if room >= 0
+                            else f"Current retail is {abs(room):,.2f} Ks below Actual Base."
+                        ),
+                        market_line("buy", buy_market),
+                    ]
+                answer = {
+                    "title": "Product cost context",
+                    "lines": lines,
+                    "links": [],
+                    "notice": "This is a current-cost snapshot; historical cost changes may affect actual margins.",
+                }
+            elif question == "cheap_supplier":
+                supplier_rows = db.get_cheapest_supplier_history(product_pk)
+                lines = [product_label]
+                if supplier_rows:
+                    lines.extend(
+                        f"{row['supplier']} · lowest recorded unit cost "
+                        f"{float(row['lowest_unit_cost']):,.2f} Ks · "
+                        f"{row['purchase_count']} purchase order(s)"
+                        for row in supplier_rows
+                    )
+                else:
+                    lines.append("No non-cancelled purchase-order cost history is recorded for this product.")
+                lines.append(market_line("buy", buy_market))
+                answer = {
+                    "title": "Supplier purchase history",
+                    "lines": lines,
+                    "links": [],
+                    "notice": "Recorded historical costs are not a current supplier quote.",
+                }
+            else:
+                if actual_base is None or retail <= 0:
+                    lines = [product_label, "A positive retail price and recorded Actual Base are required for margin context."]
+                else:
+                    current_margin = (retail - actual_base) / retail
+                    lines = [
+                        product_label,
+                        f"Current retail: {retail:,.2f} Ks · Actual Base: {actual_base:,.2f} Ks.",
+                        f"Indicative gross margin at current retail: {current_margin * 100:.1f}%.",
+                    ]
+                    if buy_market and current_margin < 1:
+                        candidate = float(buy_market["price"]) / (1 - current_margin)
+                        lines.append(
+                            f"At the same margin rate, a selling price based on the observed buy price would be about {candidate:,.2f} Ks."
+                        )
+                    if sell_market:
+                        market_sell = float(sell_market["price"])
+                        market_margin = (
+                            (market_sell - actual_base) / market_sell * 100
+                            if market_sell > 0 else 0
+                        )
+                        lines.append(
+                            f"Observed market selling price: {market_sell:,.2f} Ks · indicative margin at current Actual Base: {market_margin:.1f}%."
+                        )
+                    lines.append(market_line("buy", buy_market))
+                answer = {
+                    "title": "Indicative price context",
+                    "lines": lines,
+                    "links": [],
+                    "notice": "These calculations are informational only and never update the catalog price.",
+                }
+
+    return render_template(
+        "admin_ask.html",
+        question=question,
+        answer=answer,
+        products=db.get_all_products(catalog_only=True),
+        selected_product_pk=product_pk,
     )
 
 
@@ -4764,15 +6098,22 @@ def admin_inventory():
     if redirect_response is not None:
         return redirect_response
 
-    locations = db.get_stock_locations()
+    locations = _staff_stock_locations()
+    if not locations:
+        abort(403)
+    default_location_id = next(
+        (location["id"] for location in locations if location["is_default"]),
+        locations[0]["id"],
+    )
     try:
-        selected_location_id = int(request.args.get("location_id", "1"))
+        selected_location_id = int(
+            request.args.get("location_id", str(default_location_id))
+        )
     except ValueError:
         flash("Choose a valid stock location.", "danger")
         return redirect(url_for("admin_inventory"))
     if not any(location["id"] == selected_location_id for location in locations):
-        flash("Choose a valid stock location.", "danger")
-        return redirect(url_for("admin_inventory"))
+        abort(403)
     products = db.get_inventory_products(selected_location_id)
     raw_product_pk = request.args.get("product_id", "").strip()
     selected_product_pk = None
@@ -4813,6 +6154,9 @@ def admin_inventory_movement():
     try:
         product_pk = int(request.form.get("product_pk", ""))
         movement_type = request.form.get("movement_type", "").strip()
+        location_id = _require_stock_location_access(
+            request.form.get("location_id", "1")
+        )
         db.record_stock_movement(
             product_pk,
             request.form.get("quantity", ""),
@@ -4820,7 +6164,7 @@ def admin_inventory_movement():
             reference=request.form.get("reference", ""),
             note=request.form.get("note", ""),
             actor=session.get("admin_username", ADMIN_USERNAME),
-            location_id=int(request.form.get("location_id", "1")),
+            location_id=location_id,
         )
     except (TypeError, ValueError) as exc:
         flash(str(exc) or "Enter a valid stock movement.", "danger")
@@ -4844,6 +6188,8 @@ def admin_inventory_transfer():
         product_pk = int(request.form.get("product_pk", ""))
         from_location_id = int(request.form.get("from_location_id", ""))
         to_location_id = int(request.form.get("to_location_id", ""))
+        _require_stock_location_access(from_location_id)
+        _require_stock_location_access(to_location_id)
         db.transfer_stock(
             product_pk,
             request.form.get("quantity", ""),
@@ -4873,10 +6219,30 @@ def admin_stock_location_create():
     if redirect_response is not None:
         return redirect_response
     try:
+        raw_parent_location_id = request.form.get(
+            "parent_location_id", ""
+        ).strip()
+        parent_location_id = (
+            _require_stock_location_access(raw_parent_location_id)
+            if raw_parent_location_id
+            else None
+        )
         location_id = db.create_stock_location(
             request.form.get("name", ""),
             actor=session.get("admin_username", ADMIN_USERNAME),
+            parent_location_id=parent_location_id,
         )
+        user = current_staff_user()
+        if (
+            parent_location_id is None
+            and user
+            and user.get("id")
+            and user["role_name"] not in {"owner", "finance"}
+        ):
+            assigned_ids = db.get_staff_user_stock_location_ids(user["id"])
+            db.set_staff_user_stock_locations(
+                user["id"], [*assigned_ids, location_id]
+            )
     except ValueError as exc:
         flash(str(exc), "danger")
         return redirect(url_for("admin_inventory"))
@@ -4889,10 +6255,16 @@ def admin_stock_counts():
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    locations = _staff_stock_locations()
+    allowed_location_ids = {location["id"] for location in locations}
     return render_template(
         "admin_stock_counts.html",
-        counts=db.get_stock_counts(),
-        stock_locations=db.get_stock_locations(),
+        counts=[
+            count
+            for count in db.get_stock_counts()
+            if count["location_id"] in allowed_location_ids
+        ],
+        stock_locations=locations,
     )
 
 
@@ -4901,10 +6273,13 @@ def admin_stock_count_create():
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    location_id = _require_stock_location_access(
+        request.form.get("location_id", "1")
+    )
     try:
         count_id = db.create_stock_count(
             actor=session.get("admin_username", ADMIN_USERNAME),
-            location_id=int(request.form.get("location_id", "1")),
+            location_id=location_id,
         )
     except Exception as exc:
         app.logger.exception("Failed to create stock count")
@@ -4923,6 +6298,7 @@ def admin_stock_count_detail(count_id):
     if count is None:
         flash("Stock count not found.", "danger")
         return redirect(url_for("admin_stock_counts"))
+    _require_stock_location_access(count["location_id"])
     return render_template(
         "admin_stock_count_detail.html",
         count=count,
@@ -4939,6 +6315,7 @@ def admin_stock_count_save(count_id):
     if count is None:
         flash("Stock count not found.", "danger")
         return redirect(url_for("admin_stock_counts"))
+    _require_stock_location_access(count["location_id"])
     try:
         counts = {
             line["id"]: request.form.get(f"count_{line['id']}", "")
@@ -4957,6 +6334,11 @@ def admin_stock_count_approve(count_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    count, _lines = db.get_stock_count(count_id)
+    if count is None:
+        flash("Stock count not found.", "danger")
+        return redirect(url_for("admin_stock_counts"))
+    _require_stock_location_access(count["location_id"])
     try:
         db.approve_stock_count(
             count_id, actor=session.get("admin_username", ADMIN_USERNAME)
@@ -4973,6 +6355,11 @@ def admin_stock_count_delete(count_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    count, _lines = db.get_stock_count(count_id)
+    if count is None:
+        flash("Stock count not found.", "danger")
+        return redirect(url_for("admin_stock_counts"))
+    _require_stock_location_access(count["location_id"])
     try:
         db.delete_stock_count(count_id)
     except ValueError as exc:
@@ -4987,6 +6374,9 @@ PURCHASE_FX_CURRENCIES = ("USD", "THB", "RMB", "INR")
 
 def _purchase_order_form_context(form_data=None):
     products = db.get_inventory_products()
+    stock_locations = _staff_stock_locations()
+    if not stock_locations:
+        abort(403)
     suppliers = sorted({
         product["supplier"].strip()
         for product in products
@@ -4994,7 +6384,7 @@ def _purchase_order_form_context(form_data=None):
     }, key=str.casefold)
     return {
         "products": products,
-        "stock_locations": db.get_stock_locations(),
+        "stock_locations": stock_locations,
         "suppliers": suppliers,
         "fx_currencies": PURCHASE_FX_CURRENCIES,
         "form_data": form_data or {
@@ -5007,7 +6397,7 @@ def _purchase_order_form_context(form_data=None):
             "fx_currency": "",
             "fx_amount": "",
             "fx_rate": "",
-            "location_id": "1",
+            "location_id": str(stock_locations[0]["id"]),
             "lines": [{}],
         },
     }
@@ -5062,8 +6452,16 @@ def admin_purchases():
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    allowed_location_ids = {
+        location["id"] for location in _staff_stock_locations()
+    }
     return render_template(
-        "admin_purchases.html", purchase_orders=db.get_purchase_orders()
+        "admin_purchases.html",
+        purchase_orders=[
+            purchase_order
+            for purchase_order in db.get_purchase_orders()
+            if purchase_order["location_id"] in allowed_location_ids
+        ],
     )
 
 
@@ -5073,6 +6471,9 @@ def admin_purchase_order_new():
     if redirect_response is not None:
         return redirect_response
     if request.method == "POST":
+        location_id = _require_stock_location_access(
+            request.form.get("location_id", "1")
+        )
         product_pks = request.form.getlist("product_pk")
         quantities = request.form.getlist("quantity")
         unit_costs = request.form.getlist("unit_cost")
@@ -5110,7 +6511,7 @@ def admin_purchase_order_new():
                 fx_currency=request.form.get("fx_currency", ""),
                 fx_amount=request.form.get("fx_amount") or None,
                 fx_rate=request.form.get("fx_rate") or None,
-                location_id=int(request.form.get("location_id", "1")),
+                location_id=location_id,
             )
         except ValueError as exc:
             flash(str(exc), "danger")
@@ -5148,6 +6549,7 @@ def admin_purchase_order_detail(purchase_order_id):
     if purchase_order is None:
         flash("Purchase order not found.", "danger")
         return redirect(url_for("admin_purchases"))
+    _require_stock_location_access(purchase_order["location_id"])
     return render_template(
         "admin_purchase_order_detail.html",
         purchase_order=purchase_order,
@@ -5170,6 +6572,11 @@ def admin_purchase_order_costing(purchase_order_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    purchase_order, _items = db.get_purchase_order(purchase_order_id)
+    if purchase_order is None:
+        flash("Purchase order not found.", "danger")
+        return redirect(url_for("admin_purchases"))
+    _require_stock_location_access(purchase_order["location_id"])
     try:
         db.update_purchase_order_costing(
             purchase_order_id,
@@ -5199,6 +6606,7 @@ def admin_purchase_order_receive(purchase_order_id):
     if purchase_order is None:
         flash("Purchase order not found.", "danger")
         return redirect(url_for("admin_purchases"))
+    _require_stock_location_access(purchase_order["location_id"])
     quantities = {
         item["id"]: request.form.get(f"received_{item['id']}", "")
         for item in items
@@ -5228,9 +6636,16 @@ def admin_expiry():
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    allowed_location_ids = {
+        location["id"] for location in _staff_stock_locations()
+    }
     return render_template(
         "admin_expiry.html",
-        batches=db.get_expiring_purchase_batches(),
+        batches=[
+            batch
+            for batch in db.get_expiring_purchase_batches()
+            if batch["location_id"] in allowed_location_ids
+        ],
         cutoff=(datetime.now().date() + timedelta(days=60)).isoformat(),
         today=datetime.now().date().isoformat(),
     )
@@ -5247,6 +6662,7 @@ def admin_purchase_order_check(purchase_order_id):
     if purchase_order is None:
         flash("Purchase order not found.", "danger")
         return redirect(url_for("admin_purchases"))
+    _require_stock_location_access(purchase_order["location_id"])
     base_prices = {
         item["id"]: request.form.get(f"base_price_{item['id']}", "")
         for item in items
@@ -5273,6 +6689,11 @@ def admin_purchase_order_cancel(purchase_order_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    purchase_order, _items = db.get_purchase_order(purchase_order_id)
+    if purchase_order is None:
+        flash("Purchase order not found.", "danger")
+        return redirect(url_for("admin_purchases"))
+    _require_stock_location_access(purchase_order["location_id"])
     try:
         db.cancel_purchase_order(purchase_order_id)
     except ValueError as exc:
@@ -5388,7 +6809,14 @@ def admin_purchase_request_detail(request_id):
     if purchase_request is None:
         flash("Purchase request not found.", "danger")
         return redirect(url_for("admin_purchase_requests"))
-    all_purchase_orders = db.get_purchase_orders()
+    allowed_location_ids = {
+        location["id"] for location in _staff_stock_locations()
+    }
+    all_purchase_orders = [
+        order
+        for order in db.get_purchase_orders()
+        if order["location_id"] in allowed_location_ids
+    ]
     purchase_orders = [
         order
         for order in all_purchase_orders
@@ -5531,10 +6959,14 @@ def admin_purchase_request_close(request_id):
     methods=["POST"],
 )
 def admin_purchase_request_create_order(request_id):
+    locations = _staff_stock_locations()
+    if not locations:
+        abort(403)
     try:
         purchase_order_id = db.create_purchase_order_from_request(
             request_id,
             actor=session.get("admin_username", ADMIN_USERNAME),
+            location_id=locations[0]["id"],
         )
     except ValueError as exc:
         flash(str(exc), "danger")
@@ -5558,6 +6990,10 @@ def admin_purchase_request_link_order(request_id):
     raw_order_id = request.form.get("purchase_order_id", "")
     try:
         purchase_order_id = int(raw_order_id)
+        purchase_order, _items = db.get_purchase_order(purchase_order_id)
+        if purchase_order is None:
+            raise ValueError("Choose a valid purchase order.")
+        _require_stock_location_access(purchase_order["location_id"])
         db.link_purchase_order_to_request(request_id, purchase_order_id)
     except (TypeError, ValueError) as exc:
         flash(str(exc) or "Choose a valid purchase order.", "danger")
@@ -5585,6 +7021,7 @@ def admin_purchase_request_receive(request_id, purchase_order_id):
         return redirect(
             url_for("admin_purchase_request_detail", request_id=request_id)
         )
+    _require_stock_location_access(purchase_order["location_id"])
     if purchase_order["status"] not in {"open", "partial"}:
         flash("This purchase order has no remaining quantities to receive.", "info")
         return redirect(
@@ -5604,7 +7041,14 @@ def admin_purchase_request_receive(request_id, purchase_order_id):
 @app.route("/admin/buy-flow")
 def admin_buy_flow():
     requests = db.get_purchase_requests()
-    purchase_orders = db.get_purchase_orders()
+    allowed_location_ids = {
+        location["id"] for location in _staff_stock_locations()
+    }
+    purchase_orders = [
+        order
+        for order in db.get_purchase_orders()
+        if order["location_id"] in allowed_location_ids
+    ]
     linked_orders = [
         order for order in purchase_orders if order.get("request_id") is not None
     ]
@@ -5627,10 +7071,21 @@ def admin_settlements():
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    allowed_location_ids = {
+        location["id"] for location in _staff_stock_locations()
+    }
     return render_template(
         "admin_settlements.html",
-        settlements=db.get_supplier_settlements(),
-        candidates=db.get_supplier_settlement_candidates(),
+        settlements=[
+            settlement
+            for settlement in db.get_supplier_settlements()
+            if settlement["location_id"] in allowed_location_ids
+        ],
+        candidates=[
+            purchase_order
+            for purchase_order in db.get_supplier_settlement_candidates()
+            if purchase_order["location_id"] in allowed_location_ids
+        ],
     )
 
 
@@ -5639,6 +7094,11 @@ def admin_supplier_settlement_create(purchase_order_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    purchase_order, _items = db.get_purchase_order(purchase_order_id)
+    if purchase_order is None:
+        flash("Purchase order not found.", "danger")
+        return redirect(url_for("admin_purchases"))
+    _require_stock_location_access(purchase_order["location_id"])
     try:
         settlement_id = db.create_supplier_settlement(
             purchase_order_id,
@@ -5661,6 +7121,7 @@ def admin_supplier_settlement_detail(settlement_id):
     if settlement is None:
         flash("Supplier settlement not found.", "danger")
         return redirect(url_for("admin_settlements"))
+    _require_stock_location_access(settlement["location_id"])
     return render_template(
         "admin_settlement_detail.html",
         settlement=settlement,
@@ -5675,6 +7136,7 @@ def admin_supplier_settlement_return_add(settlement_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    _require_supplier_settlement_location_access(settlement_id)
     try:
         db.add_supplier_return(
             settlement_id,
@@ -5701,6 +7163,7 @@ def admin_supplier_settlement_return_delete(settlement_id, return_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    _require_supplier_settlement_location_access(settlement_id)
     try:
         db.delete_supplier_return(
             settlement_id,
@@ -5723,6 +7186,7 @@ def admin_supplier_settlement_adjust(settlement_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    _require_supplier_settlement_location_access(settlement_id)
     try:
         db.update_supplier_settlement_adjustment(
             settlement_id,
@@ -5745,6 +7209,7 @@ def admin_supplier_settlement_send(settlement_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    _require_supplier_settlement_location_access(settlement_id)
     try:
         db.send_supplier_settlement(settlement_id)
     except ValueError as exc:
@@ -5763,6 +7228,7 @@ def admin_supplier_settlement_confirm(settlement_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    _require_supplier_settlement_location_access(settlement_id)
     try:
         db.confirm_supplier_settlement(settlement_id)
     except ValueError as exc:
@@ -5781,6 +7247,7 @@ def admin_supplier_settlement_pay(settlement_id):
     redirect_response = require_admin()
     if redirect_response is not None:
         return redirect_response
+    _require_supplier_settlement_location_access(settlement_id)
     try:
         db.pay_supplier_settlement(
             settlement_id,
@@ -5807,6 +7274,7 @@ def admin_supplier_settlement_print(settlement_id):
     if settlement is None:
         flash("Supplier settlement not found.", "danger")
         return redirect(url_for("admin_settlements"))
+    _require_stock_location_access(settlement["location_id"])
     return render_template("admin_settlement_print.html", settlement=settlement)
 
 

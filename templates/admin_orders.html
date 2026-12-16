@@ -123,6 +123,9 @@
                         {% if o.get('price_mismatch') %}
                         <span class="badge bg-warning text-dark">Price review</span>
                         {% endif %}
+                        {% if o.get('overstock') %}
+                        <span class="badge bg-danger">Stock review</span>
+                        {% endif %}
                     </td>
                     <td class="text-end">
                         <a href="{{ url_for('admin_order_detail', order_id=o['id']) }}" class="btn btn-sm btn-outline-primary">

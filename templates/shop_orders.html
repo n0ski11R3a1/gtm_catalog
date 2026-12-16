@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}My shop orders{% endblock %}
+
+{% block content %}
+<div id="shopOfflinePanel" data-shop-account-id="{{ account.id }}" hidden></div>
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
+    <div>
+        <h1 class="h2 fw-bold mb-1">My orders</h1>
+        <p class="text-muted mb-0">{{ account.outlet_name }}</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a class="btn btn-outline-primary" href="{{ url_for('shop_catalog') }}">Catalog</a>
+        <a class="btn btn-outline-secondary" href="{{ url_for('shop_offline_shell') }}">Offline orders</a>
+        <form method="post" action="{{ url_for('shop_logout') }}" data-shop-logout>
+            <button class="btn btn-outline-secondary" type="submit">Sign out</button>
+        </form>
+    </div>
+</div>
+<section class="dashboard-card">
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Order</th><th>Date</th><th>Status</th><th class="text-end">Total</th></tr></thead>
+            <tbody>
+                {% for order in orders %}
+                <tr>
+                    <td><a href="{{ url_for('shop_order_detail', order_id=order.id) }}">#{{ order.id }}</a></td>
+                    <td>{{ order.created_at|sqlitedatetime }}</td>
+                    <td>{{ order.status }}</td>
+                    <td class="text-end">{{ "{:,.0f}".format(order.total_due or 0) }} Ks</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="4" class="text-center text-muted py-4">You have not submitted any shop orders yet.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/shop-offline.js', v='1') }}"></script>
+{% endblock %}

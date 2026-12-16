@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+
+{% block title %}Set up shop passkey{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center align-items-center" style="min-height:75vh;">
+    <div class="col-lg-5 col-md-7 col-sm-10">
+        <div class="card shadow-lg border-0 rounded-4">
+            <div class="card-body p-5 text-center">
+                {% if not setup %}
+                <div class="login-icon mb-3"><i class="bi bi-link-45deg"></i></div>
+                <h1 class="h3 fw-bold">Setup link unavailable</h1>
+                <p class="text-muted">This link has expired, was already used, or is no longer valid. Contact the office for a new link.</p>
+                <a class="btn btn-outline-primary" href="{{ url_for('shop_login') }}">Shop sign in</a>
+                {% else %}
+                <div class="login-icon mb-3"><i class="bi bi-fingerprint"></i></div>
+                <h1 class="h3 fw-bold mb-2">Set up a passkey</h1>
+                <p class="text-muted">
+                    Create a passkey for {{ setup.outlet_name }} on this device.
+                    Your device may ask for a fingerprint, face, or screen PIN.
+                </p>
+                {% if webauthn_ready %}
+                <button class="btn btn-primary w-100 py-2 fw-bold" type="button" id="shopPasskeySetup">
+                    <i class="bi bi-fingerprint me-1"></i>Create passkey
+                </button>
+                <p id="shopPasskeySetupMessage" class="small mt-3 mb-0" role="status" aria-live="polite"></p>
+                {% else %}
+                <p class="alert alert-warning">Passkey support is unavailable on the server. Contact the office.</p>
+                {% endif %}
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+{% if setup and webauthn_ready %}
+<script>
+(() => {
+    const button = document.getElementById("shopPasskeySetup");
+    const message = document.getElementById("shopPasskeySetupMessage");
+    const token = {{ token|tojson }};
+    if (!button || !message) return;
+
+    const fromBase64Url = (value) => {
+        const padded = value.replace(/-/g, "+").replace(/_/g, "/");
+        const binary = atob(padded + "=".repeat((4 - padded.length % 4) % 4));
+        return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    };
+    const toBase64Url = (buffer) => {
+        const bytes = new Uint8Array(buffer);
+        let binary = "";
+        bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+        return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    };
+    const request = async (url, body) => {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(body)
+        });
+        return response.json();
+    };
+
+    button.addEventListener("click", async () => {
+        if (!window.PublicKeyCredential || !navigator.credentials) {
+            message.textContent = "This browser does not support passkeys.";
+            return;
+        }
+        button.disabled = true;
+        message.textContent = "Waiting for device verification…";
+        try {
+            const begin = await request(`/shop/passkey-setup/${encodeURIComponent(token)}/begin`, {});
+            if (!begin.ok) throw new Error("This setup link is no longer valid.");
+            const publicKey = begin.options;
+            publicKey.challenge = fromBase64Url(publicKey.challenge);
+            publicKey.user.id = fromBase64Url(publicKey.user.id);
+            (publicKey.excludeCredentials || []).forEach((item) => {
+                item.id = fromBase64Url(item.id);
+            });
+            const credential = await navigator.credentials.create({publicKey});
+            const result = await request(
+                `/shop/passkey-setup/${encodeURIComponent(token)}/finish`,
+                {
+                    id: credential.id,
+                    rawId: toBase64Url(credential.rawId),
+                    type: credential.type,
+                    response: {
+                        clientDataJSON: toBase64Url(credential.response.clientDataJSON),
+                        attestationObject: toBase64Url(credential.response.attestationObject),
+                        transports: credential.response.getTransports
+                            ? credential.response.getTransports()
+                            : []
+                    }
+                }
+            );
+            if (!result.ok || !result.redirect) throw new Error("Passkey setup failed.");
+            window.location.assign(result.redirect);
+        } catch (error) {
+            message.textContent = error.name === "NotAllowedError"
+                ? "Passkey creation was cancelled or timed out."
+                : (error.message || "Passkey setup failed.");
+            button.disabled = false;
+        }
+    });
+})();
+</script>
+{% endif %}
+{% endblock %}

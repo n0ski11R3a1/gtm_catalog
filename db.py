@@ -20,12 +20,17 @@ import sqlite3
 import hashlib
 import json
 import math
-from datetime import date, datetime, timedelta
+import time
+from datetime import date, datetime, timedelta, timezone
 import math
 
 import pandas as pd
 
 from config import DATABASE_FILE, EXCEL_FILE
+
+
+class ShopSessionLimitError(ValueError):
+    """Raised when a shop account already has its allowed active device."""
 
 
 THEME_PRESETS = {
@@ -839,6 +844,150 @@ def init_db():
         )
     """)
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS shop_accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            outlet_id INTEGER NOT NULL UNIQUE,
+            username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            password_hash TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            session_version INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (outlet_id) REFERENCES outlets(id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS auth_login_attempts (
+            scope TEXT NOT NULL,
+            username_key TEXT NOT NULL,
+            ip_key TEXT NOT NULL,
+            failed_attempts INTEGER NOT NULL DEFAULT 0,
+            locked_until REAL,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (scope, username_key, ip_key)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS auth_login_migrations (
+            migration_key TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    auth_attempt_migration = conn.execute(
+        "SELECT 1 FROM auth_login_migrations WHERE migration_key = ?",
+        ("scoped-login-attempts-v1",),
+    ).fetchone()
+    if auth_attempt_migration is None:
+        legacy_attempt_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(login_attempts)")
+        }
+        legacy_columns = {
+            "scope", "username", "ip", "fails", "locked_until", "updated_at"
+        }
+        if legacy_columns <= legacy_attempt_columns:
+            for row in conn.execute(
+                """
+                SELECT scope, username, ip, fails, locked_until, updated_at
+                FROM login_attempts
+                """
+            ):
+                username_key, ip_key = _login_attempt_keys(row["username"], row["ip"])
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO auth_login_attempts
+                        (scope, username_key, ip_key, failed_attempts, locked_until, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(row["scope"] or "").strip().lower()[:32],
+                        username_key,
+                        ip_key,
+                        max(0, int(row["fails"] or 0)),
+                        _login_attempt_epoch(row["locked_until"]),
+                        _login_attempt_epoch(row["updated_at"]) or time.time(),
+                    ),
+                )
+        legacy_shop_attempts = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            ("shop_login_attempts",),
+        ).fetchone()
+        if legacy_shop_attempts:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO auth_login_attempts
+                    (scope, username_key, ip_key, failed_attempts, locked_until, updated_at)
+                SELECT 'shop', username_key, ip_key, failed_attempts, locked_until, updated_at
+                FROM shop_login_attempts
+                """
+            )
+        conn.execute(
+            "INSERT INTO auth_login_migrations (migration_key) VALUES (?)",
+            ("scoped-login-attempts-v1",),
+        )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_shop_accounts_outlet ON shop_accounts(outlet_id)"
+    )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS shop_credentials (
+            shop_account_id INTEGER PRIMARY KEY,
+            credential_data BLOB NOT NULL,
+            sign_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_used_at TEXT,
+            FOREIGN KEY (shop_account_id) REFERENCES shop_accounts(id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS shop_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shop_account_id INTEGER NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            session_version INTEGER NOT NULL,
+            device_name TEXT,
+            user_agent TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_used_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            expires_at REAL NOT NULL,
+            revoked_at TEXT,
+            FOREIGN KEY (shop_account_id) REFERENCES shop_accounts(id)
+        )
+    """)
+    _ensure_column(conn, "shop_sessions", "device_name", "TEXT")
+    _ensure_column(
+        conn,
+        "shop_sessions",
+        "user_agent",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_shop_sessions_account
+        ON shop_sessions(shop_account_id, session_version, expires_at)
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS shop_setup_tokens (
+            token_hash TEXT PRIMARY KEY,
+            shop_account_id INTEGER NOT NULL,
+            expires_at REAL NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (shop_account_id) REFERENCES shop_accounts(id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS shop_webauthn_challenges (
+            challenge_hash TEXT PRIMARY KEY,
+            shop_account_id INTEGER NOT NULL,
+            purpose TEXT NOT NULL CHECK (purpose IN ('login', 'registration')),
+            state_json TEXT NOT NULL,
+            setup_token_hash TEXT,
+            expires_at REAL NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (shop_account_id) REFERENCES shop_accounts(id)
+        )
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS outlet_aliases (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             outlet_id INTEGER NOT NULL,
@@ -945,9 +1094,15 @@ def init_db():
         ("invoice_discount", "REAL NOT NULL DEFAULT 0"),
         ("total_due", "REAL NOT NULL DEFAULT 0"),
         ("due_date", "TEXT"),
+        ("shop_account_id", "INTEGER"),
+        ("source", "TEXT NOT NULL DEFAULT 'staff'"),
+        ("overstock", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if column not in order_columns:
             conn.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_orders_shop_account ON orders(shop_account_id, id DESC)"
+    )
     conn.execute("""
         UPDATE orders
         SET total_due = total_retail
@@ -1331,14 +1486,55 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE,
             is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+            parent_location_id INTEGER,
             created_by TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    _ensure_column(conn, "stock_locations", "parent_location_id", "INTEGER")
     conn.execute("""
         INSERT OR IGNORE INTO stock_locations (id, name, is_default)
         VALUES (1, 'Main warehouse', 1)
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS staff_user_stock_locations (
+            staff_user_id INTEGER NOT NULL,
+            location_id INTEGER NOT NULL,
+            PRIMARY KEY (staff_user_id, location_id),
+            FOREIGN KEY (staff_user_id) REFERENCES staff_users(id) ON DELETE CASCADE,
+            FOREIGN KEY (location_id) REFERENCES stock_locations(id) ON DELETE CASCADE
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS staff_location_migrations (
+            migration_key TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    migration = conn.execute(
+        "SELECT 1 FROM staff_location_migrations WHERE migration_key = ?",
+        ("seed-main-for-existing-staff-v1",),
+    ).fetchone()
+    if migration is None:
+        main_location = conn.execute(
+            "SELECT id FROM stock_locations WHERE is_default = 1 ORDER BY id LIMIT 1"
+        ).fetchone()
+        if main_location:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO staff_user_stock_locations
+                    (staff_user_id, location_id)
+                SELECT users.id, ?
+                FROM staff_users users
+                JOIN roles ON roles.id = users.role_id
+                WHERE roles.name NOT IN ('owner', 'finance')
+                """,
+                (main_location["id"],),
+            )
+        conn.execute(
+            "INSERT INTO staff_location_migrations (migration_key) VALUES (?)",
+            ("seed-main-for-existing-staff-v1",),
+        )
     conn.execute("""
         CREATE TABLE IF NOT EXISTS stock_balances (
             product_pk INTEGER NOT NULL,
@@ -1961,7 +2157,105 @@ def get_staff_users():
             ORDER BY u.active DESC, u.display_name COLLATE NOCASE, u.username
             """
         ).fetchall()
-        return [dict(row) for row in rows]
+        users = [dict(row) for row in rows]
+        location_rows = conn.execute(
+            """
+            SELECT staff_user_id, location_id
+            FROM staff_user_stock_locations
+            ORDER BY location_id
+            """
+        ).fetchall()
+        locations_by_user = {}
+        for row in location_rows:
+            locations_by_user.setdefault(row["staff_user_id"], []).append(
+                row["location_id"]
+            )
+        for user in users:
+            user["stock_location_ids"] = locations_by_user.get(user["id"], [])
+        return users
+    finally:
+        conn.close()
+
+
+def get_staff_user_stock_location_ids(staff_user_id):
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT location_id FROM staff_user_stock_locations
+            WHERE staff_user_id = ? ORDER BY location_id
+            """,
+            (int(staff_user_id),),
+        ).fetchall()
+        return [row["location_id"] for row in rows]
+    finally:
+        conn.close()
+
+
+def get_staff_user_accessible_stock_location_ids(staff_user_id):
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            WITH RECURSIVE accessible(location_id) AS (
+                SELECT location_id FROM staff_user_stock_locations
+                WHERE staff_user_id = ?
+                UNION
+                SELECT locations.id
+                FROM stock_locations AS locations
+                JOIN accessible ON locations.parent_location_id = accessible.location_id
+            )
+            SELECT location_id FROM accessible ORDER BY location_id
+            """,
+            (int(staff_user_id),),
+        ).fetchall()
+        return [row["location_id"] for row in rows]
+    finally:
+        conn.close()
+
+
+def set_staff_user_stock_locations(staff_user_id, location_ids):
+    try:
+        staff_user_id = int(staff_user_id)
+        location_ids = sorted({int(location_id) for location_id in location_ids})
+    except (TypeError, ValueError):
+        raise ValueError("Choose valid stock locations.") from None
+    if staff_user_id <= 0 or any(location_id <= 0 for location_id in location_ids):
+        raise ValueError("Choose valid stock locations.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM staff_users WHERE id = ?", (staff_user_id,)
+        ).fetchone() is None:
+            raise ValueError("Staff account not found.")
+        if location_ids:
+            placeholders = ",".join("?" for _ in location_ids)
+            found = conn.execute(
+                f"""
+                SELECT id FROM stock_locations
+                WHERE id IN ({placeholders})
+                """,
+                location_ids,
+            ).fetchall()
+            if {row["id"] for row in found} != set(location_ids):
+                raise ValueError("Choose valid stock locations.")
+        conn.execute(
+            "DELETE FROM staff_user_stock_locations WHERE staff_user_id = ?",
+            (staff_user_id,),
+        )
+        conn.executemany(
+            """
+            INSERT INTO staff_user_stock_locations (staff_user_id, location_id)
+            VALUES (?, ?)
+            """,
+            [(staff_user_id, location_id) for location_id in location_ids],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -2027,7 +2321,7 @@ def create_staff_user(
     conn = get_db_connection()
     try:
         role = conn.execute(
-            "SELECT id FROM roles WHERE id = ?", (role_id,)
+            "SELECT id, name FROM roles WHERE id = ?", (role_id,)
         ).fetchone()
         if role is None:
             raise ValueError("Choose a valid role.")
@@ -2051,6 +2345,56 @@ def create_staff_user(
                 username, display_name, password_hash, role_id, actor,
                 team, department_id,
             ),
+        )
+        if role["name"] not in {"owner", "finance"}:
+            main_location = conn.execute(
+                "SELECT id FROM stock_locations WHERE is_default = 1 ORDER BY id LIMIT 1"
+            ).fetchone()
+            if main_location:
+                conn.execute(
+                    """
+                    INSERT INTO staff_user_stock_locations (staff_user_id, location_id)
+                    VALUES (?, ?)
+                    """,
+                    (cursor.lastrowid, main_location["id"]),
+                )
+        conn.commit()
+        return cursor.lastrowid
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def create_first_owner(username, display_name, password_hash):
+    username = str(username or "").strip()
+    display_name = str(display_name or "").strip()
+    password_hash = str(password_hash or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,64}", username):
+        raise ValueError("Username must be 3-64 letters, numbers, dots, dashes, or underscores.")
+    if not display_name or len(display_name) > 120:
+        raise ValueError("Name is required and must be 120 characters or fewer.")
+    if not password_hash or len(password_hash) > 512:
+        raise ValueError("A valid password is required.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM staff_users LIMIT 1").fetchone():
+            raise ValueError("Initial owner setup has already been completed.")
+        role = conn.execute(
+            "SELECT id FROM roles WHERE name = 'owner'"
+        ).fetchone()
+        if role is None:
+            raise ValueError("The owner role is not available.")
+        cursor = conn.execute(
+            """
+            INSERT INTO staff_users
+                (username, display_name, password_hash, role_id, created_by)
+            VALUES (?, ?, ?, ?, 'First-run setup')
+            """,
+            (username, display_name, password_hash, role["id"]),
         )
         conn.commit()
         return cursor.lastrowid
@@ -2663,6 +3007,54 @@ def get_market_price_notes(limit=100):
         conn.close()
 
 
+def get_latest_product_market_prices(product_pk):
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT kind, price, observed_on, market, source
+            FROM market_price_notes
+            WHERE product_pk = ?
+            ORDER BY observed_on DESC, id DESC
+            """,
+            (int(product_pk),),
+        ).fetchall()
+        latest = {}
+        for row in rows:
+            if row["kind"] not in latest:
+                latest[row["kind"]] = dict(row)
+        return latest
+    finally:
+        conn.close()
+
+
+def get_cheapest_supplier_history(product_pk, limit=10):
+    limit = max(1, min(int(limit), 50))
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT po.supplier, MIN(poi.unit_cost) AS lowest_unit_cost,
+                   MAX(po.order_date) AS latest_order_date,
+                   COUNT(DISTINCT po.id) AS purchase_count
+            FROM purchase_order_items poi
+            JOIN purchase_orders po ON po.id = poi.purchase_order_id
+            JOIN products product
+              ON product.id = poi.product_pk
+             AND product.generation = poi.generation
+            WHERE poi.product_pk = ?
+              AND po.status != 'cancelled'
+            GROUP BY po.supplier
+            ORDER BY lowest_unit_cost, po.supplier COLLATE NOCASE
+            LIMIT ?
+            """,
+            (int(product_pk), limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
 def delete_market_price_note(note_id):
     conn = get_db_connection()
     try:
@@ -3016,6 +3408,22 @@ def set_mobile_token_hash(rep_id, token_hash):
     conn.close()
 
 
+def revoke_mobile_session(rep_id):
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """
+        UPDATE sales_reps
+        SET mobile_token_hash = NULL
+        WHERE id = ? AND mobile_token_hash IS NOT NULL
+        """,
+        (rep_id,),
+    )
+    conn.commit()
+    revoked = cursor.rowcount > 0
+    conn.close()
+    return revoked
+
+
 def _normalise_outlet_text(value):
     return " ".join(str(value or "").split()).casefold()
 
@@ -3321,6 +3729,56 @@ def get_all_outlets():
     return outlets
 
 
+def get_quiet_outlets(as_of=None, min_days=30, limit=8):
+    as_of_value = str(as_of or date.today().isoformat())
+    try:
+        as_of_date = date.fromisoformat(as_of_value)
+    except ValueError:
+        raise ValueError("As-of date must use YYYY-MM-DD format.") from None
+    if as_of_date.isoformat() != as_of_value:
+        raise ValueError("As-of date must use YYYY-MM-DD format.")
+    if isinstance(min_days, bool) or not isinstance(min_days, int) or min_days < 1:
+        raise ValueError("Minimum quiet period must be a positive number of days.")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("Outlet result limit must be a positive integer.")
+
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT outlet.id, outlet.name, MAX(order_row.created_at) AS last_order_at
+            FROM outlets outlet
+            JOIN orders order_row ON order_row.outlet_id = outlet.id
+            WHERE order_row.status != 'Cancelled'
+            GROUP BY outlet.id
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    quiet = []
+    for row in rows:
+        last_order_value = str(row["last_order_at"] or "")[:10]
+        try:
+            last_order_date = date.fromisoformat(last_order_value)
+        except ValueError:
+            raise ValueError(
+                f"Outlet {row['id']} has an invalid last order date."
+            ) from None
+        days = (as_of_date - last_order_date).days
+        if days >= min_days:
+            quiet.append({
+                "id": row["id"],
+                "name": row["name"],
+                "last_order_date": last_order_date.isoformat(),
+                "days_since_last_order": days,
+            })
+    quiet.sort(
+        key=lambda outlet: (-outlet["days_since_last_order"], outlet["name"].casefold())
+    )
+    return quiet[:limit]
+
+
 def get_outlet_merge_candidates(*, include_dismissed=False):
     duplicate_radius_m = get_outlet_location_settings()["duplicate_radius_m"]
     outlets = get_all_outlets()
@@ -3497,6 +3955,852 @@ def get_outlet(outlet_id):
     return outlet
 
 
+def get_shop_account_for_outlet(outlet_id):
+    conn = get_db_connection()
+    row = conn.execute(
+        """
+        SELECT id, outlet_id, username, active, created_at, updated_at
+        FROM shop_accounts WHERE outlet_id = ?
+        """,
+        (outlet_id,),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def shop_price_tier(shop_type):
+    outlet_tiers = {
+        "retail": "retail",
+        "cosmetics": "retail",
+        "cold_drinks": "retail",
+        "coffee": "retail",
+        "tea": "retail",
+        "food_variety": "retail",
+        "snack": "retail",
+        "restaurant": "retail",
+        "entertainment": "retail",
+        "wholesale": "wholesale",
+        "area_wholesale": "wholesale",
+        "cosmetics_wholesale": "wholesale",
+        "trading": "wholesale",
+    }
+    return outlet_tiers.get(str(shop_type or "").strip())
+
+
+def _login_attempt_keys(username, remote_addr):
+    username_value = str(username or "").strip().casefold()[:256]
+    ip_value = str(remote_addr or "")[:128]
+    return (
+        hashlib.sha256(username_value.encode("utf-8")).hexdigest(),
+        hashlib.sha256(ip_value.encode("utf-8")).hexdigest(),
+    )
+
+
+def _login_attempt_epoch(value):
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone(timedelta(hours=6, minutes=30)))
+        return parsed.timestamp()
+
+
+def is_login_locked(scope, username, remote_addr, *, now=None):
+    scope = str(scope or "").strip().lower()
+    if not scope or len(scope) > 32:
+        raise ValueError("A valid login rate-limit scope is required.")
+    username_key, ip_key = _login_attempt_keys(username, remote_addr)
+    now = time.time() if now is None else float(now)
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT locked_until FROM auth_login_attempts
+            WHERE scope = ? AND username_key = ? AND ip_key = ?
+            """,
+            (scope, username_key, ip_key),
+        ).fetchone()
+        return bool(row and row["locked_until"] and row["locked_until"] > now)
+    finally:
+        conn.close()
+
+
+def record_login_failure(
+    scope, username, remote_addr, *, threshold=5, now=None
+):
+    scope = str(scope or "").strip().lower()
+    if not scope or len(scope) > 32:
+        raise ValueError("A valid login rate-limit scope is required.")
+    try:
+        threshold = int(threshold)
+    except (TypeError, ValueError):
+        raise ValueError("Login failure threshold must be a positive integer.") from None
+    if threshold < 1:
+        raise ValueError("Login failure threshold must be a positive integer.")
+    username_key, ip_key = _login_attempt_keys(username, remote_addr)
+    now = time.time() if now is None else float(now)
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        previous = conn.execute(
+            """
+            SELECT failed_attempts FROM auth_login_attempts
+            WHERE scope = ? AND username_key = ? AND ip_key = ?
+            """,
+            (scope, username_key, ip_key),
+        ).fetchone()
+        failures = int(previous["failed_attempts"] if previous else 0) + 1
+        locked_until = None
+        if failures >= threshold:
+            backoff = min(30 * (2 ** min(failures - threshold, 10)), 900)
+            locked_until = now + backoff
+        conn.execute(
+            """
+            INSERT INTO auth_login_attempts
+                (scope, username_key, ip_key, failed_attempts, locked_until, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(scope, username_key, ip_key) DO UPDATE SET
+                failed_attempts = excluded.failed_attempts,
+                locked_until = excluded.locked_until,
+                updated_at = excluded.updated_at
+            """,
+            (scope, username_key, ip_key, failures, locked_until, now),
+        )
+        conn.commit()
+        return locked_until
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def clear_login_failures(scope, username, remote_addr):
+    scope = str(scope or "").strip().lower()
+    if not scope or len(scope) > 32:
+        raise ValueError("A valid login rate-limit scope is required.")
+    username_key, ip_key = _login_attempt_keys(username, remote_addr)
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            DELETE FROM auth_login_attempts
+            WHERE scope = ? AND username_key = ? AND ip_key = ?
+            """,
+            (scope, username_key, ip_key),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def is_shop_login_locked(username, remote_addr, *, now=None):
+    return is_login_locked("shop", username, remote_addr, now=now)
+
+
+def record_shop_login_failure(username, remote_addr, *, now=None):
+    return record_login_failure("shop", username, remote_addr, now=now)
+
+
+def clear_shop_login_failures(username, remote_addr):
+    clear_login_failures("shop", username, remote_addr)
+
+
+def is_staff_login_locked(username, remote_addr, *, now=None):
+    return is_login_locked("staff", username, remote_addr, now=now)
+
+
+def record_staff_login_failure(username, remote_addr, *, now=None):
+    return record_login_failure("staff", username, remote_addr, now=now)
+
+
+def clear_staff_login_failures(username, remote_addr):
+    clear_login_failures("staff", username, remote_addr)
+
+
+def get_shop_account_for_login(username):
+    conn = get_db_connection()
+    row = conn.execute(
+        """
+        SELECT a.id, a.outlet_id, a.username, a.password_hash, a.active,
+               a.session_version, o.name AS outlet_name, o.shop_type
+        FROM shop_accounts a
+        JOIN outlets o ON o.id = a.outlet_id
+        WHERE a.username = ? COLLATE NOCASE
+        """,
+        (str(username or "").strip(),),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_shop_account_by_id(account_id):
+    conn = get_db_connection()
+    row = conn.execute(
+        """
+        SELECT a.id, a.outlet_id, a.username, a.active, a.session_version,
+               o.name AS outlet_name, o.area AS outlet_area, o.shop_type
+        FROM shop_accounts a
+        JOIN outlets o ON o.id = a.outlet_id
+        WHERE a.id = ?
+        """,
+        (account_id,),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def save_shop_account(
+    outlet_id, username, password_hash, active=True, *, actor=""
+):
+    username = str(username or "").strip()
+    password_hash = str(password_hash or "").strip()
+    actor = str(actor or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,64}", username):
+        raise ValueError("Shop username must be 3-64 letters, numbers, dots, dashes, or underscores.")
+    if password_hash and len(password_hash) > 512:
+        raise ValueError("A valid password is required.")
+    if len(actor) > 120:
+        raise ValueError("Creator name is too long.")
+
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        outlet = conn.execute(
+            "SELECT id, name, shop_type FROM outlets WHERE id = ?",
+            (outlet_id,),
+        ).fetchone()
+        if outlet is None:
+            raise ValueError("Outlet not found.")
+        if shop_price_tier(outlet["shop_type"]) is None:
+            raise ValueError("Set a supported retail or wholesale outlet type first.")
+
+        existing = conn.execute(
+            "SELECT * FROM shop_accounts WHERE outlet_id = ?",
+            (outlet_id,),
+        ).fetchone()
+        conflicting = conn.execute(
+            "SELECT id FROM shop_accounts WHERE username = ? COLLATE NOCASE",
+            (username,),
+        ).fetchone()
+        if conflicting and (existing is None or conflicting["id"] != existing["id"]):
+            raise ValueError("That shop username is already in use.")
+        if existing is None:
+            if not password_hash:
+                raise ValueError("Set a password of at least 8 characters.")
+            cursor = conn.execute(
+                """
+                INSERT INTO shop_accounts
+                    (outlet_id, username, password_hash, active, created_by)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (outlet_id, username, password_hash, int(bool(active)), actor),
+            )
+            account_id = cursor.lastrowid
+        else:
+            if username != existing["username"] and not password_hash:
+                raise ValueError("Set a new password when changing the shop username.")
+            password_hash = password_hash or existing["password_hash"]
+            credentials_changed = (
+                username != existing["username"]
+                or password_hash != existing["password_hash"]
+                or bool(active) != bool(existing["active"])
+            )
+            conn.execute(
+                """
+                UPDATE shop_accounts
+                SET username = ?, password_hash = ?, active = ?,
+                    session_version = session_version + ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (
+                    username,
+                    password_hash,
+                    int(bool(active)),
+                    int(credentials_changed),
+                    existing["id"],
+                ),
+            )
+            account_id = existing["id"]
+        conn.commit()
+        return account_id
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_shop_credential(shop_account_id):
+    conn = get_db_connection()
+    row = conn.execute(
+        """
+        SELECT credential_data, sign_count, created_at, last_used_at
+        FROM shop_credentials WHERE shop_account_id = ?
+        """,
+        (shop_account_id,),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def create_shop_session(
+    shop_account_id,
+    session_version,
+    token,
+    lifetime_seconds,
+    user_agent="",
+):
+    token_hash = hashlib.sha256(str(token).encode("utf-8")).hexdigest()
+    expires_at = time.time() + max(int(lifetime_seconds), 60)
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        account = conn.execute(
+            """
+            SELECT id FROM shop_accounts
+            WHERE id = ? AND active = 1 AND session_version = ?
+            """,
+            (shop_account_id, session_version),
+        ).fetchone()
+        if account is None:
+            raise ValueError("Shop account session is no longer active.")
+        conn.execute(
+            """
+            DELETE FROM shop_sessions
+            WHERE shop_account_id = ? AND
+                  (
+                    revoked_at IS NOT NULL
+                    OR expires_at <= ?
+                    OR session_version != ?
+                  )
+            """,
+            (shop_account_id, time.time(), session_version),
+        )
+        active = conn.execute(
+            """
+            SELECT 1 FROM shop_sessions
+            WHERE shop_account_id = ? AND session_version = ?
+              AND revoked_at IS NULL AND expires_at > ?
+            LIMIT 1
+            """,
+            (shop_account_id, session_version, time.time()),
+        ).fetchone()
+        if active:
+            raise ShopSessionLimitError(
+                "This shop account is already signed in on another device."
+            )
+        conn.execute(
+            """
+            INSERT INTO shop_sessions
+                (shop_account_id, token_hash, session_version, user_agent, expires_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                shop_account_id,
+                token_hash,
+                session_version,
+                str(user_agent or "")[:500],
+                expires_at,
+            ),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def touch_shop_session(shop_account_id, session_version, token):
+    token_hash = hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """
+        UPDATE shop_sessions
+        SET last_used_at = CURRENT_TIMESTAMP
+        WHERE shop_account_id = ? AND token_hash = ?
+          AND session_version = ? AND revoked_at IS NULL AND expires_at > ?
+          AND EXISTS (
+              SELECT 1 FROM shop_accounts a
+              WHERE a.id = shop_sessions.shop_account_id
+                AND a.active = 1 AND a.session_version = shop_sessions.session_version
+          )
+        """,
+        (shop_account_id, token_hash, session_version, time.time()),
+    )
+    conn.commit()
+    conn.close()
+    return cursor.rowcount > 0
+
+
+def get_shop_active_sessions(shop_account_id):
+    conn = get_db_connection()
+    rows = conn.execute(
+        """
+        SELECT s.id, s.device_name, s.user_agent, s.created_at,
+               s.last_used_at, s.expires_at
+        FROM shop_sessions s
+        JOIN shop_accounts a ON a.id = s.shop_account_id
+        WHERE s.shop_account_id = ? AND s.session_version = a.session_version
+          AND s.revoked_at IS NULL AND s.expires_at > ? AND a.active = 1
+        ORDER BY s.last_used_at DESC, s.id DESC
+        """,
+        (shop_account_id, time.time()),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def rename_shop_session(shop_account_id, session_id, device_name):
+    device_name = str(device_name or "").strip()
+    if len(device_name) > 40:
+        raise ValueError("Device names must be 40 characters or fewer.")
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """
+        UPDATE shop_sessions
+        SET device_name = ?
+        WHERE id = ? AND shop_account_id = ? AND revoked_at IS NULL
+          AND expires_at > ?
+          AND session_version = (
+              SELECT session_version FROM shop_accounts WHERE id = shop_account_id
+          )
+        """,
+        (device_name or None, session_id, shop_account_id, time.time()),
+    )
+    conn.commit()
+    renamed = cursor.rowcount > 0
+    conn.close()
+    return renamed
+
+
+def revoke_shop_session(shop_account_id, session_id):
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """
+        UPDATE shop_sessions
+        SET revoked_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND shop_account_id = ? AND revoked_at IS NULL
+        """,
+        (session_id, shop_account_id),
+    )
+    conn.commit()
+    revoked = cursor.rowcount > 0
+    conn.close()
+    return revoked
+
+
+def revoke_shop_session_token(shop_account_id, token):
+    token_hash = hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """
+        UPDATE shop_sessions
+        SET revoked_at = CURRENT_TIMESTAMP
+        WHERE shop_account_id = ? AND token_hash = ? AND revoked_at IS NULL
+        """,
+        (shop_account_id, token_hash),
+    )
+    conn.commit()
+    revoked = cursor.rowcount > 0
+    conn.close()
+    return revoked
+
+
+def revoke_shop_sessions(shop_account_id):
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE shop_sessions
+            SET revoked_at = CURRENT_TIMESTAMP
+            WHERE shop_account_id = ? AND revoked_at IS NULL
+            """,
+            (shop_account_id,),
+        )
+        cursor = conn.execute(
+            """
+            UPDATE shop_accounts
+            SET session_version = session_version + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (shop_account_id,),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def issue_shop_setup_token(shop_account_id, token, *, actor=""):
+    token_hash = hashlib.sha256(str(token).encode("utf-8")).hexdigest()
+    actor = str(actor or "").strip()[:120]
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        account = conn.execute(
+            "SELECT id, active FROM shop_accounts WHERE id = ?",
+            (shop_account_id,),
+        ).fetchone()
+        if account is None or not account["active"]:
+            raise ValueError("An active shop account is required.")
+        conn.execute(
+            "UPDATE shop_setup_tokens SET used = 1 WHERE shop_account_id = ? AND used = 0",
+            (shop_account_id,),
+        )
+        conn.execute(
+            "DELETE FROM shop_credentials WHERE shop_account_id = ?",
+            (shop_account_id,),
+        )
+        conn.execute(
+            """
+            UPDATE shop_accounts
+            SET session_version = session_version + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (shop_account_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO shop_setup_tokens
+                (token_hash, shop_account_id, expires_at, created_by)
+            VALUES (?, ?, ?, ?)
+            """,
+            (token_hash, shop_account_id, time.time() + 7 * 24 * 60 * 60, actor),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_shop_setup_details(token):
+    token_hash = hashlib.sha256(str(token).encode("utf-8")).hexdigest()
+    conn = get_db_connection()
+    row = conn.execute(
+        """
+        SELECT a.id, a.username, a.active, o.name AS outlet_name,
+               t.expires_at
+        FROM shop_setup_tokens t
+        JOIN shop_accounts a ON a.id = t.shop_account_id
+        JOIN outlets o ON o.id = a.outlet_id
+        WHERE t.token_hash = ? AND t.used = 0 AND t.expires_at > ?
+        """,
+        (token_hash, time.time()),
+    ).fetchone()
+    conn.close()
+    if row is None or not row["active"]:
+        return None
+    return dict(row)
+
+
+def create_shop_webauthn_challenge(
+    shop_account_id, purpose, challenge, state, *, setup_token=None
+):
+    if purpose not in {"login", "registration"}:
+        raise ValueError("Invalid passkey challenge purpose.")
+    if (purpose == "registration") != (setup_token is not None):
+        raise ValueError("A setup link is required for registration challenges.")
+    challenge_hash = hashlib.sha256(str(challenge).encode("utf-8")).hexdigest()
+    setup_token_hash = (
+        hashlib.sha256(str(setup_token).encode("utf-8")).hexdigest()
+        if setup_token is not None
+        else None
+    )
+    state_json = json.dumps(state)
+    now = time.time()
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        account = conn.execute(
+            "SELECT id, active FROM shop_accounts WHERE id = ?",
+            (shop_account_id,),
+        ).fetchone()
+        if account is None or not account["active"]:
+            raise ValueError("An active shop account is required.")
+        if setup_token_hash is not None:
+            setup = conn.execute(
+                """
+                SELECT 1 FROM shop_setup_tokens
+                WHERE token_hash = ? AND shop_account_id = ?
+                  AND used = 0 AND expires_at > ?
+                """,
+                (setup_token_hash, shop_account_id, now),
+            ).fetchone()
+            if setup is None:
+                raise ValueError("The passkey setup link is invalid or expired.")
+        conn.execute(
+            "DELETE FROM shop_webauthn_challenges WHERE expires_at <= ?",
+            (now,),
+        )
+        conn.execute(
+            """
+            INSERT INTO shop_webauthn_challenges
+                (challenge_hash, shop_account_id, purpose, state_json,
+                 setup_token_hash, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                challenge_hash,
+                shop_account_id,
+                purpose,
+                state_json,
+                setup_token_hash,
+                now + 5 * 60,
+            ),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def consume_shop_webauthn_challenge(
+    shop_account_id, purpose, challenge, *, setup_token=None
+):
+    challenge_hash = hashlib.sha256(str(challenge).encode("utf-8")).hexdigest()
+    setup_token_hash = (
+        hashlib.sha256(str(setup_token).encode("utf-8")).hexdigest()
+        if setup_token is not None
+        else None
+    )
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """
+            SELECT state_json, setup_token_hash
+            FROM shop_webauthn_challenges
+            WHERE challenge_hash = ? AND shop_account_id = ?
+              AND purpose = ? AND expires_at > ?
+            """,
+            (challenge_hash, shop_account_id, purpose, time.time()),
+        ).fetchone()
+        if (
+            row is None
+            or row["setup_token_hash"] != setup_token_hash
+        ):
+            conn.rollback()
+            return None
+        if setup_token_hash is not None:
+            setup = conn.execute(
+                """
+                SELECT 1 FROM shop_setup_tokens
+                WHERE token_hash = ? AND shop_account_id = ?
+                  AND used = 0 AND expires_at > ?
+                """,
+                (setup_token_hash, shop_account_id, time.time()),
+            ).fetchone()
+            if setup is None:
+                conn.execute(
+                    "DELETE FROM shop_webauthn_challenges WHERE challenge_hash = ?",
+                    (challenge_hash,),
+                )
+                conn.commit()
+                return None
+        conn.execute(
+            "DELETE FROM shop_webauthn_challenges WHERE challenge_hash = ?",
+            (challenge_hash,),
+        )
+        conn.commit()
+        return json.loads(row["state_json"])
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def complete_shop_passkey(shop_account_id, token, credential_data, sign_count):
+    token_hash = hashlib.sha256(str(token).encode("utf-8")).hexdigest()
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        setup = conn.execute(
+            """
+            SELECT t.shop_account_id, a.active
+            FROM shop_setup_tokens t
+            JOIN shop_accounts a ON a.id = t.shop_account_id
+            WHERE t.token_hash = ? AND t.used = 0 AND t.expires_at > ?
+            """,
+            (token_hash, time.time()),
+        ).fetchone()
+        if (
+            setup is None
+            or setup["shop_account_id"] != shop_account_id
+            or not setup["active"]
+        ):
+            raise ValueError("The passkey setup link is invalid or expired.")
+        if conn.execute(
+            "SELECT 1 FROM shop_credentials WHERE shop_account_id = ?",
+            (shop_account_id,),
+        ).fetchone():
+            raise ValueError("A passkey is already registered for this account.")
+        conn.execute(
+            """
+            INSERT INTO shop_credentials
+                (shop_account_id, credential_data, sign_count)
+            VALUES (?, ?, ?)
+            """,
+            (shop_account_id, sqlite3.Binary(credential_data), int(sign_count or 0)),
+        )
+        conn.execute(
+            "UPDATE shop_setup_tokens SET used = 1 WHERE token_hash = ?",
+            (token_hash,),
+        )
+        conn.execute(
+            """
+            UPDATE shop_accounts
+            SET session_version = session_version + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (shop_account_id,),
+        )
+        account = conn.execute(
+            "SELECT id, session_version FROM shop_accounts WHERE id = ?",
+            (shop_account_id,),
+        ).fetchone()
+        conn.commit()
+        return dict(account)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def update_shop_passkey_sign_count(
+    shop_account_id, expected_session_version, expected_count, new_count
+):
+    new_count = int(new_count or 0)
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        account = conn.execute(
+            """
+            SELECT id FROM shop_accounts
+            WHERE id = ? AND active = 1 AND session_version = ?
+            """,
+            (shop_account_id, expected_session_version),
+        ).fetchone()
+        credential = conn.execute(
+            """
+            SELECT sign_count FROM shop_credentials
+            WHERE shop_account_id = ?
+            """,
+            (shop_account_id,),
+        ).fetchone()
+        if account is None or credential is None:
+            conn.rollback()
+            return False
+        current_count = int(credential["sign_count"] or 0)
+        if (
+            current_count != int(expected_count or 0)
+            or (current_count > 0 and new_count <= current_count)
+        ):
+            conn.rollback()
+            return False
+        conn.execute(
+            """
+            UPDATE shop_credentials
+            SET sign_count = ?, last_used_at = CURRENT_TIMESTAMP
+            WHERE shop_account_id = ?
+            """,
+            (new_count, shop_account_id),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_shop_products(tier):
+    if tier not in {"retail", "wholesale"}:
+        raise ValueError("Choose a valid shop price tier.")
+    conn = get_db_connection()
+    rows = conn.execute(
+        f"""
+        SELECT p.id, p.product_id, p.product_name, p.unit, p.category,
+               p.has_image, p.{tier} AS price
+        FROM products p
+        WHERE COALESCE(p.sellable, 1) = 1
+          AND (p.supplier IS NULL OR TRIM(p.supplier) = ''
+               OR p.supplier NOT IN (
+                   SELECT supplier FROM supplier_state WHERE closed = 1
+               ))
+          AND p.{tier} > 0
+        ORDER BY p.product_name COLLATE NOCASE, p.id
+        """
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def get_shop_orders(shop_account_id):
+    conn = get_db_connection()
+    rows = conn.execute(
+        """
+        SELECT id, outlet_name, status, created_at, total_due
+        FROM orders
+        WHERE shop_account_id = ? AND source = 'shop-account'
+        ORDER BY id DESC LIMIT 100
+        """,
+        (shop_account_id,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def get_shop_order(shop_account_id, order_id):
+    conn = get_db_connection()
+    order = conn.execute(
+        """
+        SELECT id, outlet_name, status, created_at, total_due
+        FROM orders
+        WHERE id = ? AND shop_account_id = ? AND source = 'shop-account'
+        """,
+        (order_id, shop_account_id),
+    ).fetchone()
+    if order is None:
+        conn.close()
+        return None, None
+    items = conn.execute(
+        """
+        SELECT oi.product_id, oi.product_name, oi.quantity, p.unit,
+               oi.selected_tier, oi.unit_price, oi.line_discount
+        FROM order_items oi
+        LEFT JOIN products p ON p.id = oi.product_pk
+        WHERE oi.order_id = ?
+        ORDER BY oi.id
+        """,
+        (order_id,),
+    ).fetchall()
+    conn.close()
+    return dict(order), [dict(row) for row in items]
+
+
 def merge_outlets(source_outlet_id, target_outlet_id, *, actor=""):
     if source_outlet_id == target_outlet_id:
         raise ValueError("Choose two different outlets to merge.")
@@ -3514,6 +4818,18 @@ def merge_outlets(source_outlet_id, target_outlet_id, *, actor=""):
             raise ValueError("Both outlets must exist before merging.")
         source = dict(source_row)
         target = dict(target_row)
+        source_shop = conn.execute(
+            "SELECT id FROM shop_accounts WHERE outlet_id = ?",
+            (source_outlet_id,),
+        ).fetchone()
+        target_shop = conn.execute(
+            "SELECT id FROM shop_accounts WHERE outlet_id = ?",
+            (target_outlet_id,),
+        ).fetchone()
+        if source_shop and target_shop:
+            raise ValueError(
+                "Both outlets have shop accounts. Resolve the accounts before merging."
+            )
         source_aliases = [
             row["alias"] for row in conn.execute(
                 "SELECT alias FROM outlet_aliases WHERE outlet_id = ? ORDER BY id",
@@ -3602,6 +4918,16 @@ def merge_outlets(source_outlet_id, target_outlet_id, *, actor=""):
                 target_outlet_id,
             ),
         )
+        if source_shop:
+            conn.execute(
+                """
+                UPDATE shop_accounts
+                SET outlet_id = ?, session_version = session_version + 1,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (target_outlet_id, source_shop["id"]),
+            )
         for alias in aliases_to_add:
             conn.execute(
                 "INSERT INTO outlet_aliases (outlet_id, alias) VALUES (?, ?)",
@@ -3775,7 +5101,8 @@ def create_mobile_order(
         visit_ignored_near_office = _location_is_near_office(conn, location)
         existing = conn.execute(
             """
-            SELECT id, total_retail, total_wholesale, total_due, price_mismatch
+            SELECT id, total_retail, total_wholesale, total_due, price_mismatch,
+                   overstock
             FROM orders
             WHERE rep_id = ? AND client_order_id = ?
             """,
@@ -3789,6 +5116,7 @@ def create_mobile_order(
                 "total_wholesale": existing["total_wholesale"],
                 "total_due": existing["total_due"],
                 "price_mismatch": bool(existing["price_mismatch"]),
+                "overstock": bool(existing["overstock"]),
                 "visit_ignored_near_office": visit_ignored_near_office,
                 "already_synced": True,
             }
@@ -3839,6 +5167,13 @@ def create_mobile_order(
                 raise ValueError("Line discounts must be non-negative amounts.")
             quantities.append((pk, tier, discount, quantity))
 
+        overstock = _offline_order_overstock(
+            conn,
+            [
+                {"product_pk": pk, "quantity": quantity}
+                for pk, _tier, _discount, quantity in quantities
+            ],
+        )
         for pk, tier, discount, quantity in quantities:
             saved_product = snapshot_by_pk[pk]
             current = conn.execute(
@@ -3918,14 +5253,14 @@ def create_mobile_order(
             INSERT INTO orders
                 (rep_id, rep_name, outlet_id, outlet_name, total_retail, total_wholesale,
                  invoice_discount, total_due, client_order_id, catalog_snapshot_id,
-                 price_mismatch, created_at,
+                 price_mismatch, overstock, created_at,
                  sync_received_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             """,
             (
                 rep_id, rep_name, outlet_id, outlet_name, total_retail, total_wholesale,
                 invoice_discount, total_due, client_order_id, snapshot_id,
-                int(price_mismatch), collected_at,
+                int(price_mismatch), int(overstock), collected_at,
             ),
         )
         order_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
@@ -3986,6 +5321,7 @@ def create_mobile_order(
             "total_wholesale": total_wholesale,
             "total_due": total_due,
             "price_mismatch": price_mismatch,
+            "overstock": overstock,
             "visit_ignored_near_office": visit_ignored_near_office,
             "already_synced": False,
         }
@@ -4281,6 +5617,55 @@ def get_mobile_deliveries(rep_id, delivery_date=None):
             "pending_cash": [dict(row) for row in pending_cash],
             "pending_cash_total": sum(float(row["cash_collected"]) for row in pending_cash),
         }
+    finally:
+        conn.close()
+
+
+def get_mobile_orders(rep_id, limit=50):
+    """Return recent orders belonging only to one authenticated mobile rep."""
+    limit = max(1, min(int(limit), 100))
+    conn = get_db_connection()
+    try:
+        orders = conn.execute(
+            """
+            SELECT id, outlet_name, status, created_at,
+                   COALESCE(total_due, total_retail, 0) AS total_due,
+                   invoice_discount, price_mismatch
+            FROM orders
+            WHERE rep_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT ?
+            """,
+            (rep_id, limit),
+        ).fetchall()
+        results = []
+        for order in orders:
+            items = conn.execute(
+                """
+                SELECT product_id, product_name, quantity,
+                       selected_tier AS tier,
+                       COALESCE(unit_price, unit_retail, 0) AS unit_price,
+                       COALESCE(line_discount, 0) AS line_discount
+                FROM order_items
+                WHERE order_id = ?
+                ORDER BY id
+                """,
+                (order["id"],),
+            ).fetchall()
+            order_items = []
+            for item in items:
+                line_total = max(
+                    float(item["quantity"] or 0) * float(item["unit_price"] or 0)
+                    - float(item["line_discount"] or 0),
+                    0.0,
+                )
+                order_items.append({**dict(item), "line_total": round(line_total, 2)})
+            results.append({
+                **dict(order),
+                "price_mismatch": bool(order["price_mismatch"]),
+                "items": order_items,
+            })
+        return results
     finally:
         conn.close()
 
@@ -5122,7 +6507,9 @@ def get_all_reps():
     conn = get_db_connection()
     rows = conn.execute(
         """
-        SELECT id, code, name, active, mobile_username
+        SELECT id, code, name, active, mobile_username,
+               CASE WHEN mobile_token_hash IS NOT NULL THEN 1 ELSE 0 END
+                   AS mobile_session_active
         FROM sales_reps
         ORDER BY code ASC, name ASC
         """
@@ -5253,7 +6640,8 @@ def delete_rep(rep_id):
 
 def create_order(
     rep_name, cart_items, outlet_name="", idempotency_key=None,
-    invoice_discount=0,
+    invoice_discount=0, *, source="staff", shop_account_id=None,
+    shop_session_version=None, offline=False,
 ):
     """Create an order from a list of {"product_pk": int, "quantity": int}.
 
@@ -5278,10 +6666,57 @@ def create_order(
     conn = get_db_connection()
     conn.execute("BEGIN IMMEDIATE")
 
-    if idempotency_key:
-        existing = conn.execute(
-            "SELECT * FROM orders WHERE idempotency_key = ?", (idempotency_key,)
+    shop_account = None
+    shop_tier = None
+    shop_outlet_id = None
+    if source == "shop-account":
+        shop_account = conn.execute(
+            """
+            SELECT a.id, a.outlet_id, a.username, a.active, a.session_version,
+                   o.name AS outlet_name, o.shop_type
+            FROM shop_accounts a
+            JOIN outlets o ON o.id = a.outlet_id
+            WHERE a.id = ?
+            """,
+            (shop_account_id,),
         ).fetchone()
+        if (
+            shop_account is None
+            or not shop_account["active"]
+            or shop_session_version is None
+            or shop_account["session_version"] != shop_session_version
+        ):
+            conn.rollback()
+            conn.close()
+            raise ValueError("Shop account session is no longer active.")
+        shop_tier = shop_price_tier(shop_account["shop_type"])
+        if shop_tier is None:
+            conn.rollback()
+            conn.close()
+            raise ValueError("The outlet does not have a supported shop price tier.")
+        shop_outlet_id = shop_account["outlet_id"]
+        outlet_name = shop_account["outlet_name"]
+        rep_name = f"Shop account: {shop_account['username']}"
+    elif source != "staff":
+        conn.rollback()
+        conn.close()
+        raise ValueError("Choose a valid order source.")
+
+    if idempotency_key:
+        if source == "shop-account":
+            existing = conn.execute(
+                """
+                SELECT * FROM orders
+                WHERE idempotency_key = ? AND shop_account_id = ?
+                  AND source = 'shop-account'
+                """,
+                (idempotency_key, shop_account_id),
+            ).fetchone()
+        else:
+            existing = conn.execute(
+                "SELECT * FROM orders WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
         if existing is not None:
             conn.close()
             return existing["id"], existing["total_retail"], existing["total_wholesale"]
@@ -5307,13 +6742,38 @@ def create_order(
         ).fetchone()
 
         if product is None:
+            if source == "shop-account":
+                conn.rollback()
+                conn.close()
+                raise ValueError("An ordered product is no longer available.")
             continue
 
-        tier = str(entry.get("tier", "retail") or "retail").strip().lower()
+        tier = (
+            shop_tier
+            if source == "shop-account"
+            else str(entry.get("tier", "retail") or "retail").strip().lower()
+        )
         if tier not in {"retail", "wholesale"}:
             conn.rollback()
             conn.close()
             raise ValueError("Choose a valid price tier.")
+        if source == "shop-account":
+            supplier_closed = product["supplier"] and conn.execute(
+                "SELECT 1 FROM supplier_state WHERE supplier = ? AND closed = 1",
+                (product["supplier"],),
+            ).fetchone()
+            if (
+                int(product["sellable"] if product["sellable"] is not None else 1) != 1
+                or supplier_closed
+                or float(product[tier] or 0) <= 0
+            ):
+                conn.rollback()
+                conn.close()
+                raise ValueError("An ordered product is no longer available.")
+            if qty > 999:
+                conn.rollback()
+                conn.close()
+                raise ValueError("Shop order quantities must be between 1 and 999.")
         try:
             line_discount = float(entry.get("discount", 0) or 0)
         except (TypeError, ValueError):
@@ -5376,14 +6836,23 @@ def create_order(
     total_due = round(
         selected_subtotal - line_discount_total - invoice_discount, 2
     )
+    overstock = (
+        _offline_order_overstock(conn, line_items)
+        if offline
+        else False
+    )
 
     if not line_items:
         conn.rollback()
         conn.close()
         return None, None, None
 
-    outlet_id = _resolve_outlet_id(conn, outlet_name)
-    if outlet_id is not None:
+    outlet_id = (
+        shop_outlet_id
+        if source == "shop-account"
+        else _resolve_outlet_id(conn, outlet_name)
+    )
+    if outlet_id is not None and source != "shop-account":
         outlet_name = conn.execute(
             "SELECT name FROM outlets WHERE id = ?", (outlet_id,)
         ).fetchone()["name"]
@@ -5396,12 +6865,15 @@ def create_order(
         """
         INSERT INTO orders
             (rep_name, outlet_id, outlet_name, total_retail, total_wholesale,
-             invoice_discount, total_due, idempotency_key)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             invoice_discount, total_due, idempotency_key, source, shop_account_id,
+             overstock)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             rep_name, outlet_id, outlet_name, total_retail, total_wholesale,
-            invoice_discount, total_due, idempotency_key,
+            invoice_discount, total_due, idempotency_key, source,
+            shop_account_id if source == "shop-account" else None,
+            int(overstock),
         ),
     )
 
@@ -6475,6 +7947,71 @@ def get_finance_report(start_date, end_date):
             "estimated_after_expenses": estimated_margin - expense_total,
             "products": sold_products,
             "expenses": [dict(row) for row in expense_rows],
+        }
+    finally:
+        conn.close()
+
+
+def get_pending_review_summary(limit=5):
+    limit = max(1, min(int(limit), 20))
+    conn = get_db_connection()
+    try:
+        purchases = conn.execute(
+            """
+            SELECT id, order_code, supplier, order_date
+            FROM purchase_orders
+            WHERE status = 'received' AND checked_at IS NULL
+            ORDER BY received_at, id
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        purchase_count = conn.execute(
+            """
+            SELECT COUNT(*) FROM purchase_orders
+            WHERE status = 'received' AND checked_at IS NULL
+            """
+        ).fetchone()[0]
+        returns = conn.execute(
+            """
+            SELECT id, product_id, product_name, quantity, created_at
+            FROM product_returns
+            WHERE status = 'recorded'
+            ORDER BY created_at, id
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return_count = conn.execute(
+            "SELECT COUNT(*) FROM product_returns WHERE status = 'recorded'"
+        ).fetchone()[0]
+        handovers = conn.execute(
+            """
+            SELECT h.id, h.handover_date, h.declared_cash, r.code, r.name
+            FROM delivery_handovers h
+            JOIN sales_reps r ON r.id = h.rep_id
+            WHERE h.status = 'pending'
+            ORDER BY h.handover_date, h.id
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        handover_count = conn.execute(
+            "SELECT COUNT(*) FROM delivery_handovers WHERE status = 'pending'"
+        ).fetchone()[0]
+        return {
+            "purchase_orders": {
+                "count": purchase_count,
+                "items": [dict(row) for row in purchases],
+            },
+            "returns": {
+                "count": return_count,
+                "items": [dict(row) for row in returns],
+            },
+            "handovers": {
+                "count": handover_count,
+                "items": [dict(row) for row in handovers],
+            },
         }
     finally:
         conn.close()
@@ -8279,20 +9816,33 @@ def get_stock_locations():
     conn = get_db_connection()
     try:
         rows = conn.execute(
-            "SELECT id, name, is_default FROM stock_locations ORDER BY is_default DESC, name COLLATE NOCASE"
+            """
+            SELECT id, name, is_default, parent_location_id
+            FROM stock_locations
+            ORDER BY is_default DESC, name COLLATE NOCASE
+            """
         ).fetchall()
         return [dict(row) for row in rows]
     finally:
         conn.close()
 
 
-def create_stock_location(name, *, actor="") -> int:
+def create_stock_location(name, *, actor="", parent_location_id=None) -> int:
     name = str(name or "").strip()
     actor = str(actor or "").strip()
     if not name or len(name) > 120:
         raise ValueError("Location name is required and must be 120 characters or fewer.")
     if len(actor) > 120:
         raise ValueError("Location creator name is too long.")
+    if parent_location_id in ("", None):
+        parent_location_id = None
+    else:
+        try:
+            parent_location_id = int(parent_location_id)
+        except (TypeError, ValueError):
+            raise ValueError("Choose a valid parent location.") from None
+        if parent_location_id <= 0:
+            raise ValueError("Choose a valid parent location.")
     conn = get_db_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -8301,9 +9851,17 @@ def create_stock_location(name, *, actor="") -> int:
             (name,),
         ).fetchone():
             raise ValueError("A stock location with this name already exists.")
+        if parent_location_id is not None and conn.execute(
+            "SELECT 1 FROM stock_locations WHERE id = ?",
+            (parent_location_id,),
+        ).fetchone() is None:
+            raise ValueError("Choose a valid parent location.")
         cursor = conn.execute(
-            "INSERT INTO stock_locations (name, created_by) VALUES (?, ?)",
-            (name, actor),
+            """
+            INSERT INTO stock_locations (name, created_by, parent_location_id)
+            VALUES (?, ?, ?)
+            """,
+            (name, actor, parent_location_id),
         )
         location_id = cursor.lastrowid
         if location_id is None:
@@ -8437,6 +9995,30 @@ def _stock_balance(conn, product_pk, location_id=1):
         (product_pk, location_id),
     ).fetchone()
     return float(row["quantity"]) if row else 0.0
+
+
+def _offline_order_overstock(conn, items, location_id=1):
+    requested_by_pool = {}
+    for item in items:
+        product_pk = int(item["product_pk"])
+        quantity = float(item["quantity"])
+        product = conn.execute(
+            "SELECT id, pool_id, pack_factor FROM products WHERE id = ?",
+            (product_pk,),
+        ).fetchone()
+        if product is None:
+            return True
+        factor = float(product["pack_factor"] or 1)
+        if not math.isfinite(factor) or factor <= 0:
+            return True
+        pool_id = int(product["pool_id"] or product["id"])
+        requested_by_pool[pool_id] = (
+            requested_by_pool.get(pool_id, 0.0) + quantity * factor
+        )
+    return any(
+        _stock_balance(conn, pool_id, location_id) + 1e-9 < requested
+        for pool_id, requested in requested_by_pool.items()
+    )
 
 
 def _record_stock_movement(
@@ -8634,6 +10216,40 @@ def transfer_stock(
         conn.close()
 
 
+def get_product_return_location(order_id=None):
+    if order_id in ("", None):
+        return 1
+    try:
+        order_id = int(order_id)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a valid order.") from None
+    if order_id < 1:
+        raise ValueError("Choose a valid order.")
+    conn = get_db_connection()
+    try:
+        if conn.execute(
+            "SELECT 1 FROM orders WHERE id = ?", (order_id,)
+        ).fetchone() is None:
+            raise ValueError("Order not found.")
+        row = conn.execute(
+            """
+            SELECT stock_location_id
+            FROM delivery_attempts
+            WHERE order_id = ? AND result = 'delivered'
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (order_id,),
+        ).fetchone()
+        return (
+            _validated_stock_location_id(conn, row["stock_location_id"])
+            if row is not None
+            else 1
+        )
+    finally:
+        conn.close()
+
+
 def record_product_return(
     product_pk,
     quantity,
@@ -8642,6 +10258,7 @@ def record_product_return(
     amount=0,
     order_id=None,
     *,
+    location_id=None,
     actor="",
 ):
     quantity = _validated_stock_number(
@@ -8669,7 +10286,6 @@ def record_product_return(
     conn = get_db_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        location_id = 1
         product = conn.execute(
             """
             SELECT id, product_id, product_name, unit, generation
@@ -8731,9 +10347,22 @@ def record_product_return(
                 (order_id,),
             ).fetchone()
             if delivery_location is not None:
-                location_id = _validated_stock_location_id(
+                return_location_id = _validated_stock_location_id(
                     conn, delivery_location["stock_location_id"]
                 )
+            else:
+                return_location_id = 1
+            if location_id is not None and int(location_id) != return_location_id:
+                raise ValueError(
+                    "The return location must match the linked delivery location."
+                )
+            location_id = return_location_id
+        else:
+            location_id = (
+                _validated_stock_location_id(conn, location_id)
+                if location_id is not None
+                else 1
+            )
 
         cursor = conn.execute(
             """
@@ -8778,30 +10407,47 @@ def record_product_return(
         conn.close()
 
 
-def get_product_returns(limit=200):
+def get_product_returns(limit=200, *, location_ids=None):
     conn = get_db_connection()
     try:
+        where_clause = ""
+        params = []
+        if location_ids is not None:
+            allowed_location_ids = sorted({int(value) for value in location_ids})
+            if not allowed_location_ids:
+                return []
+            placeholders = ", ".join("?" for _ in allowed_location_ids)
+            where_clause = f"WHERE r.location_id IN ({placeholders})"
+            params.extend(allowed_location_ids)
+        params.append(max(1, min(int(limit), 500)))
         rows = conn.execute(
-            """
+            f"""
             SELECT r.*, o.outlet_name
             FROM product_returns r
             LEFT JOIN orders o ON o.id = r.order_id
+            {where_clause}
             ORDER BY r.id DESC
             LIMIT ?
             """,
-            (max(1, min(int(limit), 500)),),
+            params,
         ).fetchall()
         return [dict(row) for row in rows]
     finally:
         conn.close()
 
 
-def get_return_orders():
+def get_return_orders(*, location_ids=None):
     conn = get_db_connection()
     try:
         rows = conn.execute(
             """
-            SELECT DISTINCT o.id, o.outlet_name, o.created_at
+            SELECT DISTINCT o.id, o.outlet_name, o.created_at,
+                   COALESCE((
+                       SELECT a.stock_location_id
+                       FROM delivery_attempts a
+                       WHERE a.order_id = o.id AND a.result = 'delivered'
+                       ORDER BY a.id DESC LIMIT 1
+                   ), 1) AS location_id
             FROM orders o
             WHERE o.status = 'Fulfilled'
                OR EXISTS (
@@ -8812,7 +10458,27 @@ def get_return_orders():
             LIMIT 200
             """
         ).fetchall()
-        return [dict(row) for row in rows]
+        orders = [dict(row) for row in rows]
+        if location_ids is None:
+            return orders
+        allowed_location_ids = {int(value) for value in location_ids}
+        return [
+            order
+            for order in orders
+            if order["location_id"] in allowed_location_ids
+        ]
+    finally:
+        conn.close()
+
+
+def get_product_return_location_id(return_id):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT location_id FROM product_returns WHERE id = ?",
+            (return_id,),
+        ).fetchone()
+        return row["location_id"] if row else None
     finally:
         conn.close()
 
@@ -10138,7 +11804,7 @@ def _refresh_purchase_request_status(conn, request_id):
     )
 
 
-def create_purchase_order_from_request(request_id, *, actor=""):
+def create_purchase_order_from_request(request_id, *, actor="", location_id=1):
     request = get_purchase_request(request_id)
     if request is None or request["status"] not in {"open", "partial"}:
         raise ValueError("This purchase request is no longer available for ordering.")
@@ -10167,6 +11833,7 @@ def create_purchase_order_from_request(request_id, *, actor=""):
         note=f"Created from {request['request_code']}",
         actor=actor,
         request_id=request_id,
+        location_id=location_id,
     )
 
 
@@ -10839,7 +12506,7 @@ def get_expiring_purchase_batches(*, through_date=None):
             SELECT b.*, b.quantity AS received_quantity,
                    p.order_code, p.supplier, p.invoice_number,
                    i.unit, i.received_quantity AS line_received_quantity,
-                   l.name AS location_name,
+                   balances.location_id, l.name AS location_name,
                    balances.remaining_base_quantity /
                        COALESCE(b.stock_pack_factor, 1) AS remaining_quantity
             FROM purchase_receipt_batches b
@@ -11002,7 +12669,7 @@ def get_supplier_settlements():
         rows = conn.execute(
             """
             SELECT s.*, p.order_code, p.supplier, p.order_date,
-                   p.invoice_number
+                   p.invoice_number, p.location_id
             FROM supplier_settlements s
             JOIN purchase_orders p ON p.id = s.purchase_order_id
             ORDER BY s.id DESC
@@ -11052,7 +12719,7 @@ def get_supplier_settlement(settlement_id):
             """
             SELECT s.*, p.order_code, p.supplier, p.invoice_number,
                    p.order_date, p.status AS purchase_status,
-                   p.checked_by, p.checked_at
+                   p.checked_by, p.checked_at, p.location_id
             FROM supplier_settlements s
             JOIN purchase_orders p ON p.id = s.purchase_order_id
             WHERE s.id = ?
@@ -11090,6 +12757,23 @@ def get_supplier_settlement_for_purchase(purchase_order_id):
             (purchase_order_id,),
         ).fetchone()
         return row["id"] if row else None
+    finally:
+        conn.close()
+
+
+def get_supplier_settlement_location_id(settlement_id):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT p.location_id
+            FROM supplier_settlements s
+            JOIN purchase_orders p ON p.id = s.purchase_order_id
+            WHERE s.id = ?
+            """,
+            (settlement_id,),
+        ).fetchone()
+        return row["location_id"] if row else None
     finally:
         conn.close()
 

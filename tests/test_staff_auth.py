@@ -4,6 +4,7 @@ import pytest
 from werkzeug.security import generate_password_hash
 
 import db
+import app as app_module
 from app import app
 
 
@@ -71,6 +72,72 @@ def test_staff_role_controls_catalog_and_admin_access(staff_auth_client):
     assert client.get("/admin/departments").status_code == 403
     assert client.post("/admin/receivables/1/due-date", data={"due_date": ""}).status_code == 403
     assert b'href="/admin/products"' not in response.data
+
+
+def test_staff_login_attempts_lock_by_username_and_ip(staff_auth_client):
+    remote_addr = "192.0.2.21"
+    for _ in range(5):
+        response = app.test_client().post(
+            "/login",
+            data={"username": "sales.user", "password": "wrong-password"},
+            environ_overrides={"REMOTE_ADDR": remote_addr},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert b"Invalid username or password." in response.data
+
+    locked_response = app.test_client().post(
+        "/login",
+        data={"username": "sales.user", "password": "staff-password-123"},
+        environ_overrides={"REMOTE_ADDR": remote_addr},
+        follow_redirects=True,
+    )
+    assert b"Invalid username or password." in locked_response.data
+
+    other_ip_client = app.test_client()
+    successful_login = other_ip_client.post(
+        "/login",
+        data={"username": "sales.user", "password": "staff-password-123"},
+        environ_overrides={"REMOTE_ADDR": "192.0.2.22"},
+    )
+    assert successful_login.status_code == 302
+    assert db.is_staff_login_locked("sales.user", remote_addr)
+    assert not db.is_staff_login_locked("sales.user", "192.0.2.22")
+
+
+def test_locked_configured_owner_cannot_bypass_staff_throttle(
+    staff_auth_client, monkeypatch
+):
+    monkeypatch.setattr(app_module, "ADMIN_USERNAME", "legacy.owner")
+    monkeypatch.setattr(
+        app_module,
+        "ADMIN_PASSWORD_HASH",
+        generate_password_hash("legacy-owner-password"),
+    )
+    remote_addr = "192.0.2.23"
+    for _ in range(5):
+        response = app.test_client().post(
+            "/login",
+            data={"username": "legacy.owner", "password": "wrong-password"},
+            environ_overrides={"REMOTE_ADDR": remote_addr},
+            follow_redirects=True,
+        )
+        assert b"Invalid username or password." in response.data
+
+    locked_response = app.test_client().post(
+        "/login",
+        data={"username": "legacy.owner", "password": "legacy-owner-password"},
+        environ_overrides={"REMOTE_ADDR": remote_addr},
+        follow_redirects=True,
+    )
+    assert b"Invalid username or password." in locked_response.data
+
+    other_ip_login = app.test_client().post(
+        "/login",
+        data={"username": "legacy.owner", "password": "legacy-owner-password"},
+        environ_overrides={"REMOTE_ADDR": "192.0.2.24"},
+    )
+    assert other_ip_login.status_code == 302
 
 
 def test_sales_team_admin_ui_has_search_setup_and_confirm(staff_auth_client):

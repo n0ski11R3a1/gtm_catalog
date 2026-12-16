@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Offline shop orders</title>
+    <style>
+        :root { color-scheme: light; font-family: system-ui, sans-serif; color: #1f2937; }
+        body { margin: 0; background: #f3f5f4; }
+        main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+        header, section, article { background: white; border: 1px solid #dfe5e1; border-radius: 12px; }
+        header, section { padding: 18px; margin-bottom: 16px; }
+        h1, h2, p { margin-top: 0; }
+        h1 { font-size: 1.5rem; }
+        h2 { font-size: 1.15rem; }
+        .muted { color: #66736b; }
+        .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+        .button { display: inline-block; border: 1px solid #176b52; border-radius: 8px; padding: 8px 12px; color: #145640; background: white; text-decoration: none; font: inherit; cursor: pointer; }
+        .primary { color: white; background: #176b52; }
+        #shopOfflineProducts { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+        #shopOfflineProducts article { padding: 14px; }
+        #shopOfflineProducts input { display: block; width: 84px; padding: 7px; }
+        .pending-list { display: grid; gap: 10px; }
+        .pending-list article { padding: 12px; }
+        #shopOfflineMessage.text-danger, .text-danger { color: #a32121; }
+        #shopOfflineMessage.text-success { color: #176b52; }
+        @media (max-width: 520px) { main { padding: 12px 10px 32px; } }
+    </style>
+</head>
+<body>
+<main id="shopOfflineShell">
+    <header>
+        <h1>Offline shop orders</h1>
+        <p id="shopOfflineAccount" class="muted">Loading this device's saved shop catalog…</p>
+        <nav class="actions">
+            <a class="button" href="/shop/catalog">Shop catalog</a>
+            <a class="button" href="/shop/login">Sign in</a>
+        </nav>
+    </header>
+
+    <section>
+        <p class="muted">
+            Orders are encrypted on this device and sync when the connection returns.
+            Final prices and product availability are checked by the server at sync time.
+        </p>
+        <button class="button primary" type="button" id="shopOfflineSync" disabled>
+            Sync pending orders
+        </button>
+        <p id="shopOfflineMessage" role="status" aria-live="polite"></p>
+    </section>
+
+    <form id="shopOfflineOrderForm" hidden>
+        <input type="hidden" name="client_order_key">
+        <section>
+            <div class="actions" style="justify-content:space-between;align-items:center">
+                <h2>Saved catalog</h2>
+                <button class="button primary" type="submit">Save order on this device</button>
+            </div>
+            <div id="shopOfflineProducts"></div>
+            <button class="button primary" type="submit" style="margin-top:14px">
+                Save order on this device
+            </button>
+        </section>
+    </form>
+
+    <section>
+        <h2>Pending orders</h2>
+        <div id="shopOfflineQueue" class="pending-list muted">Loading saved orders…</div>
+    </section>
+</main>
+<script src="/static/js/shop-offline.js?v=1"></script>
+</body>
+</html>

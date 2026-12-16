@@ -152,7 +152,12 @@ reference data, not the live catalog DB.
   clearing a working cart, and explicitly sync while connected. The
   server accepts bounded batches and reports per-order success/failure;
   failed items remain queued with visible errors. Retrying the same
-  client UUID is idempotent.
+  client UUID is idempotent. Orders whose cumulative family demand exceeds
+  stock at the default location are marked for stock review in the admin
+  order list/detail; offline shop orders receive the same review flag.
+- Signed-in reps can refresh a private recent-order list from
+  `/api/mobile/orders`. It is scoped by the server-validated rep ID,
+  includes saved line/price snapshots, and excludes internal cost fields.
 - Reps may record a standalone outlet visit without placing an order.
   Visit type, note, outlet matching, and optional GPS are retained for
   sync; retries are idempotent.
@@ -221,6 +226,11 @@ reference data, not the live catalog DB.
 
 - Inventory is independent of the catalog editorial In Stock/Out Of Stock
   field. It has a persisted balance and append-only stock movement ledger.
+- Non-owner/non-finance staff are scoped to explicitly assigned stock
+  locations and their child locations. Existing staff are migrated to Main
+  for compatibility; new staff default to Main, and owners manage location
+  assignments. Inventory, counts, purchasing, expiry review, and delivery
+  assignment enforce that scope on both page reads and writes.
 - Admins record positive receipts/issues with a reason/reference. Invalid
   quantities and issues that would make stock negative are rejected.
 - Physical stock counts snapshot products/book balances. Draft counts can
@@ -310,7 +320,7 @@ are the principal current data groups:
 | `products`, `id_counter` | Catalog records, internal PK and business Product ID, name/UPC/unit/category, Retail/Wholesale/Base Price/B2C, status, optional Supplier/description/image metadata, generation, monotonic ID allocation. |
 | `price_history`, `activity_log` | Append-oriented price/activity history, with product-generation scoping. |
 | `sales_reps` | Active rep labels and optional mobile credentials/token hash. |
-| `orders`, `order_items` | Order header/status and line-item snapshots; optional outlet, payment due date, idempotency, mobile snapshot/review, assignment fields. |
+| `orders`, `order_items` | Order header/status and line-item snapshots; optional outlet, payment due date, idempotency, mobile snapshot/price review, offline stock-shortage review, assignment fields. |
 | `order_payments` | Customer collections with paid date, method, reference, note and staff actor; the cashbook derives customer-payment lines from these records. |
 | `order_payment_promises` | Promised payment date/amount, note and staff actor for collection follow-up. |
 | `order_collection_reminders` | Manually logged customer contacts with date, channel, note and staff actor; no messages are sent automatically. |
@@ -382,6 +392,7 @@ rep bearer token. Admin endpoints require the configured admin session.
 | POST | `/order/submit` | `orders.manage`; validate/submit online cart using server-authoritative prices and idempotency. |
 | GET | `/sw.js` | Service worker with root scope. |
 | GET/POST | `/login` | Configured owner or active staff account sign-in. |
+| GET/POST | `/setup` | Optional first named owner setup; requires `GTM_ENABLE_FIRST_RUN_SETUP=1` and no existing staff accounts. Disable the flag after setup. |
 | GET | `/logout` | Clear the session and private PWA caches before sign-in. |
 | GET | `/admin/users` | `user_management.manage`; staff accounts. |
 | GET | `/admin/roles` | `role_management.manage`; roles and permission assignments. |
@@ -420,6 +431,7 @@ per-item results; a batch can contain successful and failed records.
 | POST | `/admin/clear-thumbnail-cache` | Clear generated thumbnails. |
 | GET | `/admin/reps` | Rep manager. |
 | GET/POST | `/admin/reps/add`, `/admin/reps/<int:rep_id>/edit` | Create/edit reps and mobile credentials. |
+| POST | `/admin/reps/<int:rep_id>/revoke-mobile-session` | Revoke a rep's current mobile bearer session. |
 | POST | `/admin/reps/<int:rep_id>/delete` | Delete only if no protected delivery history. |
 | GET | `/admin/orders` | Orders and optional date filter. |
 | GET | `/admin/orders/<int:order_id>` | Order detail/history. |
@@ -484,7 +496,8 @@ offline; logout clears all private-data buckets. Admin/login navigations
 are network-only. Authenticated `/api/mobile/*` requests bypass Cache
 Storage.
 
-When changing static JS/CSS, check `STATIC_ASSETS`, update the worker's
+When changing static JS/CSS or precached public pages, check
+`PRECACHE_ASSETS`, update the worker's
 cache version, and check `static/js/precache.js` cache-bucket names.
 Offline storage may be evicted by the browser/OS; real-device Android and
 iOS validation remains important.
@@ -879,10 +892,20 @@ readiness**; workflows should be tested and reviewed before migration.
 
 ### 8.15 Guided “Ask” advisor and market price notes
 
-- Ask page provides guided questions for business status, a selected
-  product, outlet purchasing, daily/monthly sales or profit, credit/
-  receivables, pending checks, expenses, cash movement, at-risk
-  products, and comparison with market prices.
+- The live app now has a finance-permission-gated guided Ask page for
+  today's submitted/fulfilled sales, month-to-date estimated margin and
+  expenses, pending purchase/return/handover checks, outstanding/oldest
+  invoices, open orders affected by rising costs, 30-day quiet outlets, and
+  open-order stock demand, plus today's cash/digital/bank/other money flow.
+  Each answer is read-only and links to the related report.
+- Product questions compare current retail with the latest manually
+  observed market sell price, show buy-price context against Actual Base,
+  show non-cancelled supplier purchase-cost history, and calculate
+  indicative margin/cost context without changing catalog prices. The
+  market manager remains separately permission-gated.
+- The concept app additionally provides selected-product comparisons,
+  and outlet purchasing questions. Those remaining operational questions
+  are not yet in the live app.
 - Market price manager records town/area, product/kind, observed price,
   date, source, and note; rows can be reviewed/deleted.
 - The `ask_answer` / product-answer helpers derive an answer from local
@@ -993,22 +1016,22 @@ history, and accounting meaning explicitly.
 | Product catalog, search, product detail, images | Implemented | Implemented with broader pricing/pack relationships |
 | Admin product management and Excel import/export | Implemented | Product/price management; separate schema/importer |
 | Admin accounts and access | Configured owner plus staff accounts/custom roles; staff team and department labels | User accounts, built-in/custom roles, permissions, teams/departments |
-| First-run setup | Configured owner login; no self-service first-run setup wizard | Setup wizard and initial owner creation |
-| Buyer/shop portal | No outlet-facing login or passkey portal; staff and sales-rep authentication remain separate | Outlet/shop sign-in and portal concepts |
+| First-run setup | Optional one-time named owner setup, explicitly enabled by `GTM_ENABLE_FIRST_RUN_SETUP=1`; existing configured owner login remains supported | Setup wizard and initial owner creation |
+| Buyer/shop portal | Outlet-scoped password and passkey sign-in, per-account/IP password and passkey-start throttling, owner-managed one-use enrollment links, a one-device limit with device naming/release/rebind, tier-filtered catalog, account-scoped order history, and encrypted offline order capture with reconnect sync; the server rechecks prices and availability at sync. Staff password login is also throttled per username/IP. | Outlet/shop sign-in, passkeys, and portal concepts |
 | Language selector | English/Myanmar/Chinese; partial local UI translation | Translation helper/language selector; coverage varies |
 | Public online sales orders | Implemented; current server pricing | Full invoice workflow, tiers, discounts, outlets, payments/editing |
-| Offline sales | Encrypted PWA queue, snapshots, orders/visits | PWA catalog, own-order cache, offline order edits |
+| Offline sales | Encrypted PWA queue, snapshots, orders/visits, cumulative stock-shortage review | PWA catalog, own-order cache, offline order edits and overstock warnings |
 | Outlets/aliases/visits/GPS | Structured profiles, aliases, visit history, optional GPS, visit analytics, exact name/alias and configurable proximity suggestions, dismiss/restore, confirmed audited merge, pin reset, and office reference pin settings | Office-location-based proximity checks and additional GPS workflows |
 | Delivery | Assignment, partial delivery, stock posting, failure, cash handover, and configurable successful-delivery GPS mismatch review with rep/date filters (20–10,000 m, default 200 m) | Dispatch and offline delivery enhancements |
 | Notifications | Permission-scoped cashbox/backup/delivery GPS alerts and owner audit queue; recent order edits with per-staff unread counts | Persistent notifications center and domain-scoped alerts |
-| Stock ledger/counts/expiry/locations | Location-aware ledger/counts and transfers; purchase/delivery/return movements; dated batches show remaining stock and use earliest-expiry-first issue allocation | Stock/expiry, locations and returns/damage workflows |
+| Stock ledger/counts/expiry/locations | Location-aware ledger/counts and transfers; per-staff location assignments for non-owner/non-finance users; purchase/delivery/return movements; return review and supplier settlement/returns are restricted to their linked stock location; dated batches show remaining stock and use earliest-expiry-first issue allocation | Hierarchical locations with explicit user scope and returns/damage workflows |
 | Supplier purchasing | POs/partial receiving, demand buy list, supplier requests, settlements and supplier returns | Purchase checking, costs/FX, buy planning, requests/settlements |
 | Customer payments/credit | Partial payments, outlet credit limits, due-date aging, payment promises and manually logged collection contacts | Automated reminder delivery and richer money/at-risk views |
 | Cashbox/expenses/profit | Money book, cashbox count/dual verification, expenses by payment method, estimated margin | Cashbook, expenses, cashbox, profit |
 | Reporting/analysis | Date/rep-filtered sales, product and field-visit analysis; monthly margin/expense insight, outstanding delivered-invoice review, and cost-change at-risk review | Sales/visit/product analysis, profit and at-risk views |
 | Audit/notifications | Owner-only review feed aggregates catalog, order-edit, stock and finance records; handled markers are separate from source events | Broader audit/handled notices and order-edit notifications |
 | Backup/restore UI | Owner-only verified snapshots, download, local/upload restore, safety snapshot and retention | Backup/download/restore routes and UI |
-| Tax/advisor/market prices | Configurable sales-tax estimate and market-price notes; no guided advisor | Tax page, market-price data, guided Ask center |
+| Tax/advisor/market prices | Configurable sales-tax estimate, market-price notes, and partial guided Ask for sales, finance, receivables, at-risk orders and product price context | Tax page, market-price data, full guided Ask center |
 
 ## 12. Safe feature migration sequence
 

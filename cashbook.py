@@ -403,6 +403,30 @@ def _money_totals(conn, date_to=None):
     return totals
 
 
+def get_money_flow(day):
+    day_value = str(day or "").strip()
+    try:
+        parsed_day = date.fromisoformat(day_value)
+    except ValueError:
+        raise ValueError("Money-flow date must use YYYY-MM-DD format.") from None
+    if parsed_day.isoformat() != day_value:
+        raise ValueError("Money-flow date must use YYYY-MM-DD format.")
+    _ensure_schema()
+    conn = _connection()
+    try:
+        lines = _auto_lines(conn, day_value) + _manual_money_lines(conn, day_value)
+        lines.extend(
+            line for line in _cashbox_lines(conn, day_value)
+            if line["source"] == "cashbox"
+        )
+        totals = {group: {"in": 0.0, "out": 0.0} for group in MONEY_GROUPS}
+        for line in lines:
+            totals[line["group"]][line["direction"]] += line["amount"]
+        return totals
+    finally:
+        conn.close()
+
+
 def _openings(conn):
     result = {group: 0.0 for group in MONEY_GROUPS}
     for row in conn.execute("SELECT group_key, amount FROM money_opening_balances"):

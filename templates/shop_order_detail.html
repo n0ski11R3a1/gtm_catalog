@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}Shop order #{{ order.id }}{% endblock %}
+
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
+    <div>
+        <h1 class="h2 fw-bold mb-1">Order #{{ order.id }}</h1>
+        <p class="text-muted mb-0">{{ order.created_at|sqlitedatetime }} · {{ order.status }}</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a class="btn btn-outline-primary" href="{{ url_for('shop_orders') }}">My orders</a>
+        <a class="btn btn-primary" href="{{ url_for('shop_catalog') }}">Catalog</a>
+    </div>
+</div>
+<section class="dashboard-card">
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Product</th><th>Price tier</th><th class="text-end">Qty</th><th class="text-end">Unit price</th><th class="text-end">Line total</th></tr></thead>
+            <tbody>
+                {% for item in items %}
+                <tr>
+                    <td><strong>{{ item.product_name }}</strong><small class="d-block text-muted">{{ item.product_id }}{% if item.unit %} · {{ item.unit }}{% endif %}</small></td>
+                    <td>{{ item.selected_tier|title }}</td>
+                    <td class="text-end">{{ item.quantity }}</td>
+                    <td class="text-end">{{ "{:,.0f}".format(item.unit_price or 0) }} Ks</td>
+                    <td class="text-end">{{ "{:,.0f}".format(item.line_total) }} Ks</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+            <tfoot><tr><th colspan="4" class="text-end">Order total</th><th class="text-end">{{ "{:,.0f}".format(order.total_due or 0) }} Ks</th></tr></tfoot>
+        </table>
+    </div>
+</section>
+{% endblock %}

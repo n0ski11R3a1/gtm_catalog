@@ -3,7 +3,7 @@
 {% block content %}
 <div class="admin-page-header mb-4">
     <h2 class="fw-bold mb-1">Staff accounts</h2>
-    <p class="text-muted mb-0">Permission roles control access; team and department are organization labels only.</p>
+    <p class="text-muted mb-0">Permission roles control access; team and department are organization labels only. Non-owner and non-finance staff can use only their assigned stock locations.</p>
     <a class="btn btn-sm btn-outline-primary mt-2" href="{{ url_for('admin_departments') }}"><i class="bi bi-diagram-3"></i> Manage departments</a>
 </div>
 
@@ -53,7 +53,7 @@
     <div class="card-header-custom mb-3"><i class="bi bi-people"></i> Existing accounts</div>
     <div class="table-responsive">
         <table class="table align-middle product-table mb-0">
-            <thead><tr><th>Username</th><th>Display name</th><th>Team</th><th>Department</th><th>Role</th><th>Status</th><th>Set new password</th><th></th></tr></thead>
+            <thead><tr><th>Username</th><th>Display name</th><th>Team</th><th>Department</th><th>Role</th><th>Stock locations</th><th>Status</th><th>Set new password</th><th></th></tr></thead>
             <tbody>
             {% for staff_user in staff_users %}
                 <tr>
@@ -75,6 +75,12 @@
                         </select>
                     </td>
                     <td>
+                        <select form="edit-user-{{ staff_user.id }}" class="form-select form-select-sm" name="stock_location_ids" multiple size="3" aria-label="Stock locations for {{ staff_user.username }}" {% if not can_manage_location_scopes %}disabled{% endif %}>
+                            {% for location in stock_locations %}<option value="{{ location.id }}" {% if location.id in staff_user.stock_location_ids %}selected{% endif %}>{{ location.name }}{% if location.is_default %} (default){% endif %}</option>{% endfor %}
+                        </select>
+                        {% if staff_user.role_name in ('owner', 'finance') %}<small class="text-muted">Role has all-location access.</small>{% elif not can_manage_location_scopes %}<small class="text-muted">Only an owner can change scope.</small>{% endif %}
+                    </td>
+                    <td>
                         <select form="edit-user-{{ staff_user.id }}" class="form-select form-select-sm" name="active">
                             <option value="1" {% if staff_user.active %}selected{% endif %}>Active</option>
                             <option value="0" {% if not staff_user.active %}selected{% endif %}>Disabled</option>
@@ -84,7 +90,7 @@
                     <td><button form="edit-user-{{ staff_user.id }}" class="btn btn-sm btn-outline-primary" type="submit">Save</button></td>
                 </tr>
             {% else %}
-                <tr><td colspan="8" class="text-center text-muted py-4">No staff accounts have been created.</td></tr>
+                <tr><td colspan="9" class="text-center text-muted py-4">No staff accounts have been created.</td></tr>
             {% endfor %}
             </tbody>
         </table>
