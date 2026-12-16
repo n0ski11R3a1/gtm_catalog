@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}Storage places{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Storage places</h2>
+        <p class="text-muted mb-0">Organize location stock into nested bins, shelves, rows, and other places. Placing stock does not change location on-hand totals.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_inventory', location_id=selected_location_id) }}" class="btn btn-outline-primary"><i class="bi bi-boxes"></i> Inventory</a>
+        <a href="{{ url_for('admin_stock_losses', location_id=selected_location_id) }}" class="btn btn-outline-danger"><i class="bi bi-exclamation-triangle"></i> Stock losses</a>
+        <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+    </div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <form method="get" class="row g-3 align-items-end">
+        <div class="col-md-8">
+            <label class="form-label" for="placeLocation">Stock location</label>
+            <select class="form-select" id="placeLocation" name="location_id" required>
+                {% for location in stock_locations %}
+                <option value="{{ location.id }}" {% if location.id == selected_location_id %}selected{% endif %}>{{ location.name }}{% if location.is_default %} (default){% endif %}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-md-4"><button class="btn btn-outline-primary w-100" type="submit">View places</button></div>
+    </form>
+</section>
+
+<div class="row g-3 mb-4">
+    <section class="col-lg-5">
+        <div class="dashboard-card h-100">
+            <h3 class="h5 fw-bold">Add a storage place</h3>
+            <form method="post" class="row g-3">
+                <input type="hidden" name="location_id" value="{{ selected_location_id }}">
+                <input type="hidden" name="action" value="create">
+                <div class="col-12">
+                    <label class="form-label" for="placeName">Name</label>
+                    <input class="form-control" id="placeName" name="name" maxlength="120" required>
+                </div>
+                <div class="col-12">
+                    <label class="form-label" for="placeKind">Type</label>
+                    <select class="form-select" id="placeKind" name="kind">
+                        {% for kind in ['inside', 'outside', 'floor', 'zone', 'block', 'section', 'row', 'line', 'shelf'] %}
+                        <option value="{{ kind }}">{{ kind|title }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-12">
+                    <label class="form-label" for="placeParent">Parent (optional)</label>
+                    <select class="form-select" id="placeParent" name="parent_id">
+                        <option value="">Top-level place</option>
+                        {% for place in places %}
+                        <option value="{{ place.id }}">{{ place.path }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-12">
+                    <label class="form-label" for="placeNote">Note</label>
+                    <input class="form-control" id="placeNote" name="note" maxlength="500">
+                </div>
+                <div class="col-12"><button class="btn btn-primary" type="submit"><i class="bi bi-plus-lg"></i> Add place</button></div>
+            </form>
+        </div>
+    </section>
+    <section class="col-lg-7">
+        <div class="dashboard-card h-100">
+            <h3 class="h5 fw-bold">Put away, pick, or move stock</h3>
+            <p class="text-muted small">Blank source means unplaced stock; blank destination returns stock to the unplaced balance.</p>
+            <form method="post" class="row g-3">
+                <input type="hidden" name="location_id" value="{{ selected_location_id }}">
+                <input type="hidden" name="action" value="move">
+                <div class="col-12">
+                    <label class="form-label" for="placeProduct">Product</label>
+                    <select class="form-select" id="placeProduct" name="product_pk" required>
+                        <option value="">Choose product</option>
+                        {% for product in products %}
+                        <option value="{{ product.id }}">{{ product.product_id }} — {{ product.product_name }} ({{ '%g'|format(product.quantity) }} {{ product.unit }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-sm-6">
+                    <label class="form-label" for="placeQuantity">Quantity</label>
+                    <input class="form-control" id="placeQuantity" name="quantity" type="number" min="0.000001" step="any" required>
+                </div>
+                <div class="col-sm-6">
+                    <label class="form-label" for="placeFrom">From</label>
+                    <select class="form-select" id="placeFrom" name="from_place_id">
+                        <option value="">Unplaced stock</option>
+                        {% for place in places %}
+                        <option value="{{ place.id }}">{{ place.path }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-sm-6">
+                    <label class="form-label" for="placeTo">To</label>
+                    <select class="form-select" id="placeTo" name="to_place_id">
+                        <option value="">Unplaced stock</option>
+                        {% for place in places %}
+                        <option value="{{ place.id }}">{{ place.path }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-12"><button class="btn btn-outline-primary" type="submit"><i class="bi bi-arrow-left-right"></i> Move stock</button></div>
+            </form>
+        </div>
+    </section>
+</div>
+
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-diagram-3"></i> Place hierarchy</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Place</th><th>Type</th><th class="text-end">Stock lines</th><th>Note</th><th></th></tr></thead>
+            <tbody>
+            {% for place in places %}
+                <tr>
+                    <td class="fw-semibold">{{ place.path }}</td>
+                    <td>{{ place.kind|title }}</td>
+                    <td class="text-end">{{ '%g'|format(place.stock_quantity) }}</td>
+                    <td>{{ place.note or '—' }}</td>
+                    <td class="text-end">
+                        <form method="post" class="d-inline">
+                            <input type="hidden" name="location_id" value="{{ selected_location_id }}">
+                            <input type="hidden" name="action" value="delete">
+                            <input type="hidden" name="place_id" value="{{ place.id }}">
+                            <button class="btn btn-sm btn-outline-danger" type="submit" {% if place.stock_quantity > 0 or places|selectattr('parent_id', 'equalto', place.id)|list %}disabled title="Move stock and child places first"{% endif %}>Deactivate</button>
+                        </form>
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="5" class="text-center text-muted py-4">No storage places defined for this location.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-box-seam"></i> Stock by place</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Place</th><th>Product</th><th class="text-end">Quantity</th><th>Unit</th></tr></thead>
+            <tbody>
+            {% for balance in place_balances %}
+                <tr><td>{{ balance.place_name }}</td><td><span class="fw-semibold">{{ balance.product_name }}</span><small class="d-block text-muted">{{ balance.product_id }}</small></td><td class="text-end">{{ '%g'|format(balance.quantity) }}</td><td>{{ balance.unit }}</td></tr>
+            {% else %}
+                <tr><td colspan="4" class="text-center text-muted py-4">Stock has not been assigned to a storage place.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

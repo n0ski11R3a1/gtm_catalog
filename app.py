@@ -281,6 +281,8 @@ _ENDPOINT_PERMISSIONS = {
     "admin_deliveries": "deliveries.manage",
     "admin_delivery_assign": "deliveries.manage",
     "admin_delivery_handover_verify": "deliveries.manage",
+    "admin_mobile_loadouts": "deliveries.manage",
+    "admin_mobile_pending_vouchers": "deliveries.manage",
     "admin_delivery_gps_review": "deliveries.manage",
     "admin_delivery_gps_settings": "deliveries.manage",
     "admin_delivery_gps_mismatch_review": "deliveries.manage",
@@ -354,7 +356,14 @@ _ENDPOINT_PERMISSIONS = {
     "admin_backup_restore_upload": "backup.manage",
     "admin_inventory": "inventory.manage",
     "admin_inventory_movement": "inventory.manage",
+    "admin_inventory_display_movement": "inventory.manage",
+    "admin_inventory_display_all": "inventory.manage",
     "admin_inventory_transfer": "inventory.manage",
+    "admin_stock_transfers": "inventory.manage",
+    "admin_stock_transfer_detail": "inventory.manage",
+    "admin_stock_transfer_action": "inventory.manage",
+    "admin_stock_losses": "inventory.manage",
+    "admin_stock_places": "inventory.manage",
     "admin_stock_location_create": "inventory.manage",
     "admin_expiry": "inventory.manage",
     "admin_stock_counts": "stock_counts.manage",
@@ -1885,6 +1894,228 @@ def api_mobile_orders():
     return jsonify({"orders": db.get_mobile_orders(rep["id"], limit)})
 
 
+@app.route("/api/mobile/loadouts", methods=["GET", "POST"])
+def api_mobile_loadouts():
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+
+    if request.method == "GET":
+        load_date = request.args.get("date", "").strip()
+        if load_date:
+            try:
+                if date.fromisoformat(load_date).isoformat() != load_date:
+                    raise ValueError
+            except ValueError:
+                return jsonify({"error": "Date must use YYYY-MM-DD format."}), 400
+        return jsonify({
+            "loadouts": db.get_mobile_loadouts(
+                rep_id=rep["id"], load_date=load_date or None
+            )
+        })
+
+    payload = get_json_payload()
+    client_loadout_id = payload.get("client_loadout_id")
+    try:
+        parsed_id = uuid.UUID(str(client_loadout_id))
+        if str(parsed_id) != str(client_loadout_id).lower():
+            raise ValueError
+    except (ValueError, AttributeError, TypeError):
+        return jsonify({"error": "Load-out ID must be a UUID."}), 400
+    load_date = payload.get("load_date")
+    if not isinstance(load_date, str):
+        return jsonify({"error": "Load date must use YYYY-MM-DD format."}), 400
+    area = payload.get("area")
+    if not isinstance(area, str):
+        return jsonify({"error": "Area is required."}), 400
+    try:
+        if date.fromisoformat(load_date).isoformat() != load_date:
+            raise ValueError
+        result = db.create_mobile_loadout(
+            rep["id"],
+            str(parsed_id),
+            load_date,
+            area,
+            payload.get("items"),
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"ok": True, **result}), (
+        200 if result["already_exists"] else 201
+    )
+
+
+@app.route("/api/mobile/loadouts/<int:loadout_id>/taken", methods=["POST"])
+def api_mobile_loadout_taken(loadout_id):
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    try:
+        loadout = db.mark_mobile_loadout_taken(loadout_id, rep["id"])
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    return jsonify({
+        "ok": True,
+        "loadout_id": loadout["id"],
+        "status": loadout["status"],
+        "taken_at": loadout["taken_at"],
+    })
+
+
+@app.route("/api/mobile/loadouts/<int:loadout_id>", methods=["DELETE"])
+def api_mobile_loadout_delete(loadout_id):
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    try:
+        db.delete_mobile_loadout(loadout_id, rep["id"])
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 409
+    return jsonify({"ok": True, "loadout_id": loadout_id})
+
+
+@app.route("/api/mobile/pending-vouchers", methods=["GET", "POST"])
+def api_mobile_pending_vouchers():
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    if request.method == "GET":
+        limit = request.args.get("limit", 100, type=int)
+        if limit is None or limit < 1:
+            return jsonify({"error": "Limit must be a positive integer."}), 400
+        return jsonify({
+            "pending_vouchers": db.get_mobile_pending_vouchers(
+                rep_id=rep["id"], limit=limit
+            )
+        })
+
+    payload = get_json_payload()
+    raw_outlet_id = payload.get("outlet_id")
+    outlet_id = None
+    if raw_outlet_id is not None:
+        if isinstance(raw_outlet_id, bool):
+            return jsonify({"error": "Invalid outlet selection."}), 400
+        try:
+            outlet_id = int(raw_outlet_id)
+            if outlet_id < 1:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid outlet selection."}), 400
+    try:
+        result = db.create_mobile_pending_voucher(
+            rep_id=rep["id"],
+            client_voucher_id=payload.get("client_voucher_id"),
+            snapshot_id=payload.get("catalog_snapshot_id"),
+            outlet_name=payload.get("outlet_name", ""),
+            area=payload.get("area", ""),
+            redeliver_date=payload.get("redeliver_date"),
+            items=payload.get("items"),
+            outlet_id=outlet_id,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"ok": True, **result}), (
+        200 if result["already_exists"] else 201
+    )
+
+
+@app.route(
+    "/api/mobile/pending-vouchers/<int:pending_voucher_id>/cancel",
+    methods=["POST"],
+)
+def api_mobile_pending_voucher_cancel(pending_voucher_id):
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    try:
+        voucher = db.cancel_mobile_pending_voucher(
+            pending_voucher_id, rep["id"]
+        )
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    if voucher["status"] != "cancelled":
+        return jsonify({
+            "error": "Only a pending voucher can be cancelled.",
+            "status": voucher["status"],
+        }), 409
+    return jsonify({
+        "ok": True,
+        "pending_voucher_id": voucher["id"],
+        "status": voucher["status"],
+    })
+
+
+@app.route(
+    "/api/mobile/pending-vouchers/<int:pending_voucher_id>/convert",
+    methods=["POST"],
+)
+def api_mobile_pending_voucher_convert(pending_voucher_id):
+    rep = get_mobile_rep()
+    if rep is None:
+        return jsonify({"error": "Authentication required."}), 401
+    try:
+        voucher = db.claim_mobile_pending_voucher(
+            pending_voucher_id, rep["id"]
+        )
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 409
+    if voucher["status"] == "converted":
+        return jsonify({
+            "ok": True,
+            "pending_voucher_id": pending_voucher_id,
+            "order_id": voucher["order_id"],
+            "already_converted": True,
+        })
+    if voucher["status"] != "converting":
+        return jsonify({
+            "error": "Only a pending voucher can be converted.",
+            "status": voucher["status"],
+        }), 409
+
+    try:
+        result = db.create_mobile_order(
+            rep_id=rep["id"],
+            rep_name=db.rep_label(rep),
+            client_order_id=f"pending-voucher-{pending_voucher_id}",
+            snapshot_id=voucher["catalog_snapshot_id"],
+            outlet_name=voucher["outlet_name"],
+            collected_at=datetime.now(timezone.utc).isoformat(),
+            items=[
+                {
+                    "product_pk": item["product_pk"],
+                    "quantity": item["quantity"],
+                    "tier": item["tier"],
+                }
+                for item in voucher["items"]
+            ],
+            outlet_id=voucher["outlet_id"],
+        )
+        db.finalize_mobile_pending_voucher(
+            pending_voucher_id, rep["id"], result["order_id"]
+        )
+    except ValueError as exc:
+        db.release_mobile_pending_voucher(pending_voucher_id, rep["id"])
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({
+        "ok": True,
+        "pending_voucher_id": pending_voucher_id,
+        "order_id": result["order_id"],
+        "already_converted": result["already_synced"],
+    })
+
+
 @app.route("/api/mobile/deliveries/sync", methods=["POST"])
 def api_mobile_deliveries_sync():
     rep = get_mobile_rep()
@@ -3266,6 +3497,38 @@ def admin_deliveries():
         handovers=db.get_delivery_handovers(day),
         selected_date=day,
         gps_mismatch_count=len(db.get_delivery_gps_mismatches()),
+    )
+
+
+@app.route("/admin/mobile-loadouts")
+def admin_mobile_loadouts():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    requested_date = request.args.get("date", "").strip()
+    if requested_date:
+        try:
+            if date.fromisoformat(requested_date).isoformat() != requested_date:
+                raise ValueError
+        except ValueError:
+            flash("Date must use YYYY-MM-DD format.", "danger")
+            return redirect(url_for("admin_mobile_loadouts"))
+    selected_date = requested_date or date.today().isoformat()
+    return render_template(
+        "admin_mobile_loadouts.html",
+        selected_date=selected_date,
+        loadouts=db.get_mobile_loadouts(load_date=selected_date),
+    )
+
+
+@app.route("/admin/mobile-pending-vouchers")
+def admin_mobile_pending_vouchers():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    return render_template(
+        "admin_mobile_pending_vouchers.html",
+        vouchers=db.get_mobile_pending_vouchers(limit=500),
     )
 
 
@@ -6115,6 +6378,11 @@ def admin_inventory():
     if not any(location["id"] == selected_location_id for location in locations):
         abort(403)
     products = db.get_inventory_products(selected_location_id)
+    selected_location_kind = next(
+        location["kind"]
+        for location in locations
+        if location["id"] == selected_location_id
+    )
     raw_product_pk = request.args.get("product_id", "").strip()
     selected_product_pk = None
     if raw_product_pk:
@@ -6135,13 +6403,17 @@ def admin_inventory():
         ),
         stock_locations=locations,
         selected_location_id=selected_location_id,
+        selected_location_kind=selected_location_kind,
         selected_product_pk=selected_product_pk,
         total_units=sum(
-            product["pool_quantity"] or 0
+            (product["pool_quantity"] or 0) + (product["display_quantity"] or 0)
             for product in products
             if not product["pool_id"] or product["pool_id"] == product["id"]
         ),
-        stocked_products=sum(product["quantity"] > 0 for product in products),
+        stocked_products=sum(
+            product["quantity"] > 0 or product["display_quantity"] > 0
+            for product in products
+        ),
     )
 
 
@@ -6179,6 +6451,49 @@ def admin_inventory_movement():
     ))
 
 
+@app.route("/admin/inventory/display-movement", methods=["POST"])
+def admin_inventory_display_movement():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    location_id = request.form.get("location_id", "1")
+    try:
+        location_id = _require_stock_location_access(location_id)
+        product_pk = int(request.form.get("product_pk", ""))
+        db.transfer_stock_display(
+            product_pk,
+            request.form.get("quantity", ""),
+            location_id,
+            request.form.get("direction", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+            reference=request.form.get("reference", ""),
+            note=request.form.get("note", ""),
+        )
+    except (TypeError, ValueError) as exc:
+        flash(str(exc) or "Enter a valid display-stock transfer.", "danger")
+        return redirect(url_for("admin_inventory", location_id=location_id))
+    flash("Display-stock transfer recorded.", "success")
+    return redirect(url_for("admin_inventory", location_id=location_id))
+
+
+@app.route("/admin/inventory/display-all", methods=["POST"])
+def admin_inventory_display_all():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    location_id = request.form.get("location_id", "1")
+    try:
+        location_id = _require_stock_location_access(location_id)
+        count = db.transfer_all_stock_to_display(
+            location_id, actor=session.get("admin_username", ADMIN_USERNAME)
+        )
+    except (TypeError, ValueError) as exc:
+        flash(str(exc) or "Could not issue warehouse stock to display.", "danger")
+        return redirect(url_for("admin_inventory", location_id=location_id))
+    flash(f"Moved stock for {count} product(s) to display.", "success")
+    return redirect(url_for("admin_inventory", location_id=location_id))
+
+
 @app.route("/admin/inventory/transfer", methods=["POST"])
 def admin_inventory_transfer():
     redirect_response = require_admin()
@@ -6213,6 +6528,276 @@ def admin_inventory_transfer():
     ))
 
 
+@app.route("/admin/inventory/transfers", methods=["GET", "POST"])
+def admin_stock_transfers():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    locations = _staff_stock_locations()
+    allowed_location_ids = {location["id"] for location in locations}
+    if request.method == "POST":
+        try:
+            from_location_id = _require_stock_location_access(
+                request.form.get("from_location_id", "")
+            )
+            to_location_id = _require_stock_location_access(
+                request.form.get("to_location_id", "")
+            )
+            product_ids = request.form.getlist("product_pk")
+            quantities = request.form.getlist("quantity")
+            if len(product_ids) != len(quantities):
+                raise ValueError("Each transfer product needs a quantity.")
+            transfer_id = db.create_stock_transfer(
+                from_location_id,
+                to_location_id,
+                [
+                    {"product_pk": product_pk, "quantity": quantity}
+                    for product_pk, quantity in zip(product_ids, quantities)
+                    if product_pk or quantity
+                ],
+                actor=session.get("admin_username", ADMIN_USERNAME),
+                note=request.form.get("note", ""),
+            )
+        except (TypeError, ValueError) as exc:
+            flash(str(exc) or "Enter a valid stock transfer.", "danger")
+            return redirect(url_for("admin_stock_transfers"))
+        flash("Stock transfer created. Load the items when they are ready.", "success")
+        return redirect(url_for("admin_stock_transfer_detail", transfer_id=transfer_id))
+
+    raw_source_id = request.args.get("from_location_id", "")
+    if raw_source_id:
+        source_id = _require_stock_location_access(raw_source_id)
+    else:
+        source_id = next(
+            (location["id"] for location in locations if location["is_default"]),
+            locations[0]["id"] if locations else None,
+        )
+    return render_template(
+        "admin_stock_transfers.html",
+        stock_locations=locations,
+        source_location_id=source_id,
+        products=db.get_inventory_products(source_id) if source_id else [],
+        transfers=db.get_stock_transfers(allowed_location_ids),
+    )
+
+
+@app.route("/admin/inventory/transfers/<int:transfer_id>")
+def admin_stock_transfer_detail(transfer_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    transfer, items = db.get_stock_transfer(transfer_id)
+    if transfer is None:
+        abort(404)
+    user_location_ids = {
+        location["id"] for location in _staff_stock_locations()
+    }
+    can_source = transfer["from_location_id"] in user_location_ids
+    can_destination = transfer["to_location_id"] in user_location_ids
+    if not (can_source or can_destination):
+        abort(403)
+    shortages = db.get_stock_transfer_shortages(transfer_id)
+    return render_template(
+        "admin_stock_transfer_detail.html",
+        transfer=transfer,
+        items=items,
+        shortages=shortages,
+        can_source=can_source,
+        can_destination=can_destination,
+    )
+
+
+@app.route(
+    "/admin/inventory/transfers/<int:transfer_id>/action",
+    methods=["POST"],
+)
+def admin_stock_transfer_action(transfer_id):
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    transfer, items = db.get_stock_transfer(transfer_id)
+    if transfer is None:
+        abort(404)
+    user_location_ids = {
+        location["id"] for location in _staff_stock_locations()
+    }
+    can_source = transfer["from_location_id"] in user_location_ids
+    can_destination = transfer["to_location_id"] in user_location_ids
+    action = request.form.get("action", "")
+    needs_source = action in {"loading", "send", "cancel"}
+    needs_destination = action in {"arrive", "shortage"}
+    if (
+        (needs_source and not can_source)
+        or (needs_destination and not can_destination)
+        or (action == "return" and not (can_source or can_destination))
+        or not (needs_source or needs_destination or action == "return")
+    ):
+        abort(403)
+    received_quantities = {
+        item["id"]: request.form.get(f"received_{item['id']}", "")
+        for item in items
+    }
+    shortage_quantities = {
+        item["id"]: request.form.get(f"shortage_{item['id']}", "")
+        for item in items
+    }
+    try:
+        db.act_on_stock_transfer(
+            transfer_id,
+            action,
+            received_quantities=received_quantities,
+            shortage_quantities=shortage_quantities,
+            shortage_kind=request.form.get("kind", "loss"),
+            reason=request.form.get("reason", ""),
+            actor=session.get("admin_username", ADMIN_USERNAME),
+        )
+    except ValueError as exc:
+        flash(str(exc) or "Could not update the stock transfer.", "danger")
+    else:
+        flash("Stock transfer updated.", "success")
+    return redirect(
+        url_for("admin_stock_transfer_detail", transfer_id=transfer_id)
+    )
+
+
+@app.route("/admin/inventory/losses", methods=["GET", "POST"])
+def admin_stock_losses():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    locations = _staff_stock_locations()
+    if not locations:
+        abort(403)
+
+    if request.method == "POST":
+        try:
+            location_id = _require_stock_location_access(
+                request.form.get("location_id", "")
+            )
+            product_pk = int(request.form.get("product_pk", ""))
+            loss_id = db.record_stock_loss(
+                product_pk,
+                request.form.get("quantity", ""),
+                location_id,
+                request.form.get("kind", ""),
+                request.form.get("reason", ""),
+                note=request.form.get("note", ""),
+                actor=session.get("admin_username", ADMIN_USERNAME),
+                place_id=request.form.get("place_id", ""),
+                zone=request.form.get("zone", "warehouse"),
+            )
+        except (TypeError, ValueError) as exc:
+            flash(str(exc) or "Enter a valid stock loss.", "danger")
+            return redirect(url_for("admin_stock_losses"))
+        flash(f"Stock loss #{loss_id} recorded.", "success")
+        return redirect(
+            url_for("admin_stock_losses", location_id=location_id)
+        )
+
+    default_location_id = next(
+        (location["id"] for location in locations if location["is_default"]),
+        locations[0]["id"],
+    )
+    try:
+        selected_location_id = int(
+            request.args.get("location_id", str(default_location_id))
+        )
+    except ValueError:
+        flash("Choose a valid stock location.", "danger")
+        return redirect(url_for("admin_stock_losses"))
+    if selected_location_id not in {location["id"] for location in locations}:
+        abort(403)
+    selected_location_kind = next(
+        location["kind"]
+        for location in locations
+        if location["id"] == selected_location_id
+    )
+    return render_template(
+        "admin_stock_losses.html",
+        stock_locations=locations,
+        selected_location_id=selected_location_id,
+        selected_location_kind=selected_location_kind,
+        products=db.get_inventory_products(selected_location_id),
+        losses=db.get_stock_losses(selected_location_id),
+        places=db.get_stock_places(selected_location_id),
+    )
+
+
+@app.route("/admin/inventory/places", methods=["GET", "POST"])
+def admin_stock_places():
+    redirect_response = require_admin()
+    if redirect_response is not None:
+        return redirect_response
+    locations = _staff_stock_locations()
+    if not locations:
+        abort(403)
+
+    if request.method == "POST":
+        try:
+            location_id = _require_stock_location_access(
+                request.form.get("location_id", "")
+            )
+            action = request.form.get("action", "create")
+            actor = session.get("admin_username", ADMIN_USERNAME)
+            if action == "create":
+                db.create_stock_place(
+                    location_id,
+                    request.form.get("name", ""),
+                    kind=request.form.get("kind", "zone"),
+                    parent_id=request.form.get("parent_id", ""),
+                    note=request.form.get("note", ""),
+                    actor=actor,
+                )
+                flash("Storage place created.", "success")
+            elif action == "move":
+                db.move_stock_between_places(
+                    request.form.get("product_pk", ""),
+                    request.form.get("quantity", ""),
+                    location_id,
+                    request.form.get("from_place_id", ""),
+                    request.form.get("to_place_id", ""),
+                    actor=actor,
+                )
+                flash("Stock moved between storage places.", "success")
+            elif action == "delete":
+                db.delete_stock_place(
+                    location_id,
+                    request.form.get("place_id", ""),
+                )
+                flash("Storage place deactivated.", "success")
+            else:
+                raise ValueError("Choose a valid storage-place action.")
+        except (TypeError, ValueError) as exc:
+            flash(str(exc) or "Could not update the storage place.", "danger")
+            return redirect(url_for("admin_stock_places"))
+        return redirect(
+            url_for("admin_stock_places", location_id=location_id)
+        )
+
+    default_location_id = next(
+        (location["id"] for location in locations if location["is_default"]),
+        locations[0]["id"],
+    )
+    try:
+        selected_location_id = int(
+            request.args.get("location_id", str(default_location_id))
+        )
+    except ValueError:
+        flash("Choose a valid stock location.", "danger")
+        return redirect(url_for("admin_stock_places"))
+    if selected_location_id not in {location["id"] for location in locations}:
+        abort(403)
+    places = db.get_stock_places(selected_location_id)
+    return render_template(
+        "admin_stock_places.html",
+        stock_locations=locations,
+        selected_location_id=selected_location_id,
+        products=db.get_inventory_products(selected_location_id),
+        places=places,
+        place_balances=db.get_stock_place_balances(selected_location_id),
+    )
+
+
 @app.route("/admin/inventory/locations", methods=["POST"])
 def admin_stock_location_create():
     redirect_response = require_admin()
@@ -6231,6 +6816,7 @@ def admin_stock_location_create():
             request.form.get("name", ""),
             actor=session.get("admin_username", ADMIN_USERNAME),
             parent_location_id=parent_location_id,
+            kind=request.form.get("kind", "warehouse"),
         )
         user = current_staff_user()
         if (

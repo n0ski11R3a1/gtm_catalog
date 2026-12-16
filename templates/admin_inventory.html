@@ -7,6 +7,9 @@
         <p class="text-muted mb-0">Review current stock and record traceable receipts or issues. Linked packs share stock with their base product.</p>
     </div>
     <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_stock_places', location_id=selected_location_id) }}" class="btn btn-outline-secondary"><i class="bi bi-geo"></i> Storage places</a>
+        <a href="{{ url_for('admin_stock_losses', location_id=selected_location_id) }}" class="btn btn-outline-danger"><i class="bi bi-exclamation-triangle"></i> Stock losses</a>
+        <a href="{{ url_for('admin_stock_transfers') }}" class="btn btn-outline-primary"><i class="bi bi-truck"></i> Tracked transfers</a>
         <a href="{{ url_for('admin_stock_counts') }}" class="btn btn-outline-primary"><i class="bi bi-clipboard-check"></i> Stock counts</a>
         <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
     </div>
@@ -37,6 +40,11 @@
                 {% for location in stock_locations %}
                 <option value="{{ location.id }}">{{ location.name }}{% if location.is_default %} (default){% endif %}</option>
                 {% endfor %}
+            </select>
+            <label class="form-label small mt-2" for="newStockLocationKind">Location type</label>
+            <select class="form-select form-select-sm" id="newStockLocationKind" name="kind">
+                <option value="warehouse">Warehouse</option>
+                <option value="warehouse_shop">Warehouse + shop display</option>
             </select>
         </form>
     </div>
@@ -85,6 +93,53 @@
     </form>
 </section>
 
+{% if selected_location_kind == 'warehouse_shop' %}
+<section class="dashboard-card mb-4">
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-3 mb-3">
+        <div>
+            <h3 class="h5 fw-bold mb-1">Shop display stock</h3>
+            <p class="text-muted small mb-0">Sales at this location deduct from display stock. Move stock between the warehouse and display explicitly.</p>
+        </div>
+        <form method="post" action="{{ url_for('admin_inventory_display_all') }}">
+            <input type="hidden" name="location_id" value="{{ selected_location_id }}">
+            <button class="btn btn-outline-primary" type="submit"><i class="bi bi-box-arrow-right"></i> Issue all warehouse stock to display</button>
+        </form>
+    </div>
+    <form method="post" action="{{ url_for('admin_inventory_display_movement') }}" class="row g-3">
+        <input type="hidden" name="location_id" value="{{ selected_location_id }}">
+        <div class="col-lg-4">
+            <label class="form-label" for="displayProduct">Product</label>
+            <select class="form-select" id="displayProduct" name="product_pk" required>
+                <option value="">Choose product</option>
+                {% for product in products %}
+                <option value="{{ product.id }}">{{ product.product_id }} — {{ product.product_name }} (warehouse {{ '%g'|format(product.quantity) }}, display {{ '%g'|format(product.display_quantity) }})</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-4 col-lg-2">
+            <label class="form-label" for="displayDirection">Direction</label>
+            <select class="form-select" id="displayDirection" name="direction" required>
+                <option value="to_display">Warehouse → display</option>
+                <option value="to_warehouse">Display → warehouse</option>
+            </select>
+        </div>
+        <div class="col-sm-4 col-lg-2">
+            <label class="form-label" for="displayQuantity">Quantity</label>
+            <input class="form-control" id="displayQuantity" name="quantity" type="number" min="0.000001" step="any" required>
+        </div>
+        <div class="col-sm-4 col-lg-4">
+            <label class="form-label" for="displayReference">Reference</label>
+            <input class="form-control" id="displayReference" name="reference" maxlength="120">
+        </div>
+        <div class="col-lg-9">
+            <label class="form-label" for="displayNote">Note</label>
+            <input class="form-control" id="displayNote" name="note" maxlength="500">
+        </div>
+        <div class="col-lg-3 d-flex align-items-end"><button class="btn btn-primary w-100" type="submit"><i class="bi bi-arrow-left-right"></i> Transfer stock</button></div>
+    </form>
+</section>
+{% endif %}
+
 <section class="dashboard-card mb-4">
     <h3 class="h5 fw-bold">Transfer stock between locations</h3>
     <p class="text-muted small">A transfer records a stock issue at the source and a matching receipt at the destination in one transaction.</p>
@@ -128,7 +183,7 @@
     <div class="card-header-custom mb-3"><i class="bi bi-boxes"></i> Current balances <span class="text-muted">({{ products|length }})</span></div>
     <div class="table-responsive">
         <table class="table align-middle product-table mb-0">
-            <thead><tr><th>Product</th><th>Category</th><th>Supplier</th><th class="text-end">On hand</th><th>Unit</th><th>Updated</th><th></th></tr></thead>
+            <thead><tr><th>Product</th><th>Category</th><th>Supplier</th><th class="text-end">Warehouse</th>{% if selected_location_kind == 'warehouse_shop' %}<th class="text-end">Display</th>{% endif %}<th>Unit</th><th>Updated</th><th></th></tr></thead>
             <tbody>
             {% for product in products %}
                 <tr>
@@ -136,12 +191,13 @@
                     <td>{{ product.category }}</td>
                     <td>{{ product.supplier or '—' }}</td>
                     <td class="text-end fw-semibold">{{ '%g'|format(product.quantity) }}</td>
+                    {% if selected_location_kind == 'warehouse_shop' %}<td class="text-end fw-semibold">{{ '%g'|format(product.display_quantity) }}</td>{% endif %}
                     <td>{{ product.unit }}</td>
                     <td>{{ product.updated_at|sqlitedatetime if product.updated_at else '—' }}</td>
                     <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_inventory', product_id=product.id, location_id=selected_location_id) }}">Ledger</a></td>
                 </tr>
             {% else %}
-                <tr><td colspan="7" class="text-center text-muted py-4">Add products before recording inventory.</td></tr>
+                <tr><td colspan="{{ 8 if selected_location_kind == 'warehouse_shop' else 7 }}" class="text-center text-muted py-4">Add products before recording inventory.</td></tr>
             {% endfor %}
             </tbody>
         </table>
@@ -152,12 +208,13 @@
     <div class="card-header-custom mb-3"><i class="bi bi-clock-history"></i> Stock movement ledger</div>
     <div class="table-responsive">
         <table class="table align-middle product-table mb-0">
-            <thead><tr><th>Date</th><th>Product</th><th>Movement</th><th class="text-end">Change</th><th class="text-end">Balance after</th><th>Reference / note</th><th>Recorded by</th></tr></thead>
+            <thead><tr><th>Date</th><th>Product</th><th>Zone</th><th>Movement</th><th class="text-end">Change</th><th class="text-end">Balance after</th><th>Reference / note</th><th>Recorded by</th></tr></thead>
             <tbody>
             {% for movement in movements %}
                 <tr>
                     <td>{{ movement.created_at|sqlitedatetime }}</td>
                     <td><span class="fw-semibold">{{ movement.product_name }}</span><small class="d-block text-muted">{{ movement.product_id }} · {{ movement.unit }}</small></td>
+                    <td>{{ movement.zone|title }}</td>
                     <td>{{ movement.movement_type|replace('_', ' ')|title }}</td>
                     <td class="text-end {% if movement.delta > 0 %}text-success{% else %}text-danger{% endif %}">{{ '+' if movement.delta > 0 else '' }}{{ '%g'|format(movement.delta) }}</td>
                     <td class="text-end">{{ '%g'|format(movement.balance_after) }}</td>
@@ -165,7 +222,7 @@
                     <td>{{ movement.created_by or '—' }}</td>
                 </tr>
             {% else %}
-                <tr><td colspan="7" class="text-center text-muted py-4">No stock movements have been recorded.</td></tr>
+                <tr><td colspan="8" class="text-center text-muted py-4">No stock movements have been recorded.</td></tr>
             {% endfor %}
             </tbody>
         </table>

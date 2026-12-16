@@ -190,6 +190,52 @@ def test_delivery_issues_stock_from_its_assigned_location(delivery_client):
     assert db.get_stock_movements(product_pk, location_id=branch_id)[0]["movement_type"] == "return_good"
 
 
+def test_warehouse_shop_delivery_uses_display_stock_not_warehouse(delivery_client):
+    client, product_pk = delivery_client
+    rep_id, order_id = _create_order_and_assign(product_pk)
+    shop_id = db.create_stock_location(
+        "Delivery warehouse shop", kind="warehouse_shop"
+    )
+    db.assign_delivery_order(order_id, rep_id, actor="admin", location_id=shop_id)
+    db.record_stock_movement(product_pk, 5, "receipt", location_id=shop_id)
+    db.transfer_stock_display(product_pk, 1, shop_id, "to_display")
+    auth = _login(client)
+    attempt = {
+        "client_attempt_id": str(uuid.uuid4()),
+        "order_id": order_id,
+        "result": "delivered",
+        "cash_collected": 0,
+    }
+
+    failed = client.post(
+        "/api/mobile/deliveries/sync",
+        headers=auth,
+        json={"attempts": [attempt]},
+    ).get_json()["results"][0]
+    assert failed["ok"] is False
+    assert "Insufficient stock" in failed["error"]
+    product = db.get_inventory_products(shop_id)[0]
+    assert product["quantity"] == 4
+    assert product["display_quantity"] == 1
+
+    db.transfer_stock_display(product_pk, 2, shop_id, "to_display")
+    succeeded = client.post(
+        "/api/mobile/deliveries/sync",
+        headers=auth,
+        json={"attempts": [attempt]},
+    ).get_json()["results"][0]
+    assert succeeded["ok"] is True
+    product = db.get_inventory_products(shop_id)[0]
+    assert product["quantity"] == 2
+    assert product["display_quantity"] == 1
+    sale = next(
+        movement
+        for movement in db.get_stock_movements(product_pk, location_id=shop_id)
+        if movement["movement_type"] == "sale_delivery"
+    )
+    assert sale["zone"] == "display"
+
+
 def test_delivery_stock_failure_rolls_back_order_and_attempt(delivery_client):
     client, product_pk = delivery_client
     _rep_id, order_id = _create_order_and_assign(product_pk)

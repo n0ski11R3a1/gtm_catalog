@@ -7,6 +7,8 @@
         <p class="text-muted mb-0">Assign open orders to reps with mobile sign-in. Delivery confirmation posts stock issues.</p>
     </div>
     <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_mobile_pending_vouchers') }}" class="btn btn-outline-primary"><i class="bi bi-receipt"></i> Pending vouchers</a>
+        <a href="{{ url_for('admin_mobile_loadouts') }}" class="btn btn-outline-primary"><i class="bi bi-box-seam"></i> Mobile load-outs</a>
         <a href="{{ url_for('admin_delivery_gps_review') }}" class="btn btn-outline-primary">
             <i class="bi bi-geo-alt"></i> GPS review
             {% if gps_mismatch_count %}<span class="badge text-bg-danger ms-1">{{ gps_mismatch_count }}</span>{% endif %}

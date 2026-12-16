@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}Stock transfers{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Stock transfers</h2>
+        <p class="text-muted mb-0">Track loading, dispatch, receipt, shortages, and returns between locations.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_inventory') }}" class="btn btn-outline-primary"><i class="bi bi-boxes"></i> Inventory</a>
+        <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+    </div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Create a transfer</h3>
+    <p class="text-muted small">Creating a transfer does not move stock. The source location must load it before dispatch.</p>
+    <form method="post" class="row g-3" id="stockTransferForm">
+        <div class="col-md-6">
+            <label class="form-label" for="transferSource">Source</label>
+            <select class="form-select" id="transferSource" name="from_location_id" required>
+                <option value="">Choose location</option>
+                {% for location in stock_locations %}
+                <option value="{{ location.id }}" {% if location.id == source_location_id %}selected{% endif %}>{{ location.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-md-6">
+            <label class="form-label" for="transferTarget">Destination</label>
+            <select class="form-select" id="transferTarget" name="to_location_id" required>
+                <option value="">Choose location</option>
+                {% for location in stock_locations %}
+                <option value="{{ location.id }}">{{ location.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-12" id="transferLines">
+            <div class="row g-2 align-items-end transfer-line mb-2">
+                <div class="col-md-8">
+                    <label class="form-label">Product</label>
+                    <select class="form-select" name="product_pk" required>
+                        <option value="">Choose product</option>
+                        {% for product in products %}
+                        <option value="{{ product.id }}">{{ product.product_id }} — {{ product.product_name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label">Quantity</label>
+                    <input class="form-control" name="quantity" type="number" min="0.000001" step="any" required>
+                </div>
+                <div class="col-md-1">
+                    <button class="btn btn-outline-danger remove-transfer-line" type="button" aria-label="Remove product line" disabled><i class="bi bi-trash"></i></button>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <button class="btn btn-outline-secondary" id="addTransferLine" type="button"><i class="bi bi-plus-lg"></i> Add product</button>
+        </div>
+        <div class="col-md-8">
+            <label class="form-label" for="transferNote">Note</label>
+            <input class="form-control" id="transferNote" name="note" maxlength="500">
+        </div>
+        <div class="col-12"><button class="btn btn-primary" type="submit"><i class="bi bi-truck"></i> Create transfer</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-clock-history"></i> Transfer history</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Reference</th><th>From</th><th>To</th><th>Items</th><th>Status</th><th>Created</th><th></th></tr></thead>
+            <tbody>
+            {% for transfer in transfers %}
+                <tr>
+                    <td class="fw-semibold">{{ transfer.transfer_code }}</td>
+                    <td>{{ transfer.from_location_name }}</td>
+                    <td>{{ transfer.to_location_name }}</td>
+                    <td>{{ transfer.item_count }}</td>
+                    <td><span class="badge {% if transfer.status == 'arrived' %}text-bg-success{% elif transfer.status in ['cancelled', 'returned'] %}text-bg-secondary{% elif transfer.status == 'pending' %}text-bg-warning{% else %}text-bg-primary{% endif %}">{{ transfer.status|title }}</span></td>
+                    <td>{{ transfer.created_at|sqlitedatetime }}</td>
+                    <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_stock_transfer_detail', transfer_id=transfer.id) }}">Open</a></td>
+                </tr>
+            {% else %}
+                <tr><td colspan="7" class="text-center text-muted py-4">No tracked transfers yet.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+<script>
+(() => {
+    const form = document.getElementById("stockTransferForm");
+    const lines = document.getElementById("transferLines");
+    const addButton = document.getElementById("addTransferLine");
+    if (!form || !lines || !addButton) return;
+    const updateRemoveButtons = () => {
+        const buttons = lines.querySelectorAll(".remove-transfer-line");
+        buttons.forEach((button) => { button.disabled = buttons.length === 1; });
+    };
+    addButton.addEventListener("click", () => {
+        const copy = lines.querySelector(".transfer-line").cloneNode(true);
+        copy.querySelector("select").selectedIndex = 0;
+        copy.querySelector("input").value = "";
+        lines.append(copy);
+        updateRemoveButtons();
+    });
+    lines.addEventListener("click", (event) => {
+        const button = event.target.closest(".remove-transfer-line");
+        if (button && lines.querySelectorAll(".transfer-line").length > 1) {
+            button.closest(".transfer-line").remove();
+            updateRemoveButtons();
+        }
+    });
+})();
+</script>
+{% endblock %}

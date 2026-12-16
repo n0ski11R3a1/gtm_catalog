@@ -125,7 +125,6 @@ def test_owner_assignments_scope_inventory_counts_and_purchases(
             "to_location_id": str(sibling_id),
         },
     ).status_code == 403
-
     created = client.post(
         "/admin/stock-counts/create",
         data={"location_id": str(branch_id)},
@@ -170,6 +169,48 @@ def test_owner_assignments_scope_inventory_counts_and_purchases(
     assert client.get(
         f"/admin/purchases/{branch_order_id}"
     ).status_code == 200
+
+
+def test_transfer_actions_require_access_to_the_correct_location_side(
+    staff_location_setup,
+):
+    staff_user_id, _role_id, product_pk, branch_id, _child_id, _sibling_id = (
+        staff_location_setup
+    )
+    db.set_staff_user_stock_locations(staff_user_id, [branch_id])
+    db.record_stock_movement(product_pk, 3, "receipt", location_id=branch_id)
+    transfer_id = db.create_stock_transfer(
+        branch_id,
+        1,
+        [{"product_pk": product_pk, "quantity": 2}],
+    )
+    db.act_on_stock_transfer(transfer_id, "loading", actor="owner")
+    db.act_on_stock_transfer(transfer_id, "send", actor="owner")
+
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["admin"] = True
+        session["admin_username"] = "stock.user"
+        session["staff_user_id"] = staff_user_id
+    detail_url = f"/admin/inventory/transfers/{transfer_id}"
+    assert client.get(detail_url).status_code == 200
+    unauthorized_loss = client.post(
+        "/admin/inventory/losses",
+        data={
+            "location_id": "1",
+            "product_pk": str(product_pk),
+            "quantity": "1",
+            "kind": "loss",
+            "reason": "Attempt to write off another location",
+        },
+    )
+    assert unauthorized_loss.status_code == 403
+    forbidden = client.post(
+        f"{detail_url}/action",
+        data={"action": "arrive"},
+    )
+    assert forbidden.status_code == 403
+    assert db.get_stock_transfer(transfer_id)[0]["status"] == "transit"
 
 
 def test_supplier_settlement_returns_are_scoped_to_purchase_location(

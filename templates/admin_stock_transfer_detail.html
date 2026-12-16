@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}Transfer {{ transfer.transfer_code }}{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">{{ transfer.transfer_code }}</h2>
+        <p class="text-muted mb-0">{{ transfer.from_location_name }} → {{ transfer.to_location_name }}</p>
+    </div>
+    <div class="d-flex gap-2">
+        <span class="badge align-self-center fs-6 {% if transfer.status == 'arrived' %}text-bg-success{% elif transfer.status in ['cancelled', 'returned'] %}text-bg-secondary{% elif transfer.status == 'pending' %}text-bg-warning{% else %}text-bg-primary{% endif %}">{{ transfer.status|title }}</span>
+        <a href="{{ url_for('admin_stock_transfers') }}" class="btn btn-outline-primary">All transfers</a>
+        <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+    </div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <div class="row g-3">
+        <div class="col-md-4"><div class="text-muted small">Created</div><div>{{ transfer.created_at|sqlitedatetime }}</div></div>
+        <div class="col-md-4"><div class="text-muted small">Created by</div><div>{{ transfer.created_by or '—' }}</div></div>
+        <div class="col-md-4"><div class="text-muted small">Note</div><div>{{ transfer.note or '—' }}</div></div>
+    </div>
+    <div class="row g-3 mt-1">
+        <div class="col-md-4"><div class="text-muted small">Sent</div><div>{{ transfer.sent_at|sqlitedatetime if transfer.sent_at else '—' }}</div></div>
+        <div class="col-md-4"><div class="text-muted small">Arrived</div><div>{{ transfer.arrived_at|sqlitedatetime if transfer.arrived_at else '—' }}</div></div>
+        <div class="col-md-4"><div class="text-muted small">Returned</div><div>{{ transfer.returned_at|sqlitedatetime if transfer.returned_at else '—' }}</div></div>
+    </div>
+</section>
+
+<section class="dashboard-card mb-4">
+    <div class="card-header-custom mb-3"><i class="bi bi-box-seam"></i> Transfer items</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Product</th><th class="text-end">Sent quantity</th><th class="text-end">Received</th><th class="text-end">Shortage</th><th class="text-end">Unresolved</th></tr></thead>
+            <tbody>
+            {% for item in items %}
+                {% set unresolved = item.quantity - item.received_quantity - item.shortage_quantity %}
+                <tr>
+                    <td><span class="fw-semibold">{{ item.product_name }}</span><small class="d-block text-muted">{{ item.product_id }} · {{ item.unit }}</small></td>
+                    <td class="text-end">{{ '%g'|format(item.quantity) }}</td>
+                    <td class="text-end">{{ '%g'|format(item.received_quantity) }}</td>
+                    <td class="text-end">{{ '%g'|format(item.shortage_quantity) }}</td>
+                    <td class="text-end">{{ '%g'|format(unresolved) }}</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="5" class="text-center text-muted py-4">This transfer has no items.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+{% if transfer.status == 'pending' %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Load and dispatch</h3>
+    <p class="text-muted small">Loading deducts the items from the source. Dispatch moves the transfer into transit.</p>
+    {% if can_source %}
+    <form method="post" action="{{ url_for('admin_stock_transfer_action', transfer_id=transfer.id) }}" class="d-inline">
+        <input type="hidden" name="action" value="loading">
+        <button class="btn btn-primary" type="submit"><i class="bi bi-box-arrow-up"></i> Load items</button>
+    </form>
+    <form method="post" action="{{ url_for('admin_stock_transfer_action', transfer_id=transfer.id) }}" class="d-inline">
+        <input type="hidden" name="action" value="cancel">
+        <button class="btn btn-outline-danger" type="submit">Cancel transfer</button>
+    </form>
+    {% endif %}
+</section>
+{% elif transfer.status == 'loading' %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Dispatch or return</h3>
+    {% if can_source %}
+    <form method="post" action="{{ url_for('admin_stock_transfer_action', transfer_id=transfer.id) }}" class="d-inline">
+        <input type="hidden" name="action" value="send">
+        <button class="btn btn-primary" type="submit"><i class="bi bi-truck"></i> Send transfer</button>
+    </form>
+    {% endif %}
+    {% if can_source or can_destination %}
+    <form method="post" action="{{ url_for('admin_stock_transfer_action', transfer_id=transfer.id) }}" class="d-inline">
+        <input type="hidden" name="action" value="return">
+        <button class="btn btn-outline-secondary" type="submit">Return to source</button>
+    </form>
+    {% endif %}
+</section>
+{% elif transfer.status in ['transit', 'partial'] %}
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Receive items</h3>
+    <p class="text-muted small">Leave a quantity blank to receive the remaining amount for that item. Enter explicit quantities for a partial receipt.</p>
+    {% if can_destination %}
+    <form method="post" action="{{ url_for('admin_stock_transfer_action', transfer_id=transfer.id) }}">
+        <input type="hidden" name="action" value="arrive">
+        <div class="row g-3">
+            {% for item in items %}
+            {% set unresolved = item.quantity - item.received_quantity - item.shortage_quantity %}
+            <div class="col-md-6">
+                <label class="form-label" for="received-{{ item.id }}">{{ item.product_name }} — up to {{ '%g'|format(unresolved) }} {{ item.unit }}</label>
+                <input class="form-control" id="received-{{ item.id }}" name="received_{{ item.id }}" type="number" min="0" max="{{ unresolved }}" step="any" placeholder="Blank receives all remaining">
+            </div>
+            {% endfor %}
+            <div class="col-12"><button class="btn btn-success" type="submit"><i class="bi bi-box-arrow-in-down"></i> Record receipt</button></div>
+        </div>
+    </form>
+    {% endif %}
+</section>
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Record a shortage</h3>
+    <p class="text-muted small">Record items lost, damaged, or expired in transit. Each entry is retained in the transfer audit history.</p>
+    {% if can_destination %}
+    <form method="post" action="{{ url_for('admin_stock_transfer_action', transfer_id=transfer.id) }}" class="row g-3">
+        <input type="hidden" name="action" value="shortage">
+        {% for item in items %}
+        {% set unresolved = item.quantity - item.received_quantity - item.shortage_quantity %}
+        <div class="col-md-6">
+            <label class="form-label" for="shortage-{{ item.id }}">{{ item.product_name }} — up to {{ '%g'|format(unresolved) }} {{ item.unit }}</label>
+            <input class="form-control" id="shortage-{{ item.id }}" name="shortage_{{ item.id }}" type="number" min="0" max="{{ unresolved }}" step="any" placeholder="0">
+        </div>
+        {% endfor %}
+        <div class="col-md-4">
+            <label class="form-label" for="shortageKind">Classification</label>
+            <select class="form-select" id="shortageKind" name="kind">
+                <option value="loss">Lost</option>
+                <option value="damage">Damaged</option>
+                <option value="expiry">Expired</option>
+            </select>
+        </div>
+        <div class="col-md-8">
+            <label class="form-label" for="shortageReason">Reason</label>
+            <input class="form-control" id="shortageReason" name="reason" maxlength="500" required>
+        </div>
+        <div class="col-12"><button class="btn btn-outline-danger" type="submit">Record shortage</button></div>
+    </form>
+    {% endif %}
+</section>
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Return remaining items</h3>
+    <p class="text-muted small">Return unresolved quantities to the source location. Already received or recorded as shortages are not returned.</p>
+    {% if can_source or can_destination %}
+    <form method="post" action="{{ url_for('admin_stock_transfer_action', transfer_id=transfer.id) }}">
+        <input type="hidden" name="action" value="return">
+        <button class="btn btn-outline-secondary" type="submit">Return unresolved items</button>
+    </form>
+    {% endif %}
+</section>
+{% endif %}
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-exclamation-circle"></i> Shortage history</div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Date</th><th>Product</th><th class="text-end">Quantity</th><th>Classification</th><th>Reason</th><th>Recorded by</th></tr></thead>
+            <tbody>
+            {% for shortage in shortages %}
+                <tr><td>{{ shortage.created_at|sqlitedatetime }}</td><td>{{ shortage.product_name }}<small class="d-block text-muted">{{ shortage.product_id }}</small></td><td class="text-end">{{ '%g'|format(shortage.quantity) }} {{ shortage.unit }}</td><td>{{ shortage.kind|title }}</td><td>{{ shortage.reason }}</td><td>{{ shortage.created_by or '—' }}</td></tr>
+            {% else %}
+                <tr><td colspan="6" class="text-center text-muted py-4">No shortages recorded.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

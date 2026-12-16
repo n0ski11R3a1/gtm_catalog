@@ -56,6 +56,185 @@ def test_stock_receipts_and_issues_are_atomic_and_cannot_go_negative(inventory_c
     assert len(db.get_stock_movements(product_pk)) == 2
 
 
+def test_warehouse_shop_moves_stock_between_independent_balances(inventory_client):
+    _client, product_pk = inventory_client
+    shop_id = db.create_stock_location(
+        "Warehouse shop", kind="warehouse_shop"
+    )
+    db.record_stock_movement(
+        product_pk, 10, "receipt", location_id=shop_id
+    )
+
+    db.transfer_stock_display(product_pk, 4, shop_id, "to_display")
+    product = db.get_inventory_products(shop_id)[0]
+    assert product["quantity"] == 6
+    assert product["display_quantity"] == 4
+
+    db.transfer_stock_display(product_pk, 2, shop_id, "to_warehouse")
+    product = db.get_inventory_products(shop_id)[0]
+    assert product["quantity"] == 8
+    assert product["display_quantity"] == 2
+
+    assert db.transfer_all_stock_to_display(shop_id) == 1
+    product = db.get_inventory_products(shop_id)[0]
+    assert product["quantity"] == 0
+    assert product["display_quantity"] == 10
+    ledger = db.get_stock_movements(product_pk, location_id=shop_id)
+    assert [movement["zone"] for movement in ledger[:2]] == [
+        "display", "warehouse"
+    ]
+
+    with pytest.raises(ValueError, match="warehouse-shop location"):
+        db.transfer_stock_display(product_pk, 1, 1, "to_display")
+
+
+def test_stock_loss_creates_an_audited_ledger_issue_atomically(inventory_client):
+    _client, product_pk = inventory_client
+    db.record_stock_movement(product_pk, 5, "receipt")
+
+    loss_id = db.record_stock_loss(
+        product_pk,
+        "2",
+        1,
+        "damage",
+        "Broken packaging",
+        note="Two units",
+        actor="stock.admin",
+    )
+    assert loss_id == 1
+    assert db.get_inventory_products(1)[0]["quantity"] == 3
+    loss = db.get_stock_losses(1)[0]
+    assert loss["kind"] == "damage"
+    assert loss["quantity"] == 2
+    assert loss["reason"] == "Broken packaging"
+    assert loss["note"] == "Two units"
+    movement = db.get_stock_movements(product_pk, location_id=1)[0]
+    assert movement["movement_type"] == "damage"
+    assert movement["reference"] == f"LOSS-{movement['id']}"
+
+    with pytest.raises(ValueError, match="Insufficient stock"):
+        db.record_stock_loss(product_pk, 4, 1, "loss", "Missing stock")
+    assert db.get_inventory_products(1)[0]["quantity"] == 3
+    assert len(db.get_stock_losses(1)) == 1
+
+
+def test_stock_loss_admin_page_records_and_lists_loss(inventory_client):
+    client, product_pk = inventory_client
+    db.record_stock_movement(product_pk, 4, "receipt")
+
+    page = client.get("/admin/inventory/losses?location_id=1")
+    assert page.status_code == 200
+    assert b"Record a loss" in page.data
+    response = client.post(
+        "/admin/inventory/losses",
+        data={
+            "location_id": "1",
+            "product_pk": str(product_pk),
+            "quantity": "1",
+            "kind": "expiry",
+            "reason": "Expired stock",
+        },
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert b"Stock loss #1 recorded." in response.data
+    assert b"Expired" in response.data
+    assert db.get_inventory_products(1)[0]["quantity"] == 3
+
+
+def test_storage_places_track_nested_stock_and_reconcile_issues(inventory_client):
+    _client, product_pk = inventory_client
+    db.record_stock_movement(product_pk, 10, "receipt")
+    inside_id = db.create_stock_place(1, "Inside", kind="inside")
+    shelf_id = db.create_stock_place(
+        1, "Shelf A", kind="shelf", parent_id=inside_id
+    )
+    second_shelf_id = db.create_stock_place(
+        1, "Shelf B", kind="shelf", parent_id=inside_id
+    )
+
+    db.move_stock_between_places(product_pk, 6, 1, None, shelf_id)
+    db.move_stock_between_places(product_pk, 2, 1, shelf_id, second_shelf_id)
+    db.move_stock_between_places(product_pk, 1, 1, second_shelf_id, None)
+    with pytest.raises(ValueError, match="Insufficient stock"):
+        db.move_stock_between_places(product_pk, 5, 1, shelf_id, None)
+
+    assert db.get_inventory_products(1)[0]["quantity"] == 10
+    places = {place["id"]: place for place in db.get_stock_places(1)}
+    assert places[shelf_id]["path"] == "Inside / Shelf A"
+    assert places[shelf_id]["stock_quantity"] == 4
+    assert places[second_shelf_id]["stock_quantity"] == 1
+
+    db.record_stock_movement(product_pk, 7, "issue")
+    balances = {
+        row["place_id"]: row["quantity"]
+        for row in db.get_stock_place_balances(1)
+    }
+    assert db.get_inventory_products(1)[0]["quantity"] == 3
+    assert balances == {shelf_id: 2, second_shelf_id: 1}
+
+    with pytest.raises(ValueError, match="child places"):
+        db.delete_stock_place(1, inside_id)
+    with pytest.raises(ValueError, match="Move the stock"):
+        db.delete_stock_place(1, shelf_id)
+    db.move_stock_between_places(product_pk, 2, 1, shelf_id, None)
+    db.delete_stock_place(1, shelf_id)
+    db.move_stock_between_places(product_pk, 1, 1, second_shelf_id, None)
+    db.delete_stock_place(1, second_shelf_id)
+    db.delete_stock_place(1, inside_id)
+    assert db.get_stock_places(1) == []
+
+
+def test_storage_place_admin_routes_and_place_specific_loss(inventory_client):
+    client, product_pk = inventory_client
+    db.record_stock_movement(product_pk, 6, "receipt")
+
+    page = client.get("/admin/inventory/places?location_id=1")
+    assert page.status_code == 200
+    created = client.post(
+        "/admin/inventory/places",
+        data={
+            "location_id": "1",
+            "action": "create",
+            "name": "Shelf A",
+            "kind": "shelf",
+        },
+    )
+    assert created.status_code == 302
+    place_id = db.get_stock_places(1)[0]["id"]
+    moved = client.post(
+        "/admin/inventory/places",
+        data={
+            "location_id": "1",
+            "action": "move",
+            "product_pk": str(product_pk),
+            "quantity": "3",
+            "from_place_id": "",
+            "to_place_id": str(place_id),
+        },
+        follow_redirects=True,
+    )
+    assert moved.status_code == 200
+    assert b"Shelf A" in moved.data
+
+    loss = client.post(
+        "/admin/inventory/losses",
+        data={
+            "location_id": "1",
+            "product_pk": str(product_pk),
+            "quantity": "1",
+            "kind": "damage",
+            "place_id": str(place_id),
+            "reason": "Damaged on shelf",
+        },
+        follow_redirects=True,
+    )
+    assert loss.status_code == 200
+    assert b"Shelf A" in loss.data
+    assert db.get_inventory_products(1)[0]["quantity"] == 5
+    assert db.get_stock_place_balances(1)[0]["quantity"] == 2
+
+
 def test_stock_count_requires_complete_entries_and_approval_reconciles_once(inventory_client):
     _client, product_pk = inventory_client
     db.record_stock_movement(product_pk, 10, "receipt")
@@ -110,6 +289,169 @@ def test_location_transfer_and_count_reconcile_each_location_independently(inven
     db.approve_stock_count(count_id, actor="approver")
     assert db.get_inventory_products(branch_id)[0]["quantity"] == 3
     assert db.get_inventory_products(1)[0]["quantity"] == 6
+
+
+def test_tracked_transfer_partial_receipt_shortage_and_return_preserve_batches(
+    inventory_client,
+):
+    _client, product_pk = inventory_client
+    branch_id = db.create_stock_location("Transfer destination")
+    expiry_date = (date.today() + timedelta(days=30)).isoformat()
+    purchase_order_id = db.create_purchase_order(
+        "Transfer batch supplier",
+        [{"product_pk": product_pk, "quantity": 10, "unit_cost": 2}],
+    )
+    _order, purchase_items = db.get_purchase_order(purchase_order_id)
+    db.receive_purchase_order(
+        purchase_order_id,
+        {purchase_items[0]["id"]: "10"},
+        expiry_dates={purchase_items[0]["id"]: expiry_date},
+    )
+
+    transfer_id = db.create_stock_transfer(
+        1,
+        branch_id,
+        [{"product_pk": product_pk, "quantity": "6"}],
+        actor="sender",
+        note="Route 1",
+    )
+    transfer, items = db.get_stock_transfer(transfer_id)
+    assert transfer["status"] == "pending"
+    assert items[0]["quantity"] == 6
+    assert db.get_inventory_products(1)[0]["quantity"] == 10
+
+    assert db.act_on_stock_transfer(transfer_id, "loading", actor="sender") == "loading"
+    assert db.get_inventory_products(1)[0]["quantity"] == 4
+    assert db.act_on_stock_transfer(transfer_id, "send", actor="sender") == "transit"
+    assert db.act_on_stock_transfer(
+        transfer_id,
+        "arrive",
+        received_quantities={items[0]["id"]: "2"},
+        actor="receiver",
+    ) == "partial"
+    assert db.act_on_stock_transfer(
+        transfer_id,
+        "shortage",
+        shortage_quantities={items[0]["id"]: "1"},
+        shortage_kind="damage",
+        reason="Damaged in transit",
+        actor="receiver",
+    ) == "partial"
+    assert db.act_on_stock_transfer(
+        transfer_id, "return", reason="Return remaining", actor="sender"
+    ) == "returned"
+
+    transfer, items = db.get_stock_transfer(transfer_id)
+    assert transfer["status"] == "returned"
+    assert items[0]["received_quantity"] == 2
+    assert items[0]["shortage_quantity"] == 1
+    assert db.get_inventory_products(1)[0]["quantity"] == 7
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 2
+    assert db.get_stock_transfer_shortages(transfer_id)[0]["kind"] == "damage"
+
+    conn = db.get_db_connection()
+    try:
+        batch_id = conn.execute(
+            "SELECT id FROM purchase_receipt_batches WHERE purchase_order_id = ?",
+            (purchase_order_id,),
+        ).fetchone()["id"]
+        balances = {
+            row["location_id"]: row["remaining_base_quantity"]
+            for row in conn.execute(
+                "SELECT location_id, remaining_base_quantity "
+                "FROM stock_batch_balances WHERE batch_id = ?",
+                (batch_id,),
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+    assert balances == {1: 7, branch_id: 2}
+
+
+def test_tracked_transfer_rejects_insufficient_stock_without_partial_effects(
+    inventory_client,
+):
+    _client, product_pk = inventory_client
+    branch_id = db.create_stock_location("No stock destination")
+    transfer_id = db.create_stock_transfer(
+        1,
+        branch_id,
+        [{"product_pk": product_pk, "quantity": 2}],
+    )
+    movements_before = db.get_stock_movements(product_pk)
+
+    with pytest.raises(ValueError, match="Insufficient stock"):
+        db.act_on_stock_transfer(transfer_id, "loading")
+
+    transfer, _items = db.get_stock_transfer(transfer_id)
+    assert transfer["status"] == "pending"
+    assert db.get_inventory_products(1)[0]["quantity"] == 0
+    assert db.get_stock_movements(product_pk) == movements_before
+
+
+def test_tracked_transfer_requires_loading_before_dispatch_and_can_be_cancelled(
+    inventory_client,
+):
+    _client, product_pk = inventory_client
+    branch_id = db.create_stock_location("Cancelled transfer destination")
+    transfer_id = db.create_stock_transfer(
+        1,
+        branch_id,
+        [{"product_pk": product_pk, "quantity": 1}],
+    )
+
+    with pytest.raises(ValueError, match="not valid"):
+        db.act_on_stock_transfer(transfer_id, "send")
+    assert db.act_on_stock_transfer(transfer_id, "cancel") == "cancelled"
+    assert db.get_stock_transfer(transfer_id)[0]["status"] == "cancelled"
+    assert db.get_inventory_products(1)[0]["quantity"] == 0
+
+
+def test_tracked_transfer_admin_flow_creates_dispatches_and_receives(
+    inventory_client,
+):
+    client, product_pk = inventory_client
+    branch_id = db.create_stock_location("Tracked route destination")
+    db.record_stock_movement(product_pk, 5, "receipt")
+
+    listing = client.get("/admin/inventory/transfers")
+    assert listing.status_code == 200
+    assert b"Create a transfer" in listing.data
+    created = client.post(
+        "/admin/inventory/transfers",
+        data={
+            "from_location_id": "1",
+            "to_location_id": str(branch_id),
+            "product_pk": [str(product_pk)],
+            "quantity": ["2"],
+            "note": "Dispatch test",
+        },
+    )
+    assert created.status_code == 302
+    transfer_id = int(created.headers["Location"].rsplit("/", 1)[1])
+    detail_url = f"/admin/inventory/transfers/{transfer_id}"
+    assert client.get(detail_url).status_code == 200
+
+    for action in ("loading", "send"):
+        response = client.post(
+            f"{detail_url}/action",
+            data={"action": action},
+        )
+        assert response.status_code == 302
+    transfer, items = db.get_stock_transfer(transfer_id)
+    assert transfer["status"] == "transit"
+    received = client.post(
+        f"{detail_url}/action",
+        data={
+            "action": "arrive",
+            f"received_{items[0]['id']}": "2",
+        },
+        follow_redirects=True,
+    )
+    assert received.status_code == 200
+    assert b"Stock transfer updated." in received.data
+    assert db.get_stock_transfer(transfer_id)[0]["status"] == "arrived"
+    assert db.get_inventory_products(branch_id)[0]["quantity"] == 2
 
 
 def test_purchase_receipt_posts_to_selected_location(inventory_client):
@@ -414,6 +756,54 @@ def test_expiry_batch_quantity_uses_pack_factor_snapshot(inventory_client):
     assert batches[0]["received_quantity"] == 3
     assert batches[0]["quantity"] == 2
     assert batches[0]["unit"] == "Case"
+
+
+def test_display_transfers_preserve_expiry_batch_balances(inventory_client):
+    _client, product_pk = inventory_client
+    shop_id = db.create_stock_location(
+        "Expiry warehouse shop", kind="warehouse_shop"
+    )
+    expiry_date = (date.today() + timedelta(days=20)).isoformat()
+    purchase_order_id = db.create_purchase_order(
+        "Display batch supplier",
+        [{"product_pk": product_pk, "quantity": 10, "unit_cost": 2}],
+        location_id=shop_id,
+    )
+    _order, items = db.get_purchase_order(purchase_order_id)
+    db.receive_purchase_order(
+        purchase_order_id,
+        {items[0]["id"]: "10"},
+        expiry_dates={items[0]["id"]: expiry_date},
+    )
+
+    db.transfer_stock_display(product_pk, 4, shop_id, "to_display")
+    expiring = db.get_expiring_purchase_batches(through_date=expiry_date)
+    assert len(expiring) == 1
+    assert expiring[0]["quantity"] == 10
+    conn = db.get_db_connection()
+    try:
+        batch_id = conn.execute(
+            "SELECT id FROM purchase_receipt_batches WHERE purchase_order_id = ?",
+            (purchase_order_id,),
+        ).fetchone()["id"]
+        warehouse = conn.execute(
+            """
+            SELECT remaining_base_quantity FROM stock_batch_balances
+            WHERE batch_id = ? AND location_id = ?
+            """,
+            (batch_id, shop_id),
+        ).fetchone()["remaining_base_quantity"]
+        display = conn.execute(
+            """
+            SELECT remaining_base_quantity FROM stock_display_batch_balances
+            WHERE batch_id = ? AND location_id = ?
+            """,
+            (batch_id, shop_id),
+        ).fetchone()["remaining_base_quantity"]
+    finally:
+        conn.close()
+    assert warehouse == 6
+    assert display == 4
 
 
 def test_legacy_expiry_batches_migrate_to_location_balances(inventory_client):

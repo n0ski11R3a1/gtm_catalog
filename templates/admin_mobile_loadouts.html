@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Mobile load-outs{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Mobile load-outs</h2>
+        <p class="text-muted mb-0">Review the product lists sales reps plan to take. Listing a load-out does not deduct stock.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_deliveries') }}" class="btn btn-outline-primary"><i class="bi bi-truck"></i> Delivery operations</a>
+        <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+    </div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <form method="get" class="row g-3 align-items-end">
+        <div class="col-md-8">
+            <label class="form-label" for="loadoutDate">Load-out date</label>
+            <input class="form-control" id="loadoutDate" name="date" type="date" value="{{ selected_date }}" required>
+        </div>
+        <div class="col-md-4"><button class="btn btn-outline-primary w-100" type="submit">View lists</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-box-seam"></i> Rep load-outs <span class="text-muted">({{ loadouts|length }})</span></div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Date</th><th>Rep</th><th>Area</th><th>Items</th><th>Status</th><th>Created</th><th>Taken</th></tr></thead>
+            <tbody>
+            {% for loadout in loadouts %}
+                <tr>
+                    <td>{{ loadout.load_date }}</td>
+                    <td>{{ loadout.seller_code }} — {{ loadout.seller_name }}</td>
+                    <td>{{ loadout.area }}</td>
+                    <td>
+                        {% for item in loadout["items"] %}
+                        <div>{{ item.product_id }} — {{ item.product_name }}{% if item.unit %} ({{ item.unit }}){% endif %} × {{ '%g'|format(item.quantity) }}</div>
+                        {% endfor %}
+                    </td>
+                    <td><span class="badge {% if loadout.status == 'taken' %}text-bg-success{% else %}text-bg-primary{% endif %}">{{ loadout.status|title }}</span></td>
+                    <td>{{ loadout.created_at|sqlitedatetime }}</td>
+                    <td>{{ loadout.taken_at|sqlitedatetime if loadout.taken_at else '—' }}</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="7" class="text-center text-muted py-4">No load-outs for {{ selected_date }}.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Stock losses{% endblock %}
+{% block content %}
+<div class="admin-page-header d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Stock losses</h2>
+        <p class="text-muted mb-0">Record damaged, missing, or expired stock with a reason and a matching inventory-ledger issue.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_inventory', location_id=selected_location_id) }}" class="btn btn-outline-primary"><i class="bi bi-boxes"></i> Inventory</a>
+        <a href="{{ staff_landing_url }}" class="btn btn-outline-secondary"><i class="bi bi-speedometer2"></i> Workspace</a>
+    </div>
+</div>
+
+<section class="dashboard-card mb-4">
+    <form method="get" class="row g-3 align-items-end">
+        <div class="col-md-8">
+            <label class="form-label" for="lossLocation">Stock location</label>
+            <select class="form-select" id="lossLocation" name="location_id" required>
+                {% for location in stock_locations %}
+                <option value="{{ location.id }}" {% if location.id == selected_location_id %}selected{% endif %}>{{ location.name }}{% if location.is_default %} (default){% endif %}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-md-4"><button class="btn btn-outline-primary w-100" type="submit">View losses</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card mb-4">
+    <h3 class="h5 fw-bold">Record a loss</h3>
+    <form method="post" class="row g-3">
+        <input type="hidden" name="location_id" value="{{ selected_location_id }}">
+        {% if selected_location_kind == 'warehouse_shop' %}
+        <div class="col-sm-6 col-lg-2">
+            <label class="form-label" for="lossZone">Stock zone</label>
+            <select class="form-select" id="lossZone" name="zone" required>
+                <option value="warehouse">Warehouse</option>
+                <option value="display">Shop display</option>
+            </select>
+        </div>
+        {% else %}
+        <input type="hidden" name="zone" value="warehouse">
+        {% endif %}
+        <div class="col-lg-5">
+            <label class="form-label" for="lossProduct">Product</label>
+            <select class="form-select" id="lossProduct" name="product_pk" required>
+                <option value="">Choose product</option>
+                {% for product in products %}
+                <option value="{{ product.id }}">{{ product.product_id }} — {{ product.product_name }} ({{ '%g'|format(product.quantity) }} {{ product.unit }})</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-sm-6 col-lg-2">
+            <label class="form-label" for="lossQuantity">Quantity</label>
+            <input class="form-control" id="lossQuantity" name="quantity" type="number" min="0.000001" step="any" required>
+        </div>
+        <div class="col-sm-6 col-lg-2">
+            <label class="form-label" for="lossKind">Classification</label>
+            <select class="form-select" id="lossKind" name="kind" required>
+                <option value="damage">Damaged</option>
+                <option value="loss">Missing</option>
+                <option value="expiry">Expired</option>
+            </select>
+        </div>
+        <div class="col-lg-3">
+            <label class="form-label" for="lossPlace">Storage place (optional)</label>
+            <select class="form-select" id="lossPlace" name="place_id">
+                <option value="">Use location stock</option>
+                {% for place in places %}
+                <option value="{{ place.id }}">{{ place.path }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-lg-3">
+            <label class="form-label" for="lossReason">Reason</label>
+            <input class="form-control" id="lossReason" name="reason" maxlength="500" required>
+        </div>
+        <div class="col-lg-9">
+            <label class="form-label" for="lossNote">Additional note</label>
+            <input class="form-control" id="lossNote" name="note" maxlength="500">
+        </div>
+        <div class="col-lg-3 d-flex align-items-end"><button class="btn btn-danger w-100" type="submit"><i class="bi bi-exclamation-triangle"></i> Record loss</button></div>
+    </form>
+</section>
+
+<section class="dashboard-card">
+    <div class="card-header-custom mb-3"><i class="bi bi-clock-history"></i> Loss history <span class="text-muted">({{ losses|length }})</span></div>
+    <div class="table-responsive">
+        <table class="table align-middle product-table mb-0">
+            <thead><tr><th>Date</th><th>Reference</th><th>Product</th><th>Zone</th><th class="text-end">Quantity</th><th>Classification</th><th>Reason / note</th><th>Recorded by</th></tr></thead>
+            <tbody>
+            {% for loss in losses %}
+                <tr>
+                    <td>{{ loss.created_at|sqlitedatetime }}</td>
+                    <td>{{ loss.stock_movement_id }}</td>
+                    <td><span class="fw-semibold">{{ loss.product_name }}</span><small class="d-block text-muted">{{ loss.product_id }}</small></td>
+                    <td>{{ loss.zone|title }}</td>
+                    <td class="text-end">{{ '%g'|format(loss.quantity) }} {{ loss.unit }}</td>
+                    <td>{{ loss.kind|title }}</td>
+                    <td>{{ loss.reason }}{% if loss.place_name %}<small class="d-block text-muted">{{ loss.place_name }}</small>{% endif %}{% if loss.note %}<small class="d-block text-muted">{{ loss.note }}</small>{% endif %}</td>
+                    <td>{{ loss.created_by or '—' }}</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="8" class="text-center text-muted py-4">No stock losses have been recorded for this location.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}
