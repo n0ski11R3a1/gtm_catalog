@@ -46,6 +46,10 @@ def test_owner_can_save_workspace_theme(theme_client):
     assert b'href="/logout"' in inventory_page.data
     assert b'class="admin-mobile-bottom-bar"' in inventory_page.data
     assert b"Back to catalog" in inventory_page.data
+    assert b"gtm_admin_nav_scroll_v1" in inventory_page.data
+    assert b"nav.scrollTop" in inventory_page.data
+    assert b"nav.scrollLeft" in inventory_page.data
+    assert b"nav.addEventListener('click', persistPosition)" in inventory_page.data
 
 
 def test_unknown_theme_is_rejected_without_changing_saved_theme(theme_client):

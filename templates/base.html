@@ -316,5 +316,42 @@ if ('serviceWorker' in navigator) {
 }
 </script>
 
+{% if admin_ui %}
+<script>
+(() => {
+    const nav = document.querySelector('.admin-side-nav');
+    if (!nav) return;
+
+    const storageKey = 'gtm_admin_nav_scroll_v1';
+    const persistPosition = () => {
+        try {
+            sessionStorage.setItem(storageKey, JSON.stringify({
+                top: nav.scrollTop,
+                left: nav.scrollLeft
+            }));
+        } catch (error) {
+            // Navigation continues to work when session storage is unavailable.
+        }
+    };
+
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
+        if (saved && Number.isFinite(saved.top) && Number.isFinite(saved.left)) {
+            requestAnimationFrame(() => {
+                nav.scrollTop = Math.max(0, saved.top);
+                nav.scrollLeft = Math.max(0, saved.left);
+            });
+        }
+    } catch (error) {
+        // Ignore unavailable or malformed saved scroll state.
+    }
+
+    nav.addEventListener('scroll', persistPosition, { passive: true });
+    nav.addEventListener('click', persistPosition);
+    window.addEventListener('pagehide', persistPosition);
+})();
+</script>
+{% endif %}
+
 </body>
 </html>
